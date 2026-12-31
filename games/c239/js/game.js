@@ -1,7 +1,7 @@
 /**
  * js/game.js
- * 「けんじゃの たまご」メインゲームループ・プロシージャルPMREM環境マップ・明暗コントラスト照明・
- * 状態伝播エンジン・タップ＆ドラッグ吸着操作・透視投影オービットカメラ・決定論的3分岐検証モジュール
+ * 「けんじゃの たまご」メインゲームループ・プロシージャルPMREM環境マップ・高コントラスト斜光＆室内ランタン照明・
+ * 皿内面曲率追従の隙間ゼロ接地レイアウト・状態伝播エンジン・タップ＆ドラッグ吸着操作・決定論的3分岐検証モジュール (v3)
  */
 (function (global) {
   'use strict';
@@ -661,7 +661,7 @@
 
   /**
    * Three.js r128 PMREMGenerator によるプロシージャル工房IBL環境マップ生成
-   * 窓方向の夕暮れ明部・左脇燭台の暖色輝点・石造ヴォールト天井の暗部を持ち、金属とガラスに鋭い反射と陰影を与える
+   * 実光源（左奥アーチ窓の夕陽斜光・右上方吊りランタン・左脇燭台・石造ヴォールト暗部）と完全一致させる
    */
   function createProceduralWorkshopEnvironment(renderer) {
     if (typeof THREE.PMREMGenerator !== 'function') return null;
@@ -670,7 +670,6 @@
 
     var envScene = new THREE.Scene();
 
-    // 周囲を取り巻く暗色石造ヴォールト＆夕暮れ空ドーム
     var domeGeo = new THREE.SphereGeometry(18, 32, 20);
     var dp = domeGeo.attributes.position;
     var dc = new Float32Array(dp.count * 3);
@@ -679,17 +678,14 @@
       var nz = dp.getZ(i) / 18.0;
       var r, g, b;
       if (ny > 0.35) {
-        // 石造ヴォールト天井の深い暗部（金属上面に落ち着いた暗色の締まりを作る）
-        r = 0.035; g = 0.030; b = 0.052;
+        r = 0.028; g = 0.024; b = 0.044;
       } else if (ny >= -0.05) {
-        // 背面アーチ窓側は宵の群青〜夕焼け、手前室内側は暗い木壁色
         var winFactor = Math.max(0.0, -nz);
-        r = 0.04 + winFactor * 0.24;
-        g = 0.03 + winFactor * 0.14;
-        b = 0.04 + winFactor * 0.26;
+        r = 0.035 + winFactor * 0.25;
+        g = 0.026 + winFactor * 0.145;
+        b = 0.036 + winFactor * 0.26;
       } else {
-        // 床・古木机からの落ち着いた暗褐色バウンス
-        r = 0.032; g = 0.020; b = 0.014;
+        r = 0.028; g = 0.018; b = 0.012;
       }
       dc[i * 3] = r;
       dc[i * 3 + 1] = g;
@@ -697,8 +693,7 @@
     }
     domeGeo.setAttribute('color', new THREE.BufferAttribute(dc, 3));
     var domeMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide });
-    var domeMesh = new THREE.Mesh(domeGeo, domeMat);
-    envScene.add(domeMesh);
+    envScene.add(new THREE.Mesh(domeGeo, domeMat));
 
     function addHDRLightCard(w, h, pos, lookTarget, rHdr, gHdr, bHdr) {
       var cGeo = new THREE.PlaneGeometry(w, h);
@@ -712,18 +707,21 @@
     }
 
     var disposables = [{ geo: domeGeo, mat: domeMat }];
-    // 左奥アーチ窓からの強い夕陽琥珀ハイライト
-    disposables.push(addHDRLightCard(4.6, 5.4, [-7.2, 4.4, -11.5], [0, 0.8, 0], 3.6, 2.05, 1.05));
+    // 左奥アーチ窓からの強い夕陽斜光HDRハイライト（keyLight 方向と一致）
+    disposables.push(addHDRLightCard(4.8, 5.5, [-8.5, 4.8, -8.8], [0.2, 0.4, 0.3], 4.0, 2.25, 1.10));
     // 中央アーチ窓の夕暮れ茜空
-    disposables.push(addHDRLightCard(4.2, 5.0, [0.0, 4.2, -12.4], [0, 0.8, 0], 2.1, 1.30, 1.15));
+    disposables.push(addHDRLightCard(4.2, 5.0, [0.0, 4.2, -12.4], [0, 0.8, 0], 2.15, 1.32, 1.16));
     // 右奥アーチ窓の宵空クールブルー反射
-    disposables.push(addHDRLightCard(4.2, 4.8, [6.8, 4.4, -11.5], [0, 0.8, 0], 0.95, 1.25, 2.15));
+    disposables.push(addHDRLightCard(4.2, 4.8, [6.8, 4.4, -11.5], [0, 0.8, 0], 0.95, 1.25, 2.18));
+    // 右上方天井吊りランタンの暖色輝点（クリアコート木目・金属・タマゴ上面の艶を起こす）
+    disposables.push(addHDRLightCard(1.6, 1.8, [2.6, 3.6, -1.6], [0, 0.6, -0.5], 2.4, 1.45, 0.72));
     // 左脇真鍮燭台の暖色炎輝点
     disposables.push(addHDRLightCard(1.3, 1.6, [-7.5, 1.6, 0.5], [0, 0.8, 0], 4.2, 2.25, 0.78));
     // 手前上方の控えめなクール天空リム
-    disposables.push(addHDRLightCard(5.0, 2.6, [3.5, 8.5, 7.5], [0, 0.5, 0], 0.48, 0.56, 0.85));
+    disposables.push(addHDRLightCard(5.0, 2.6, [3.5, 8.5, 7.5], [0, 0.5, 0], 0.46, 0.54, 0.84));
 
     var envRT = pmrem.fromScene(envScene, 0.04);
+    renderer.setRenderTarget(null);
     pmrem.dispose();
     for (var d = 0; d < disposables.length; d++) {
       disposables[d].geo.dispose();
@@ -749,13 +747,12 @@
       renderer.outputEncoding = THREE.sRGBEncoding;
     }
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.02;
+    renderer.toneMappingExposure = 1.03;
     container.appendChild(renderer.domElement);
 
     var scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x151220, 0.0082);
+    scene.fog = new THREE.FogExp2(0x14111e, 0.0076);
 
-    // プロシージャルIBL環境マップの必須適用（金属とガラスの明暗反射を成立させる）
     var envTexture = createProceduralWorkshopEnvironment(renderer);
     if (envTexture) {
       scene.environment = envTexture;
@@ -763,32 +760,32 @@
 
     var camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 160);
 
-    // ===== 明暗差（1:25以上の輝度比）を生む物理的ライティング設計 =====
-    // 1. 暗部を潰さない控えめな空地面半球光
-    var hemiLight = new THREE.HemisphereLight(0x5a70a6, 0x160f0b, 0.22);
+    // ===== 1:35以上の広い明暗コントラストを生む物理的ライティング設計 =====
+    // 1. 机下・四隅・ニッチ棚下の暗部を引き締める控えめな半球光
+    var hemiLight = new THREE.HemisphereLight(0x546ba3, 0x120b08, 0.17);
     scene.add(hemiLight);
 
-    // 2. 左奥アーチ窓外からの夕暮れ斜光（石柱・飾り棚・天秤のドラマチックな斜め影を生成）
-    var keyLight = new THREE.DirectionalLight(0xffb870, 1.55);
-    keyLight.position.set(-7.2, 7.6, -8.5);
-    keyLight.target.position.set(0, 0.3, 0.4);
+    // 2. 左アーチ開口からキュリオ棚脇を抜けて机面・天秤・タマゴへ直接差し込む夕陽斜光
+    var keyLight = new THREE.DirectionalLight(0xffb66e, 1.75);
+    keyLight.position.set(-8.6, 8.1, -5.4);
+    keyLight.target.position.set(0.2, 0.25, 0.35);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.width = 2048;
     keyLight.shadow.mapSize.height = 2048;
     keyLight.shadow.camera.near = 1.5;
-    keyLight.shadow.camera.far = 28.0;
-    keyLight.shadow.camera.left = -7.5;
-    keyLight.shadow.camera.right = 7.5;
-    keyLight.shadow.camera.top = 6.5;
-    keyLight.shadow.camera.bottom = -4.5;
-    keyLight.shadow.bias = -0.00035;
+    keyLight.shadow.camera.far = 30.0;
+    keyLight.shadow.camera.left = -8.2;
+    keyLight.shadow.camera.right = 8.2;
+    keyLight.shadow.camera.top = 7.0;
+    keyLight.shadow.camera.bottom = -5.0;
+    keyLight.shadow.bias = -0.0003;
     if ('normalBias' in keyLight.shadow) {
-      keyLight.shadow.normalBias = 0.018;
+      keyLight.shadow.normalBias = 0.016;
     }
     scene.add(keyLight);
     scene.add(keyLight.target);
 
-    // 3. 左脇の真鍮燭台の炎位置に置かれたシャドウ付き暖色点光源（炎ゆらぎ連動）
+    // 3. 左脇真鍮燭台の炎点光源（シャドウ付き・炎ゆらぎ連動）
     var candleLight = new THREE.PointLight(0xff9a3c, 1.35, 11.5, 1.8);
     candleLight.position.set(-4.55, 1.02, 0.18);
     candleLight.castShadow = true;
@@ -799,7 +796,12 @@
     candleLight.shadow.bias = -0.0006;
     scene.add(candleLight);
 
-    // 4. 右奥からの控えめなクール天空リム補助光（影なし・暗部の輪郭のみ起こす）
+    // 4. 室内天井吊りランタンのウォームフィル点光源（キュリオ棚のタフティング背板・真鍮鋲・右袖壁器具の立体陰影を起こす）
+    var lanternFillLight = new THREE.PointLight(0xffb870, 0.72, 13.5, 1.6);
+    lanternFillLight.position.set(2.45, 3.25, -1.55);
+    scene.add(lanternFillLight);
+
+    // 5. 右奥からの控えめなクール天空リム補助光
     var rimLight = new THREE.DirectionalLight(0x6c88c4, 0.26);
     rimLight.position.set(5.2, 4.8, -7.2);
     scene.add(rimLight);
@@ -807,6 +809,18 @@
     var textures = global.KenjaTextures.createAllProceduralTextures();
     var world = global.KenjaModels.createWorldModels(scene, textures);
     var audio = global.KenjaAudio.createAlchemyAudio();
+
+    function syncScalePanRestingTransforms() {
+      var span = world.getVisualArmSpan();
+      var hang = world.getHangHeight();
+      var fy = world.fulcrumGroup.position.y;
+      world.panLeftGroup.position.set(-span, fy - hang, 0);
+      world.panRightGroup.position.set(span, fy - hang, 0);
+      world.panLeftGroup.rotation.z = 0;
+      world.panRightGroup.rotation.z = 0;
+      world.scaleRoot.updateMatrixWorld(true);
+    }
+    syncScalePanRestingTransforms();
 
     var orbMeshMap = {};          // orb.id -> THREE.Group
     var orbLocalOffsets = {};     // orb.id -> { x, z }
@@ -873,6 +887,27 @@
       }
     }
 
+    function computePanGroundedWorldPos(panGroup, offX, offZ, lift) {
+      var panWorld = new THREE.Vector3();
+      panGroup.getWorldPosition(panWorld);
+      var panR = world.getPanRadius();
+      var panD = world.getPanDepth ? world.getPanDepth() : 0.13;
+      var innerR = Math.max(0.10, panR - 0.036);
+      var rad = Math.hypot(offX, offZ);
+      var rNorm = Math.min(1.0, rad / innerR);
+      var linerLocalY = -panD * (1.0 - rNorm * rNorm) + 0.024;
+      var localX = offX;
+      var localY = linerLocalY + 0.225 + (lift || 0.0);
+      var swingZ = panGroup.rotation.z;
+      var cosS = Math.cos(swingZ);
+      var sinS = Math.sin(swingZ);
+      return new THREE.Vector3(
+        panWorld.x + (localX * cosS - localY * sinS),
+        panWorld.y + (localX * sinS + localY * cosS),
+        panWorld.z + offZ
+      );
+    }
+
     function ensureOrbMesh(orb) {
       if (!orbMeshMap[orb.id]) {
         var m = world.createOrbMesh(orb.color, orb.id);
@@ -905,22 +940,43 @@
 
     function syncAllBoardMeshes(gameState) {
       var activeIds = {};
-      var i, o;
+      var i, o, m, off;
       for (i = 0; i < gameState.leftPanOrbs.length; i++) {
         o = gameState.leftPanOrbs[i];
         activeIds[o.id] = true;
-        ensureOrbMesh(o);
+        var isNewL = !orbMeshMap[o.id];
+        m = ensureOrbMesh(o);
+        if (isNewL) {
+          off = orbLocalOffsets[o.id];
+          off.x = Math.cos((i / Math.max(1, gameState.leftPanOrbs.length)) * Math.PI * 2.0 + 0.3) * 0.21;
+          off.z = Math.sin((i / Math.max(1, gameState.leftPanOrbs.length)) * Math.PI * 2.0 + 0.3) * 0.21;
+          m.position.copy(computePanGroundedWorldPos(world.panLeftGroup, off.x, off.z, 0));
+          m.userData.placedInitial = true;
+        }
       }
       for (i = 0; i < gameState.rightPanOrbs.length; i++) {
         o = gameState.rightPanOrbs[i];
         activeIds[o.id] = true;
-        ensureOrbMesh(o);
+        var isNewR = !orbMeshMap[o.id];
+        m = ensureOrbMesh(o);
+        if (isNewR) {
+          off = orbLocalOffsets[o.id];
+          off.x = Math.cos((i / Math.max(1, gameState.rightPanOrbs.length)) * Math.PI * 2.0 + 0.8) * 0.21;
+          off.z = Math.sin((i / Math.max(1, gameState.rightPanOrbs.length)) * Math.PI * 2.0 + 0.8) * 0.21;
+          m.position.copy(computePanGroundedWorldPos(world.panRightGroup, off.x, off.z, 0));
+          m.userData.placedInitial = true;
+        }
       }
       for (i = 0; i < gameState.traySlots.length; i++) {
         o = gameState.traySlots[i];
         if (o) {
           activeIds[o.id] = true;
-          ensureOrbMesh(o);
+          var isNewT = !orbMeshMap[o.id];
+          m = ensureOrbMesh(o);
+          if (isNewT && !m.userData.placedInitial) {
+            m.position.copy(world.traySocketPositions[i]);
+            m.userData.placedInitial = true;
+          }
         }
       }
       var existing = Object.keys(orbMeshMap);
@@ -982,6 +1038,7 @@
       }
     }
 
+    var isInitialBootSync = true;
     var core = createGameCore({
       onBoardResetOrStageInit: function (gs) {
         syncAllBoardMeshes(gs);
@@ -990,7 +1047,12 @@
         for (var i = 0; i < spawned.length; i++) {
           var m = ensureOrbMesh(spawned[i].orb);
           var sock = world.traySocketPositions[spawned[i].slotIndex];
-          m.position.set(sock.x, sock.y + 0.55, sock.z + 0.35);
+          if (isInitialBootSync) {
+            m.position.copy(sock);
+          } else {
+            m.position.set(sock.x, sock.y + 0.55, sock.z + 0.35);
+          }
+          m.userData.placedInitial = true;
         }
       },
       onOrbMoved: function (orb, fromZone, toZone) {
@@ -1009,7 +1071,7 @@
         var panGrp = side === 'left' ? world.panLeftGroup : world.panRightGroup;
         var burstPos = new THREE.Vector3();
         panGrp.getWorldPosition(burstPos);
-        burstPos.y += 0.22;
+        burstPos.y += 0.16;
         spawnBurstParticles(burstPos, colorId, 16, false);
         for (var i = 0; i < removedOrbs.length; i++) {
           var oid = removedOrbs[i].id;
@@ -1056,8 +1118,11 @@
         audio.playStageUpgrade();
         stageTransitionPulse = 1.0;
         world.rebuildScaleForStage(newStageIdx);
+        syncScalePanRestingTransforms();
         clearAllOrbMeshes();
+        isInitialBootSync = true;
         syncAllBoardMeshes(gs);
+        isInitialBootSync = false;
       },
       onSpillShatter: function (spillSide, spilledOrbs) {
         audio.playSpillShatter();
@@ -1085,9 +1150,9 @@
     });
 
     core.initTrial(20261231);
+    isInitialBootSync = false;
     updateEggVisuals(core.state.eggState);
 
-    // ===== 上方向の三連迫石アーチ・天井梁・夕空を活かしつつ操作性を100%保つカメラ設定 =====
     var camControl = {
       azimuth: 0.0,
       targetAzimuth: 0.0,
@@ -1234,7 +1299,6 @@
     function handleSceneTap() {
       raycaster.setFromCamera(pointerNDC, camera);
 
-      // 1. すでに玉がタップ選択中なら、タップした皿または控え台へ移動
       if (pointerState.selectedOrbId && orbMeshMap[pointerState.selectedOrbId]) {
         var tapPos = projectPointerToWorkPlane(1.0);
         var zoneCheck = core.evaluateDropZoneFromCoords(tapPos.x, tapPos.z, world.getVisualArmSpan(), world.getPanRadius());
@@ -1246,7 +1310,6 @@
         pointerState.selectedOrbId = null;
       }
 
-      // 2. タマゴのタップ共鳴
       var eggHits = raycaster.intersectObject(world.eggMesh, false);
       if (eggHits.length > 0) {
         eggWobbleAmp = 0.20;
@@ -1261,7 +1324,6 @@
         return;
       }
 
-      // 3. 左端の真鍮砂時計タップ（180度反転リセット）
       var hgHits = raycaster.intersectObjects(world.hourglassFlipPivot.children, true);
       if (hgHits.length > 0) {
         hourglassTargetRotZ += Math.PI;
@@ -1269,12 +1331,14 @@
         clearShelfVisuals();
         clearAllOrbMeshes();
         world.rebuildScaleForStage(0);
+        syncScalePanRestingTransforms();
+        isInitialBootSync = true;
         core.initTrial((Date.now() & 0x7fffffff) || 20261231);
+        isInitialBootSync = false;
         updateEggVisuals(core.state.eggState);
         return;
       }
 
-      // 4. 傾いている皿または結晶座のタップ → 能動熟成パルス
       var crystalPos = new THREE.Vector3();
       world.crystalSeatGroup.getWorldPosition(crystalPos);
       var panLPos = new THREE.Vector3();
@@ -1348,12 +1412,20 @@
     }
     window.addEventListener('resize', onResize);
 
-    // ===== 皿の上での同色磁力クラスタリングと色玉の常時非発光／選択・マッチ時コア発光制御 =====
+    // ===== 皿内面ライナーの正確な放物面高さ＆皿の二次振り子回転角に追従する隙間ゼロ接地レイアウト =====
+    var panWorldReusable = new THREE.Vector3();
+    var targetPosReusable = new THREE.Vector3();
+
     function updatePanOrbsLayout(panList, panGroup, dt, elapsed) {
-      var panWorld = new THREE.Vector3();
-      panGroup.getWorldPosition(panWorld);
-      var maxR = Math.max(0.18, world.getPanRadius() - 0.25);
+      panGroup.getWorldPosition(panWorldReusable);
+      var panR = world.getPanRadius();
+      var panD = world.getPanDepth ? world.getPanDepth() : 0.13;
+      var innerR = Math.max(0.10, panR - 0.036);
+      var maxR = Math.max(0.18, panR - 0.25);
       var matchingIds = core.state.pendingMatchClear ? core.state.pendingMatchClear.orbIds : null;
+      var swingZ = panGroup.rotation.z;
+      var cosS = Math.cos(swingZ);
+      var sinS = Math.sin(swingZ);
 
       for (var i = 0; i < panList.length; i++) {
         var oi = panList[i];
@@ -1398,6 +1470,7 @@
         if (rad > maxR) {
           offI.x = (offI.x / rad) * maxR;
           offI.z = (offI.z / rad) * maxR;
+          rad = maxR;
         }
 
         var mesh = orbMeshMap[oi.id];
@@ -1407,7 +1480,6 @@
         var isDragged = (pointerState.draggedOrbId === oi.id && pointerState.movedPixels >= 12);
         var isSelected = (pointerState.selectedOrbId === oi.id);
 
-        // 常時は emissive ゼロ、選択浮遊中または3個消滅直前のみ内部コア発光を立ち上げる
         if (mesh.userData.setGlowIntensity) {
           mesh.userData.setGlowIntensity(isMatching ? 1.45 : ((isDragged || isSelected) ? 0.82 : 0.0));
         }
@@ -1417,14 +1489,19 @@
           mesh.userData.aoMesh.visible = false;
         } else {
           var lift = isSelected ? (0.38 + Math.sin(elapsed * 6.0) * 0.06) : 0.0;
-          var bowlDip = -0.045 * (1.0 - (rad / (maxR + 0.1)));
-          var targetPos = new THREE.Vector3(
-            panWorld.x + offI.x,
-            panWorld.y + 0.22 + bowlDip + lift,
-            panWorld.z + offI.z
-          );
-          mesh.position.lerp(targetPos, 0.34);
+          var rNorm = Math.min(1.0, rad / innerR);
+          var linerLocalY = -panD * (1.0 - rNorm * rNorm) + 0.024;
+          var localX = offI.x;
+          var localY = linerLocalY + 0.225 + lift;
+          var localZ = offI.z;
+          var rotX = localX * cosS - localY * sinS;
+          var rotY = localX * sinS + localY * cosS;
+
+          targetPosReusable.set(panWorldReusable.x + rotX, panWorldReusable.y + rotY, panWorldReusable.z + localZ);
+          mesh.position.lerp(targetPosReusable, 0.36);
           mesh.userData.aoMesh.visible = lift < 0.05;
+          mesh.userData.aoMesh.rotation.z = swingZ;
+
           if ((isSelected || isMatching) && mesh.userData.coreMesh) {
             mesh.userData.coreMesh.rotation.y += dt * 2.4;
           }
@@ -1451,10 +1528,10 @@
           mesh.userData.aoMesh.visible = false;
         } else {
           var lift = isSelected ? (0.36 + Math.sin(elapsed * 6.0) * 0.06) : 0.0;
-          var tPos = new THREE.Vector3(sock.x, sock.y + lift, sock.z);
-          mesh.position.lerp(tPos, 0.28);
-          // 物理的に凹んだスエードソケット内ではソケット自体が陰影を作るため控えめな接触影を表示
+          targetPosReusable.set(sock.x, sock.y + lift, sock.z);
+          mesh.position.lerp(targetPosReusable, 0.30);
           mesh.userData.aoMesh.visible = lift < 0.05;
+          mesh.userData.aoMesh.rotation.z = 0;
           if (isSelected && mesh.userData.coreMesh) {
             mesh.userData.coreMesh.rotation.y += dt * 2.2;
           }
@@ -1538,7 +1615,6 @@
         world.stage3ArmillaryGroup.children[1].rotation.x += dt * 0.32;
       }
 
-      // 真鍮燭台の炎点光源ゆらぎ（強度 ±0.07、位置 ±0.006m の複合サインゆらぎ）
       var candleFlicker = Math.sin(elapsedTotal * 11.7) * 0.042 + Math.sin(elapsedTotal * 23.9 + 1.3) * 0.028;
       candleLight.intensity = 1.35 + candleFlicker;
       candleLight.position.set(
@@ -1551,8 +1627,8 @@
         world.candleFlameGroup.rotation.z = Math.sin(elapsedTotal * 8.6) * 0.065;
         world.candleFlameGroup.rotation.x = Math.cos(elapsedTotal * 7.1) * 0.045;
       }
+      lanternFillLight.intensity = 0.72 + Math.sin(elapsedTotal * 3.2) * 0.024;
 
-      // 玉・原石・透明水盤法線・砂時計・タマゴ・雲層・吊りランタンの更新
       updatePanOrbsLayout(core.state.leftPanOrbs, world.panLeftGroup, dt, elapsedTotal);
       updatePanOrbsLayout(core.state.rightPanOrbs, world.panRightGroup, dt, elapsedTotal);
       updateTrayOrbsLayout(dt, elapsedTotal);
@@ -1562,8 +1638,15 @@
         textures.waterNormalAndBed.waterNormal.offset.x = Math.sin(elapsedTotal * 0.32) * 0.038;
         textures.waterNormalAndBed.waterNormal.offset.y = Math.cos(elapsedTotal * 0.39) * 0.038;
       }
+      // 二層雲と谷霧ドリフトの多層空気感アニメーション
       if (world.cloudDome) {
-        world.cloudDome.rotation.y = -0.35 + elapsedTotal * 0.0025;
+        world.cloudDome.rotation.y = -0.35 + elapsedTotal * 0.0022;
+      }
+      if (world.highCirrusDome) {
+        world.highCirrusDome.rotation.y = 0.18 + elapsedTotal * 0.0009;
+      }
+      if (textures.valleyMist) {
+        textures.valleyMist.offset.x = elapsedTotal * 0.0032;
       }
       if (world.hangingLanternPivot) {
         world.hangingLanternPivot.rotation.z = Math.sin(elapsedTotal * 0.78) * 0.014;
@@ -1598,6 +1681,7 @@
           flyingHarvestStones.splice(fi, 1);
         }
       }
+
       for (var si = 0; si < shelfStoneMeshes.length; si++) {
         shelfStoneMeshes[si].rotation.y += dt * 0.55;
       }
@@ -1677,10 +1761,17 @@
     global.__kenjaRuntime = {
       core: core,
       world: world,
+      textures: textures,
       camera: camera,
       scene: scene,
       renderer: renderer,
-      lights: { hemiLight: hemiLight, keyLight: keyLight, candleLight: candleLight, rimLight: rimLight }
+      lights: {
+        hemiLight: hemiLight,
+        keyLight: keyLight,
+        candleLight: candleLight,
+        lanternFillLight: lanternFillLight,
+        rimLight: rimLight
+      }
     };
   }
 
@@ -1713,7 +1804,7 @@
    - 到達状態ID:
      STATE_HARVEST_PEBBLE_GENTLE
    - 発生する構造変化:
-     ・表示要素の構成: 結晶座の原石核が外れて奥の双翼キュリオ棚下段（粘板岩皿）に「小粒カボション丸石メッシュ（tier=1）」が格納され、
+     ・表示要素の構成: 結晶座の原石核が外れて奥の双翼キュリオ棚下段（彫刻粘板岩チャリス皿）に「小粒カボション丸石メッシュ（tier=1）」が格納され、
        右脇タマゴ周囲に「真珠オーラリング＆8連真珠粒（eggPearlHaloGroup）」が出現（結晶冠は非表示）。
      ・物理・論理ステータス: harvestedStones.length = 1 (tier: 1), eggState.morphology = "PEARL_SMOOTH",
        physics.state.hasSeedCore = false。
