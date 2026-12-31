@@ -92,32 +92,46 @@
 
 <!--
 ================================================================================
-【1. 全マテリアルと使用プロシージャルマップの完全対応表（3D品質仕様・完了条件5）】
+【1. 全マテリアルと使用プロシージャルPBRマップの完全対応表（v2全面改善仕様準拠）】
+※ 256×128 sRGB CanvasTexture + PMREMGenerator.fromEquirectangular IBL（RGBE NaN黒潰れ根絶）
+※ 通常MeshとInstancedMesh間のマテリアル完全分離・固有customProgramCacheKey・MultiplyBlending+fog:false接地AO
 ================================================================================
-| No | マテリアル名                 | 適用対象メッシュ                         | 解像度     | 使用マップ・シェーダ構成                                      | roughness / metalness |
-|----|------------------------------|------------------------------------------|------------|---------------------------------------------------------------|-----------------------|
-| 01 | MAT_TRACK_CLAY               | 円形クレー走路面トラック                 | 1024×1024  | map(clayTrack), bumpMap(clayTrack), roughnessMap(clayTrack)   | 0.88 / 0.02           |
-| 02 | MAT_MEADOW_GRASS             | 中央100人広場および外周芝生大地          | 1024×1024  | map(meadowGrass), bumpMap(meadowGrass), roughnessMap(meadow)  | 0.92 / 0.02           |
-| 03 | MAT_BRICK_CURB               | 外周レンガ低壁・中央池の石組み縁         | 512×512    | map(brickStone), bumpMap(brickStone), roughnessMap(brickStone)| 0.82 / 0.04           |
-| 04 | MAT_NATURAL_STONE            | トラック両脇の自然花崗岩・縁石岩160個    | 512×512    | map(naturalRock), bumpMap(naturalRock), roughnessMap(rock)    | 0.84 / 0.05           |
-| 05 | MAT_CEDAR_WOOD               | 樹木幹48本・外周木柵ポスト90本           | 512×512    | map(woodGrain), bumpMap(woodGrain), roughnessMap(woodGrain)   | 0.76 / 0.03           |
-| 06 | MAT_TREE_FOLIAGE             | 2段樹冠96個・立体草花株320株             | 512×512    | map(foliage), bumpMap(foliage), roughnessMap(foliage)+Color   | 0.80 / 0.02           |
-| 07 | MAT_POND_WATER               | 中央庭園の池水面（UV流動さざ波）         | 512×512    | map(rippledWater), bumpMap(rippledWater), roughnessMap(water) | 0.16 / 0.30           |
-| 08 | MAT_GYM_MAT_BLUE             | 救済用面取り体操マット100枚              | 512×512    | map(gymMatCanvas), bumpMap(gymMatCanvas), roughnessMap(mat)   | 0.62 / 0.05           |
-| 09 | MAT_PLAZA_RUG_WOVEN          | 100人整列織りラグ10枚・足跡花びら240個   | 512×512    | map(gymMatCanvas), bumpMap(gymMatCanvas), roughnessMap(mat)   | 0.76 / 0.03           |
-| 10 | MAT_BRUSHED_METAL            | トラック内縁の風車金属支柱40本           | 512×512    | map(brushedMetal), bumpMap(brushedMetal), roughnessMap(metal) | 0.34 / 0.78           |
-| 11 | MAT_RUNNER_JERSEY            | 跳び手（主役）の体操シャツ＆帽子（回転体）| 512×512    | map(wovenFabric), bumpMap(wovenFabric), roughnessMap(fabric)  | 0.78 / 0.02           |
-| 12 | MAT_ATHLETIC_SHORTS          | 跳び手＆馬100人の紺色体操ハーフパンツ    | 512×512    | map(wovenFabric), bumpMap(wovenFabric), roughnessMap(fabric)  | 0.82 / 0.02           |
-| 13 | MAT_HORSE_JERSEY_INSTANCED   | 馬100人の8色体操シャツ＆帽子             | 512×512    | map(wovenFabric), bumpMap(wovenFabric), roughnessMap(fabric)  | 0.78 / 0.02           |
-| 14 | MAT_CHARACTER_SKIN           | 跳び手＆馬100人の頭部・四肢カプセル回転体| 512×512    | map(skinLeather), bumpMap(skinLeather), roughnessMap(skin)    | 0.66 / 0.02           |
-| 15 | MAT_CHARACTER_HAIR           | 瞳・頭部ディテール                       | 512×512    | map(woodGrain), bumpMap(woodGrain), roughnessMap(woodGrain)   | 0.62 / 0.05           |
-| 16 | MAT_ATHLETIC_SHOE            | 面取り押し出しランニングシューズ         | 512×512    | map(skinLeather), bumpMap(skinLeather), roughnessMap(skin)    | 0.52 / 0.08           |
-| 17 | MAT_WIND_RIBBON_SCARF        | 連鎖風リボン15節・風車羽根40基・花びら   | 512×512    | map(wovenFabric), bumpMap(wovenFabric), roughnessMap+emissive | 0.55 / 0.12           |
-| 18 | MAT_CONTACT_AO               | 主役・馬100人・マット100枚・樹木48本接地影| 512×512    | map(contactAO ソフト放射グラデーション透過マップ)             | Basic AO              |
-| 19 | MAT_SKY_DOME                 | 天球空グラデーションドーム               | GLSL       | 3色高度補間フラグメントシェーダ（段階1〜4で太陽色遷移）       | ShaderMaterial        |
+| No | マテリアル名                 | 適用対象メッシュ                                           | 解像度     | 使用マップ・シェーダ構成                                            | roughness / metalness / IBL |
+|----|------------------------------|------------------------------------------------------------|------------|---------------------------------------------------------------------|-----------------------------|
+| 01 | MAT_TRACK_CLAY               | 石灰白線＆轍頂点色入り校庭真砂土トラック (表裏法線修正済)  | 1024×1024  | map + normalMap + roughnessMap(clayTrack, 石英0.28) + 雲影Gobo      | 0.99 / 0.00 / 0.50          |
+| 02 | MAT_MEADOW_GRASS             | 144×48高密度芝生大地 (repeat 52×52＋土遷移＋木陰頂点色)    | 1024×1024  | map + normalMap + roughnessMap(meadowGrass) + 2オクターブ非周期芝目 | 0.90 / 0.00 / 0.50          |
+| 03 | MAT_GYM_MAT_BLUE / STATIC    | エステル帆布体操マット100枚(Inst) / 右前景予備マット(Mesh) | 512×512    | map + normalMap + roughnessMap(gymMatCanvas)                        | 0.42 / 0.04 / 0.92          |
+| 04 | MAT_PLAZA_RUG_INST           | 中央広場100人整列織りラグ10枚 (専用Instanced)              | 512×512    | map + normalMap + roughnessMap(wovenFabric) + 綿繊維Sheen(0.30)     | 0.94 / 0.00 / 0.50          |
+| 05 | MAT_FOOTSTEP_INST            | 踏み切り足跡花びら240個 (専用Instanced)                    | 512×512    | map + normalMap + roughnessMap(wovenFabric)                         | 0.96 / 0.00 / 0.48          |
+| 06 | MAT_RUNNER_WHITE_SHIRT       | 主役Runner 白体操シャツ・曲面ゼッケン・半袖・ソックス      | 512×512    | map + normalMap + roughnessMap(wovenFabric) + 綿繊維Sheen(0.30)     | 0.96 / 0.00 / 0.52          |
+| 07 | MAT_RUNNER_JERSEY            | 主役Runner 茜赤トリム・赤体操帽                            | 512×512    | map + normalMap + roughnessMap(wovenFabric) + 綿繊維Sheen(0.30)     | 0.96 / 0.00 / 0.52          |
+| 08 | MAT_ATHLETIC_SHORTS          | 主役Runner 裾折り返しLathe濃紺ハーフパンツ (通常Mesh専用)  | 512×512    | map + normalMap + roughnessMap(wovenFabric) + 綿繊維Sheen(0.30)     | 0.96 / 0.00 / 0.50          |
+| 09 | MAT_HORSE_SHORTS_INST        | 馬100人の濃紺体操ハーフパンツ骨盤部 (専用Instanced分離)    | 512×512    | map + normalMap + roughnessMap(wovenFabric) + 綿繊維Sheen(0.30)     | 0.96 / 0.00 / 0.50          |
+| 10 | MAT_HORSE_TORSO_INST         | 馬100人の3種体操服・ジャージ胴体 (曲面無地白ゼッケン付)    | 512×512    | map + normalMap + roughnessMap(wovenFabric) + マルチトーンSheen     | 0.96 / 0.00 / 0.52          |
+| 11 | MAT_HORSE_CAP_INST           | 馬 TypeA/B 前向き・後ろ向きつば付き体操帽 (40人)           | 512×512    | map + normalMap + roughnessMap(wovenFabric) + 綿繊維Sheen(0.30)     | 0.95 / 0.00 / 0.52          |
+| 12 | MAT_HORSE_SKIN_INST          | 馬100人の頬張り変形・血色・微笑み口元付き頭部 (3トーン肌)  | 512×512    | map + normalMap + roughnessMap(characterSkin) + 肌SSSウォームラップ | 0.74 / 0.00 / 0.58          |
+| 13 | MAT_HORSE_HAIR_INST          | 馬 髪型3種(ボブ・ツインテ・ポニテ)＆帽下毛束               | 512×512    | map + normalMap + roughnessMap(woodGrain)                           | 0.72 / 0.02 / 0.50          |
+| 14 | MAT_HORSE_LIMB_INST          | 馬100人の屈曲腕脚・袖・白ソックス・体育館靴 (肌マップ修正) | 512×512    | map + normalMap + roughnessMap(characterSkin) + 肌SSS/布Sheen分離   | 0.72 / 0.00 / 0.58          |
+| 15 | MAT_CHARACTER_SKIN           | 主役Runner 頬張り頭部・微笑み口元・開いた5本指の手・腕脚   | 512×512    | map + normalMap + roughnessMap(characterSkin) + 肌SSSウォームラップ | 0.74 / 0.00 / 0.58          |
+| 16 | MAT_CHARACTER_HAIR           | 主役Runner 前髪3房・襟足4房・立体眉・上まぶた・黒目        | 512×512    | map + normalMap + roughnessMap(woodGrain)                           | 0.70 / 0.02 / 0.48          |
+| 17 | MAT_ATHLETIC_SHOE            | 主役Runner ベルクロ付き立体運動靴                          | 512×512    | map + normalMap + roughnessMap(shoeRubber)                          | 0.62 / 0.02 / 0.56          |
+| 18 | MAT_CEDAR_WOOD / _INST       | 丸太ベンチ6基・竹編み玉カゴ(Mesh) / 3樹種9変種56本幹(Inst) | 512×512    | map + normalMap + roughnessMap(woodGrain)                           | 0.88 / 0.00 / 0.50          |
+| 19 | MAT_TREE_FOLIAGE_INST        | 3樹種×3変種有機葉塊＋先端小葉房＆生垣36株 (#152918深葉陰) | 512×512    | map + normalMap + roughnessMap(foliage) + 逆光葉Translucency透過    | 0.54 / 0.00 / 0.64          |
+| 20 | MAT_GRASS_TUFT_INST          | 片面法線＋DoubleSide 5枚葉草花株480株                      | 512×512    | map + normalMap + roughnessMap(foliage) + 逆光葉Translucency透過    | 0.64 / 0.00 / 0.58          |
+| 21 | MAT_CONCRETE_WALL            | 0.36m彫込窓＋窓台＋軒下AO付き3階建校舎・体育館・住宅28棟   | 512×512    | map + normalMap + roughnessMap(concreteWall, 雨垂れウェザリング)    | 0.94 / 0.02 / 0.54          |
+| 22 | MAT_SCHOOL_WINDOW            | 校舎30区画＆体育館連窓 (#0f1824室内暗部＋ガラス粗さ0.07)   | 512×512    | map + normalMap + roughnessMap(schoolWindow)                        | 0.07〜0.29 / 0.18 / 1.42    |
+| 23 | MAT_SLATE_ROOF               | 体育館かまぼこ鋼板屋根・渡り廊下・倉庫・住宅28棟屋根       | 512×512    | map + normalMap + roughnessMap(slateRoof)                           | 0.60 / 0.24 / 0.78          |
+| 24 | MAT_CURB_CONCRETE / STONE    | 面取りコンクリート縁石220個・自然花崗岩景石48個            | 512×512    | map + normalMap + roughnessMap(naturalRock)                         | 0.86 / 0.03 / 0.52          |
+| 25 | MAT_BRUSHED_METAL / _INST    | 掲揚塔・朝礼台・鉄棒・時計(Mesh) / 風車ポール40基(Inst)    | 512×512    | map + normalMap + roughnessMap(brushedMetal)                        | 0.22 / 0.88 / 1.20          |
+| 26 | MAT_PAINTED_STEEL / GUARDRAIL| ジャングルジム2基・ゴール2基・コーン26個・紅白玉・防護柵   | 512×512    | map + normalMap + roughnessMap(brushedMetal)                        | 0.34 / 0.30 / 0.88          |
+| 27 | MAT_NET_MESH                 | 片面法線＋DoubleSide サッカーゴール網2基・防球網・玉カゴ網 | 256×256    | map(netMesh 菱形透過アルファ格子)                                   | 0.76 / 0.08 / 0.52          |
+| 28 | MAT_POND_WATER               | 石縁ビオトープ観察池の水面                                 | 512×512    | map + normalMap + roughnessMap(rippledWater, 流動さざ波)            | 0.10 / 0.24 / 1.42          |
+| 29 | MAT_WIND_RIBBON / _INST/PETAL| 失敗5角星(Mesh) / 風リボン＆風車(Inst) / 4色桜花弁(Inst)   | 512×512    | map + normalMap + roughnessMap(wovenFabric) + emissive              | 0.46〜0.66 / 0.08 / 0.62    |
+| 30 | MAT_AO_RUNNER / CHAR/MAT/BOX | MultiplyBlending + fog:false + toneMapped:false 乗算接地AO | 512×512    | contactCharAO / contactMatAO / contactBoxAO (#ffffff→#2a221c)      | Multiply Contact AO         |
+| 31 | MAT_SKY_DOME / CLOUD / RIDGE | 天球ドーム(FogExp2 0.0018同期)・立体積雲14基・2重里山      | GLSL/頂点色| 段階1〜4順光太陽高度(48°〜24°)連動シェーダ＋大気遠近里山＋立体雲    | Shader / Lambert            |
 
 ================================================================================
-【2. 段階構成（4段階）・溜まるもの（3種類）・連鎖と蓄積の仕組み】
+【2. 段階構成（4段階）・溜まるもの（3種類）・連鎖と蓄積の仕組み（不変維持）】
 ================================================================================
 - 物量：核の指示文の数値そのまま「100人（TOTAL_HORSES = 100）」が同時に3D空間に実在。
 - 4つの段階（必須要件：3つ以上）：
@@ -126,12 +140,9 @@
   3. 第3段階「速い流れ」（66〜88人目）：間隔 4.8〜8.6m の緩急リズム＋横オフセット ±0.56m。ドラッグ誘導と長短リズムの使い分け。
   4. 第4段階「百人花道クライマックス」（89〜100人目）：間隔 5.1〜9.4m、最大高さ 1.18m、横 ±0.76m の連続大跳躍。
 - 溜まるもの（3種類：必須要件「2種類以上」）：
-  - 蓄積①【100人の馬パレード群衆】：跳び越えた馬は消えず、中央芝生広場の10枚の織りラグ（10枚×10人＝100席）へ駆け寄って整列・応援し続ける（失敗しても失われない永続蓄積）。
-  - 蓄積②【連続跳躍の風リボン＆40基の風車エネルギー】：手つき跳び越し（ACRO_CHAIN_CLEAR）を連続成功させるたび chainCount が増加し、背中の3D風リボンが最大15節まで伸び、トラック脇の40基の風車が次々と高速回転し、次の助走初速・跳躍高度へ物理ボーナス（carryMomentum, windAuraCharge）として還元される。
+  - 蓄積①【100人の馬パレード群衆】：跳び越えた馬は消えず、中央芝生広場の10枚の織りラグ（10枚×10人＝100席）へ駆け寄って3パターンの応援モーションで整列・応援し続ける。
+  - 蓄積②【連続跳躍の風リボン＆40基の風車エネルギー】：手つき跳び越し（ACRO_CHAIN_CLEAR）を連続成功させるたび chainCount が増加し、背中の3D風リボンが最大15節まで伸び、トラック脇の40基の風車が高速回転し、次の助走初速・跳躍高度へ物理ボーナスとして還元される。
   - 蓄積③【踏み切り足跡と花びらの道】：踏み切るたびにそのタメ出力に応じた大きさ・色の立体花びらチョーク跡がトラック路面に最大240個刻まれ蓄積する。
-- 連鎖と状態伝播の仕組み（2段階以上の状態伝播）：
-  - 伝播系統A→B→D（王道連鎖）：Runnerが手をつく(HAND_PLANTED) → 馬(要素B)が接触位置・力に応じて BRACED_SPRING または背中を寄せる ASSIST_LEAN へ遷移し弾性エネルギーを蓄積 → 手離し払い出しで越えると馬が PARADE_CHEER へ遷移して中央広場行列(要素D)に加わり、Runnerに carryMomentum が継承され着地時の足ホールドで減速ゼロの連鎖ダッシュが発火する。
-  - 伝播系統A→B→C→A（寛容な救済連鎖）：タイミングがずれて手をつかずに馬へ接近 → 馬(要素B)が DUCK_EVADE（頭と腰を低くして回避）へ遷移 → 足元の体操マット(要素C)に着地するとマットが MAT_COMPRESSED_REBOUND へ遷移して圧縮反発し、Runner(要素A)を上前方へボヨンと弾き上げてクリアさせる（このとき chainCount はリセットされず半減で踏みとどまる）。
 
 ================================================================================
 【3. インタラクティブ実装の完了条件（3件以上の具体的入力値と排他的到達状態IDの検証表）】
@@ -141,7 +152,7 @@
    - 具体的入力値    : footHoldDurationSec = 0.04, handPress = false, steerTargetL = 0.0
    - 発火条件式      : footHoldDuration < 0.08 && landingS < (horse.s - horse.mat.radius)
    - 到達状態ID      : ARRIVAL_FAIL_SHORT_SKID （目標不成立・自動補正なし）
-   - 発生する構造変化: Runnerが FAIL_SKID_STOP（うつ伏せ足パタパタ＋頭上3Dオーブ回転）で停止、clearedParadeは増加せず(0)、chainCount=0へリセット、次に実行可能な操作が ['RECOVERY_STANDUP_TAP']（起き上がり復帰タップ）のみに切り替わる。
+   - 発生する構造変化: Runnerが FAIL_SKID_STOP（うつ伏せ足パタパタ＋頭上立体5角星回転）で停止、clearedParadeは増加せず(0)、chainCount=0へリセット、次に実行可能な操作が ['RECOVERY_STANDUP_TAP']（起き上がり復帰タップ）のみに切り替わる。
 
 2. [CASE_2_MID_OPTIMAL_VAULT]
    - 具体的入力値    : footHoldDurationSec = 0.58, handHoldDurationSec = 0.16, steerTargetL = 0.0
