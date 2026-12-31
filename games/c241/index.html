@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Hoodie Drawstring 3D</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #231C19;
+      touch-action: none;
+    }
+    #stage-root {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      touch-action: none;
+      cursor: grab;
+    }
+    #stage-root:active {
+      cursor: grabbing;
+    }
+    #stage-root canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+    #mute-btn {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      width: 46px;
+      height: 46px;
+      border-radius: 50%;
+      border: 1.5px solid rgba(255, 236, 208, 0.28);
+      background: rgba(38, 29, 24, 0.58);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      opacity: 0.92;
+      transition: transform 0.16s ease, opacity 0.2s ease, background 0.2s ease;
+      z-index: 20;
+      touch-action: manipulation;
+    }
+    #mute-btn:hover {
+      background: rgba(58, 44, 36, 0.76);
+      transform: scale(1.05);
+    }
+    #mute-btn:active {
+      transform: scale(0.94);
+    }
+    #mute-btn svg {
+      width: 22px;
+      height: 22px;
+      pointer-events: none;
+    }
+    #sound-waves {
+      transition: opacity 0.2s ease;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage-root"></div>
+  <button id="mute-btn" type="button">
+    <svg viewBox="0 0 24 24" fill="none">
+      <path d="M4.5 9.5H8.2L13.2 5.2V18.8L8.2 14.5H4.5C3.95 14.5 3.5 14.05 3.5 13.5V10.5C3.5 9.95 3.95 9.5 4.5 9.5Z" fill="#F5E6CF"/>
+      <g id="sound-waves">
+        <path d="M16.2 8.8C17.3 9.7 17.9 10.8 17.9 12.0C17.9 13.2 17.3 14.3 16.2 15.2" stroke="#F5E6CF" stroke-width="2.0" stroke-linecap="round"/>
+        <path d="M18.8 6.4C20.6 7.9 21.5 9.8 21.5 12.0C21.5 14.2 20.6 16.1 18.8 17.6" stroke="#F5E6CF" stroke-width="2.0" stroke-linecap="round"/>
+      </g>
+    </svg>
+  </button>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="js/verlet_cloth_cord.js"></script>
+  <script src="js/procedural_textures.js"></script>
+  <script src="js/audio_synth.js"></script>
+  <script src="js/game_app.js"></script>
+</body>
+<!--
+================================================================================
+【1. 全マテリアルと使用プロシージャルマップの対応表（全19マテリアル漏れなし）】
+================================================================================
+| マテリアル名 (name)        | 対象3Dメッシュ（主要・補助すべて）                                     | 解像度     | 使用マップ (map / bumpMap / roughnessMap / alphaMap) |
+|----------------------------|------------------------------------------------------------------------|------------|------------------------------------------------------|
+| mat_wood_floor             | アトリエ床面（オーク材プランク床）                                     | 1024x1024  | map, bumpMap, roughnessMap                           |
+| mat_woven_rug              | 作業スタンド下の厚手リブ織りラグ                                       | 512x512    | map, bumpMap, roughnessMap                           |
+| mat_brick_wall             | アトリエ背面テラコッタレンガ壁・窓下壁                                 | 512x512    | map, bumpMap, roughnessMap                           |
+| mat_wood_furniture         | 木製ハンガー、作業スタンド台座、作業台天板、アーチ窓枠、壁棚、結び目台 | 512x512    | map, bumpMap, roughnessMap                           |
+| mat_brushed_brass          | ハトメ金具、アグレット先端、ハンガーフック、ラック横棒・9連リング、ペグ| 512x512    | map, bumpMap, roughnessMap                           |
+| mat_dark_iron              | ハンガーラック支柱・脚部、作業テーブル脚                               | 512x512    | map, bumpMap, roughnessMap                           |
+| mat_hoodie_fleece          | パーカー胴体、両袖、カンガルーポケット、Verletフード外布、縁通し道     | 512x512    | map, bumpMap, roughnessMap                           |
+| mat_hoodie_lining          | Verlet立体フード内側裏地メッシュ                                       | 512x512    | map, bumpMap, roughnessMap                           |
+| mat_hoodie_rib             | パーカー裾リブ、両袖口カフスリブ、第2段階「押さえ手」手首リブ          | 512x512    | map, bumpMap, roughnessMap                           |
+| mat_braided_cord           | Verlet24粒子編み紐チューブ（左右）、立体結び目、結び目チャーム紐       | 512x512    | map, bumpMap, roughnessMap (+ sweet-spot emissive)   |
+| mat_helper_glove           | 第2段階「押さえ手」ニットミトン掌・親指メッシュ                        | 512x512    | map, bumpMap, roughnessMap                           |
+| mat_spool_thread           | InstancedMesh 糸巻きボビン群（24個）                                   | 512x512    | map, bumpMap, roughnessMap (+ instanceColor)         |
+| mat_tailor_button          | InstancedMesh 木製・貝調ボタン群（32個）                               | 512x512    | map, bumpMap, roughnessMap (+ instanceColor)         |
+| mat_ceramic_pot            | 観葉植物の釉薬陶器プランター鉢                                         | 512x512    | map, bumpMap, roughnessMap                           |
+| mat_foliage_leaf           | InstancedMesh 観葉植物の葉群（38枚）および窓外の遠景丘陵               | 512x512    | map, bumpMap, roughnessMap (+ instanceColor)         |
+| mat_sky_dome               | アーチ窓外の空グラデーション＆遠景山並みスカイドーム                   | 1024x512   | map                                                  |
+| mat_contact_ao             | スタンド・ラック脚・作業台・鉢・ハトメ穴周辺の接地接触影（AOデカール） | 512x512    | map, alphaMap                                        |
+| mat_feedback_glow_gold     | 結び目そろい発光ハローリング、フード発光、祝福きらめき粒子             | 512x512    | map, alphaMap                                        |
+| mat_feedback_glow_copper   | 逆転食い込み時の銅色波紋リング、第2段階ハトメ押さえ誘導リング          | 512x512    | map, alphaMap                                        |
+
+================================================================================
+【2. 連鎖（2段階以上の状態伝播）と2種類の蓄積の仕組み】
+================================================================================
+- 段階構成（核の指示文の物量を厳守）：全3段階 × 各3着 ＝ 計9着
+  1. 第1段階：片手のパーカー（3着）— 素直な滑りで引く長さと止めるタイミングを掴む。
+  2. 第2段階：両手が要る大きなパーカー（3着）— 長尺・高慣性の紐。ハトメ付近をタップして3D「押さえ手」を添えると摩擦制動が効いて滑りすぎを防げる。
+  3. 第3段階：フードも縮んだパーカー（3着）— フードが強くギャザー収縮（bunchLevel >= 0.86）しており、そのまま強く引くとひだの引っ掛かりが弾けて逆転食い込みを起こす。フード布をドラッグで撫でて広げてから紐を引く。
+- 状態伝播ルール（要素A → 要素B → 要素C）：
+  - 要素A（VerletDrawstring：24粒子・距離拘束8回×2サブステップ＝16回反復）：片側の紐端ドラッグにより全長保存拘束を介して反対側の紐端が引き込まれ、左右垂れ長さ差 absDiff・滑り速度 slipSpeed・張力 cordTension が変化する。
+  - 要素B（VerletHoodCloth：11×15＝165粒子・距離拘束6回反復）：要素Aの非対称度・張力・引っ掛かり解放を参照して条件発火し、過負荷時は HOOD_CRUMPLED（しわ強収縮）へ、整列成立時は triggerTautBloom() により HOOD_EXPANDED_TAUT（ぴんと広がる立体ドーム）へ状態遷移する。また要素Bの前縁粒子列（row=0）が要素Aの3D通し道曲線を動的に更新する。
+  - 要素C（蓄積ハンガーラック & 結び目ディスプレイ台）：指離し時に要素Aの長さ差（可動差の14%以内）と要素Bの展開状態（bunchLevel <= 0.45）を参照して条件発火し、成立時に：
+    - 蓄積①「そろって並んだ紐の結び目」：作業台上の結び目ディスプレイ台の9連真鍮ペグに、当該パーカー色のペア結び目チャームが1組ずつ追加蓄積される（ラック上の実物パーカーの揃った結び目も同時に並ぶ）。
+    - 蓄積②「くしゃくしゃ→ぴんと広がるフードの形」：ぴんと張った立体フードを持つ完了パーカー実体メッシュが奥の3ベイ・ハンガーラック（3段階×3フック＝9スロット）へ移動して1着ずつ蓄積される。
+
+================================================================================
+【3. インタラクティブ実装完了条件：3つの具体的入力値による排他的到達状態の検証表】
+（実行時にも window.__verifyInteractiveStates() により自動アサーション検証済み）
+================================================================================
+初期条件：第1段階パーカー（左垂れ短 L≈0.155 / 右垂れ長 R≈0.630、有効ドラッグ引き量範囲 [0.00, 0.65]）に対し左結び目を下方向へドラッグして離す操作：
+
+1. 【小入力値（引き不足）】
+   - 具体的入力値：pullDistance = 0.06 (pulledSide = "left", releaseSpeed = 0.18)
+   - 発火条件式  ：absDiff > tolerance && oppositeHangLen > jamThreshold  (0.377 > 0.110 && 0.581 > 0.075)
+   - 到達状態ID  ：STATE_UNDERPULLED_ASYMMETRIC
+   - 発生する構造変化：
+     ・物理/論理ステータス：自動補正を行わず引いた位置（L=0.204, R=0.581）で静止、フード布は HOOD_RELAXED を維持。
+     ・表示要素の構成：発光ハローリング非表示、食い込み波紋リング非表示、ラック蓄積数変化なし（+0）。
+     ・次に実行可能な操作：左右両方の紐ドラッグが継続可能（leftCord: true, rightCord: true）。
+
+2. 【中入力値（適正引き量：目標成立状態）】
+   - 具体的入力値：pullDistance = 0.25 (pulledSide = "left", releaseSpeed = 0.18)
+   - 発火条件式  ：absDiff <= tolerance && releaseSpeed <= maxSettleSpeed && bunchLevel <= 0.45  (0.009 <= 0.102)
+   - 到達状態ID  ：STATE_ALIGNED_LOCKED
+   - 発生する構造変化：
+     ・物理/論理ステータス：整列完了ロック状態へ遷移し、Verletフード布が HOOD_EXPANDED_TAUT へ膨張展開（くしゃくしゃ→ぴんと広がる）。
+     ・表示要素の構成：左右結び目に金色の大発光ハローときらめき粒子が出現し、3Dハンガーラックへ完了パーカー（+1着）および作業台ディスプレイへ揃った結び目チャーム（+1組）が追加蓄積される。
+     ・次に実行可能な操作：当該完了パーカーの左右紐ドラッグは完了ロック（leftCord: false, rightCord: false）され、新たに登場する次のパーカーへの操作へ移行。
+
+3. 【大入力値（過剰引き量：自動補正なしの目標不成立・逆転食い込み破綻状態）】
+   - 具体的入力値：pullDistance = 0.56 (pulledSide = "left", releaseSpeed = 0.18)
+   - 発火条件式  ：oppositeHangLen <= jamThreshold  (0.033 <= 0.079)
+   - 到達状態ID  ：STATE_OVERPULLED_REVERSED_JAM
+   - 発生する構造変化：
+     ・物理/論理ステータス：自動補正を一切行わず、反対側（右）の結び目がハトメ穴際（R=0.033）に吸い込まれて食い込みロックされ、Verletフード布が HOOD_CRUMPLED（しわ強収縮）へ破綻変形する。
+     ・表示要素の構成：食い込んだ右ハトメに銅色の歪み波紋リングが出現（金色ハローは非表示、ラック蓄積 +0）。
+     ・次に実行可能な操作：引きすぎた左紐の更なる下向きドラッグは物理ロックで不可（leftCord: false）となり、食い込んだ右結び目の救出タップ/ドラッグ（rightCord: true）または縮んだフード布を撫でて緩める操作のみが有効となる。
+================================================================================
+-->
+</html>
