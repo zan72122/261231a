@@ -1,0 +1,188 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #1c3d5a;
+  touch-action: none;
+}
+
+#app {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  touch-action: none;
+}
+
+#viewport3d {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+#viewport3d canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* 上部ユーティリティボタン（文字・数字・記号一切なし、純粋な絵アイコンのみ） */
+.corner-btn {
+  position: absolute;
+  top: max(16px, env(safe-area-inset-top, 16px));
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 248, 232, 0.55);
+  background: radial-gradient(circle at 35% 30%, rgba(44, 66, 92, 0.72), rgba(20, 32, 48, 0.84));
+  box-shadow: 0 6px 18px rgba(10, 18, 28, 0.38), inset 0 1px 2px rgba(255, 255, 255, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 20;
+  transition: transform 0.14s cubic-bezier(0.2, 0.9, 0.3, 1.2), background 0.2s ease;
+  touch-action: none;
+}
+
+.corner-btn:active {
+  transform: scale(0.90);
+}
+
+#btn-reset {
+  left: max(16px, env(safe-area-inset-left, 16px));
+}
+
+#btn-sound {
+  right: max(16px, env(safe-area-inset-right, 16px));
+}
+
+#btn-sound.is-muted #sound-waves {
+  opacity: 0.12;
+  transform: scale(0.82);
+}
+
+#sound-waves {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  transform-origin: 24px 24px;
+}
+
+/* 下部メイン操作パッド（「足」と「手」の2ボタン：文字・記号ゼロ、身体イラスト＋波動リングのみ） */
+#controls-layer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: max(18px, env(safe-area-inset-bottom, 18px));
+  padding: 0 max(22px, env(safe-area-inset-left, 22px));
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  pointer-events: none;
+  z-index: 15;
+}
+
+.action-pad {
+  position: relative;
+  width: clamp(118px, 21vmin, 164px);
+  height: clamp(118px, 21vmin, 164px);
+  border-radius: 50%;
+  border: none;
+  background: radial-gradient(circle at 36% 28%, rgba(255, 251, 240, 0.92), rgba(232, 218, 194, 0.82) 68%, rgba(196, 174, 142, 0.88) 100%);
+  box-shadow:
+    0 12px 28px rgba(12, 22, 34, 0.44),
+    0 3px 8px rgba(12, 22, 34, 0.28),
+    inset 0 2px 4px rgba(255, 255, 255, 0.85),
+    inset 0 -5px 10px rgba(120, 92, 58, 0.28);
+  pointer-events: auto;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  transition: transform 0.10s ease, box-shadow 0.15s ease, filter 0.15s ease;
+}
+
+.action-pad.is-pressed {
+  transform: scale(0.91) translateY(4px);
+  box-shadow:
+    0 4px 12px rgba(12, 22, 34, 0.45),
+    inset 0 3px 8px rgba(95, 68, 38, 0.35);
+}
+
+.action-pad.cue-pulse {
+  animation: gentleInvite 1.5s ease-in-out infinite;
+}
+
+.action-pad.hand-ready {
+  background: radial-gradient(circle at 36% 28%, rgba(255, 248, 214, 0.98), rgba(252, 206, 104, 0.92) 70%, rgba(224, 152, 40, 0.95) 100%);
+  box-shadow:
+    0 0 28px rgba(250, 192, 56, 0.82),
+    0 10px 24px rgba(12, 22, 34, 0.42),
+    inset 0 2px 5px rgba(255, 255, 255, 0.95);
+}
+
+.action-pad.recover-ready {
+  animation: recoverBounce 0.75s ease-in-out infinite;
+}
+
+@keyframes gentleInvite {
+  0%, 100% {
+    transform: scale(1.0);
+    box-shadow: 0 12px 28px rgba(12, 22, 34, 0.44), 0 0 0 0 rgba(235, 110, 72, 0.0);
+  }
+  50% {
+    transform: scale(1.045);
+    box-shadow: 0 14px 32px rgba(12, 22, 34, 0.48), 0 0 0 14px rgba(235, 110, 72, 0.28);
+  }
+}
+
+@keyframes recoverBounce {
+  0%, 100% { transform: translateY(0) scale(1.0); }
+  50% { transform: translateY(-7px) scale(1.06); }
+}
+
+.pad-svg {
+  width: 86%;
+  height: 86%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.charge-ring-bg {
+  fill: none;
+  stroke: rgba(70, 56, 40, 0.16);
+  stroke-width: 7;
+}
+
+.charge-ring-fill {
+  fill: none;
+  stroke: #d9482b;
+  stroke-width: 7.5;
+  stroke-linecap: round;
+  transform: rotate(-90deg);
+  transform-origin: 60px 60px;
+  stroke-dasharray: 339.29;
+  stroke-dashoffset: 339.29;
+  transition: stroke 0.12s ease;
+}
+
+#pad-hand .charge-ring-fill {
+  stroke: #d98a16;
+}
+
+.pad-illust {
+  transition: transform 0.08s ease;
+  transform-origin: 60px 60px;
+}
