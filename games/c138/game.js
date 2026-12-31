@@ -93,7 +93,7 @@
   }
 
   // =========================================================================
-  // ジオメトリUV正規化・外向き法線保証Lathe・面取り立体造形ヘルパー
+  // ジオメトリUV正規化・外向き法線保証Lathe・面取り立体造形・テーパーTube・ロゼット葉群ヘルパー
   // =========================================================================
   function projectBoxLikeUVs(geom, scaleU, scaleV) {
     geom.computeBoundingBox();
@@ -191,8 +191,8 @@
   }
 
   /**
-   * 素のBoxGeometryを一切使わず、全エッジに滑らかな面取りを持つ建築・備品用ソリッドを生成
-   * 中心が (0, height/2, 0) または center=true で (0,0,0) になる扱いやすいヘルパー
+   * シャドウマップ範囲外の周辺ビル群にも鮮烈な日向面(1.00)・中間面(0.76)・日陰面(0.50)・下面(0.38)と
+   * 都市キャニオン下部→上部(0.70→1.00)の立体陰影を与える頂点カラー付き建築ソリッド
    */
   function createSkylineBlockGeometry(width, height, depth, radius, bevel, metricUVScale) {
     const b = Math.min(bevel || 0.03, width * 0.18, height * 0.18, depth * 0.18);
@@ -217,6 +217,38 @@
     } else {
       projectBoxLikeUVs(geom, 1, 1);
     }
+
+    // 太陽方向 (-0.79, 0.48, 0.36) に基づく方向別陰影＋都市キャニオン高さ遮蔽頂点カラー
+    const pos = geom.attributes.position;
+    const norm = geom.attributes.normal;
+    const colors = new Float32Array(pos.count * 3);
+    const applyCanyonGrad = height >= 3.2;
+    const invH = 1.0 / Math.max(0.5, height);
+
+    for (let i = 0; i < pos.count; i++) {
+      const nx = norm.getX(i);
+      const ny = norm.getY(i);
+      const nz = norm.getZ(i);
+      let dirShade;
+      if (ny < -0.55) {
+        dirShade = 0.38;
+      } else if (ny > 0.65) {
+        dirShade = 0.90;
+      } else {
+        // 西向き(-X) = 1.00、南向き(+Z正面) = 0.78〜0.84、北向き(-Z) = 0.54、東向き(+X日陰) = 0.50
+        const hDot = nx * (-0.79) + nz * 0.36;
+        const t = Math.max(0, Math.min(1, (hDot + 0.79) / 1.58));
+        dirShade = 0.50 + 0.50 * t;
+      }
+      const canyon = applyCanyonGrad
+        ? (0.70 + 0.30 * Math.max(0, Math.min(1, pos.getY(i) * invH)))
+        : 1.0;
+      const v = dirShade * canyon;
+      colors[i * 3] = v;
+      colors[i * 3 + 1] = v;
+      colors[i * 3 + 2] = v;
+    }
+    geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     return geom;
   }
 
@@ -234,7 +266,6 @@
       bevelSegments: 3,
       curveSegments: 10
     });
-    // Shape平面(X,Y) → 水平(X,Z)、押し出しZ → 垂直+Y へ変換し底面を y=0 に揃える
     geom.rotateX(-Math.PI * 0.5);
     geom.computeBoundingBox();
     geom.translate(0, -geom.boundingBox.min.y, 0);
@@ -249,7 +280,6 @@
 
   /**
    * Three.js r128 LatheGeometry 外向き法線保証ヘルパー
-   * 閉じた中実回転体プロファイルについて、外壁が下(yMin)→上(yMax)の順になるよう検証・補正する
    */
   function createSolidLatheGeometry(profilePairs, segments) {
     let pairs = profilePairs.slice();
@@ -263,7 +293,6 @@
     const geom = new THREE.LatheGeometry(pts, segments || 24);
     geom.computeVertexNormals();
 
-    // 放射方向との内積を検査し、万一裏返っていればインデックスを反転して再計算
     const pos = geom.attributes.position;
     const norm = geom.attributes.normal;
     let radialDotSum = 0;
@@ -289,6 +318,118 @@
   }
 
   /**
+   * 曲線に沿って根元半径 rStart から先端半径 rEnd へ滑らかに絞られるテーパーTubeジオメトリ（前髪房・植栽幹枝用）
+   */
+  function createTaperedCurveTubeGeometry(curve, tubularSegments, rStart, rEnd, radialSegments) {
+    const tSegs = tubularSegments || 12;
+    const rSegs = radialSegments || 8;
+    const geom = new THREE.TubeGeometry(curve, tSegs, 1.0, rSegs, false);
+    const pos = geom.attributes.position;
+    const ringStride = rSegs + 1;
+
+    if (pos.count === (tSegs + 1) * ringStride) {
+      const centerPt = new THREE.Vector3();
+      for (let i = 0; i <= tSegs; i++) {
+        const u = i / tSegs;
+        curve.getPointAt(u, centerPt);
+        const r = Math.max(0.0004, rStart + (rEnd - rStart) * Math.pow(u, 0.9));
+        const base = i * ringStride;
+        for (let j = 0; j < ringStride; j++) {
+          const idx = base + j;
+          pos.setXYZ(
+            idx,
+            centerPt.x + (pos.getX(idx) - centerPt.x) * r,
+            centerPt.y + (pos.getY(idx) - centerPt.y) * r,
+            centerPt.z + (pos.getZ(idx) - centerPt.z) * r
+          );
+        }
+      }
+      pos.needsUpdate = true;
+      geom.computeVertexNormals();
+    }
+    return geom;
+  }
+
+  /**
+   * 素の球体を完全排除した複合ボタニカル・ロゼット葉群ジオメトリ（先端が尖り中央脈に沿って反る立体葉5枚束、外径約0.24m）
+   */
+  function createBotanicalRosetteGeometry() {
+    const positions = [];
+    const uvs = [];
+    const indices = [];
+
+    const bladeCount = 5;
+    const segsU = 6;
+
+    for (let b = 0; b < bladeCount; b++) {
+      const isUpperTier = (b % 2) === 1;
+      const az = (b / bladeCount) * Math.PI * 2 + (isUpperTier ? 0.24 : 0.0);
+      const cosA = Math.cos(az);
+      const sinA = Math.sin(az);
+
+      const bladeLen = isUpperTier ? 0.112 : 0.132;
+      const maxHalfW = isUpperTier ? 0.028 : 0.034;
+      const liftGain = isUpperTier ? 0.072 : 0.044;
+      const droopGain = isUpperTier ? 0.022 : 0.040;
+      const baseY = isUpperTier ? 0.018 : 0.0;
+
+      const vOffset = positions.length / 3;
+
+      for (let i = 0; i <= segsU; i++) {
+        const t = i / segsU;
+        // 葉身の輪郭：根元葉柄から膨らみ、先端(t=1)で鋭く尖る
+        const widthProfile = Math.sin(Math.pow(t, 0.72) * Math.PI) * (1.0 - 0.18 * t);
+        const hw = Math.max(0.0008, maxHalfW * widthProfile);
+        const thick = Math.max(0.0006, 0.0075 * (1.0 - t * 0.72));
+        const vFold = hw * 0.26; // 中央脈に沿ったV字の立体反り
+
+        const radialDist = 0.008 + t * bladeLen;
+        const archY = baseY + Math.sin(t * Math.PI * 0.68) * liftGain - t * t * droopGain;
+
+        // 断面4頂点：0=左縁, 1=上面中央脈, 2=右縁, 3=下面中央脈竜骨
+        const localPts = [
+          [-hw, archY + vFold, radialDist, 0.0],
+          [0.0, archY + thick * 0.5, radialDist, 0.5],
+          [hw, archY + vFold, radialDist, 1.0],
+          [0.0, archY - thick * 0.65, radialDist, 0.5]
+        ];
+
+        for (let k = 0; k < 4; k++) {
+          const lx = localPts[k][0];
+          const ly = localPts[k][1];
+          const lz = localPts[k][2];
+          const wx = lx * cosA + lz * sinA;
+          const wz = -lx * sinA + lz * cosA;
+          positions.push(wx, ly, wz);
+          uvs.push(localPts[k][3], t);
+        }
+      }
+
+      for (let i = 0; i < segsU; i++) {
+        const r0 = vOffset + i * 4;
+        const r1 = vOffset + (i + 1) * 4;
+        // 上面左・上面右（外向き +Y 法線）
+        indices.push(r0 + 0, r0 + 1, r1 + 1);
+        indices.push(r0 + 0, r1 + 1, r1 + 0);
+        indices.push(r0 + 1, r0 + 2, r1 + 2);
+        indices.push(r0 + 1, r1 + 2, r1 + 1);
+        // 下面右・下面左（外向き -Y 法線）
+        indices.push(r0 + 2, r0 + 3, r1 + 3);
+        indices.push(r0 + 2, r1 + 3, r1 + 2);
+        indices.push(r0 + 3, r0 + 0, r1 + 0);
+        indices.push(r0 + 3, r1 + 0, r1 + 3);
+      }
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geom.setIndex(indices);
+    geom.computeVertexNormals();
+    return geom;
+  }
+
+  /**
    * Z軸正方向 (0 → length) に伸びるテーパー回転体リム（2ボーンIK腕・脚用）
    */
   function createZAlignedLimbGeometry(rStart, rMid, rEnd, length, segments) {
@@ -302,7 +443,6 @@
       [0.0, length]
     ];
     const geom = createSolidLatheGeometry(profile, segments || 18);
-    // +Y軸方向(0..length)を +Z軸方向(0..length)へ回転（lookAtターゲット方向に一致）
     geom.rotateX(Math.PI * 0.5);
     return geom;
   }
@@ -355,12 +495,13 @@
       });
       padGeom.center();
       projectBoxLikeUVs(padGeom, 1.5, 1.5);
-      const padFront = new THREE.Mesh(padGeom, materials.rubberCobalt);
+      const dimpleCobalt = materials.rubberDimpleCobalt || materials.rubberCobalt;
+      const padFront = new THREE.Mesh(padGeom, dimpleCobalt);
       padFront.position.z = 0.022;
       padFront.castShadow = true;
       group.add(padFront);
 
-      const padBack = new THREE.Mesh(padGeom, materials.rubberCobalt);
+      const padBack = new THREE.Mesh(padGeom, dimpleCobalt);
       padBack.position.z = -0.022;
       padBack.castShadow = true;
       group.add(padBack);
@@ -399,7 +540,6 @@
       brace.castShadow = true;
       group.add(brace);
     } else if (partId === 'curve_cup') {
-      // 外壁を下→上、内壁を上→下に並べて全ポリゴン外向き法線を完全保証
       const pts = [];
       pts.push(new THREE.Vector2(0.0, -0.024));
       for (let i = 0; i <= 14; i++) {
@@ -508,7 +648,6 @@
         springHolder.add(coil);
       }
 
-      // 下→上の正しい回転体順序で外向き法線を保証
       const strikerGeom = createSolidLatheGeometry([
         [0.0, -0.014],
         [0.145, -0.014],
@@ -530,11 +669,12 @@
   }
 
   // =========================================================================
-  // ベースラケット3Dメッシュ（5層合板＆保護サイドテープ＋真鍮グリップインレイ＋両面ディンプルラバー）
+  // ベースラケット3Dメッシュ（5枚合板ウォルナット芯層積層断面＋保護ヘッドテープ＋粘着裏ソフト両面ラバー）
   // =========================================================================
   function buildBaseRacketMesh(THREE, materials, rubberMaterialFront, rubberMaterialBack) {
     const root = new THREE.Group();
 
+    // 表板・添芯を含むメイプル外層ブレード
     const bladeShape = createBladeTeardropShape(0.30, 0.34);
     const bladeGeom = new THREE.ExtrudeGeometry(bladeShape, {
       depth: 0.024, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.008, bevelSegments: 4, curveSegments: 36
@@ -546,54 +686,73 @@
     bladeMesh.receiveShadow = true;
     root.add(bladeMesh);
 
-    // ブレード側面の濃色プロテクトサイドテープ＆金ピンストライプ縁取り
-    const edgePts = [];
-    const edgeSteps = 44;
-    for (let i = 0; i <= edgeSteps; i++) {
-      const t = (i / edgeSteps) * Math.PI * 2;
-      if (t > Math.PI * 1.34 && t < Math.PI * 1.66) continue; // グリップ接合部を避ける
-      const sinT = Math.sin(t);
-      const cosT = Math.cos(t);
-      const taper = sinT < 0 ? (1.0 - 0.18 * Math.pow(-sinT, 1.4)) : 1.0;
-      edgePts.push(new THREE.Vector3(cosT * 0.309 * taper, sinT * 0.349 + 0.12, 0));
+    // 木口（側面）に5枚合板の積層感をつくる中央ウォルナット中芯層（厚み 0.006m）
+    const coreShape = createBladeTeardropShape(0.3084, 0.3484);
+    const coreGeom = new THREE.ExtrudeGeometry(coreShape, {
+      depth: 0.006, bevelEnabled: false, curveSegments: 36
+    });
+    coreGeom.translate(0, 0, -0.003);
+    projectBoxLikeUVs(coreGeom, 1.0, 1.0);
+    const corePlyMesh = new THREE.Mesh(coreGeom, materials.racketHandleWood);
+    corePlyMesh.castShadow = true;
+    root.add(corePlyMesh);
+
+    // 添芯の極薄ダークライン2層（表板と中芯の間の積層コントラスト）
+    const subPlyShape = createBladeTeardropShape(0.3065, 0.3465);
+    const subPlyGeom = new THREE.ExtrudeGeometry(subPlyShape, {
+      depth: 0.0018, bevelEnabled: false, curveSegments: 32
+    });
+    subPlyGeom.translate(0, 0, -0.0009);
+    for (let sz = -1; sz <= 1; sz += 2) {
+      const subPly = new THREE.Mesh(subPlyGeom, materials.racketHandleWood);
+      subPly.position.z = sz * 0.0095;
+      root.add(subPly);
     }
-    // 連続区間に並べ替え（角度 -0.34π .. +1.34π）
+
+    // ブレード先端クラウン部の保護サイドテープ（木口のエラ〜スロート部の5枚合板積層を見せつつ先端を保護）
     const arcPts = [];
-    for (let i = 0; i <= 40; i++) {
-      const t = -Math.PI * 0.34 + (i / 40) * (Math.PI * 1.68);
+    for (let i = 0; i <= 32; i++) {
+      const t = -Math.PI * 0.08 + (i / 32) * (Math.PI * 1.16);
       const sinT = Math.sin(t);
       const cosT = Math.cos(t);
       const taper = sinT < 0 ? (1.0 - 0.18 * Math.pow(-sinT, 1.4)) : 1.0;
-      arcPts.push(new THREE.Vector3(cosT * 0.307 * taper, sinT * 0.347 + 0.12, 0));
+      arcPts.push(new THREE.Vector3(cosT * 0.308 * taper, sinT * 0.348 + 0.12, 0));
     }
     const tapeCurve = new THREE.CatmullRomCurve3(arcPts);
     const sideTape = new THREE.Mesh(
-      new THREE.TubeGeometry(tapeCurve, 44, 0.0125, 10, false),
+      new THREE.TubeGeometry(tapeCurve, 36, 0.0105, 10, false),
       materials.darkCastMetal
     );
-    sideTape.scale.set(1, 1, 1.15);
+    sideTape.scale.set(1, 1, 1.12);
     sideTape.castShadow = true;
     root.add(sideTape);
 
+    // 粘着裏ソフトトップシートラバー（濃紅 tackyRubberCrimson / 濃青 tackyRubberCobalt）
     const padShape = createBladeTeardropShape(0.278, 0.315);
     const padGeom = new THREE.ExtrudeGeometry(padShape, {
       depth: 0.008, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.004, bevelSegments: 3, curveSegments: 32
     });
-    projectBoxLikeUVs(padGeom, 1.6, 1.6);
+    projectBoxLikeUVs(padGeom, 1.0, 1.0);
 
-    const frontPad = new THREE.Mesh(padGeom, rubberMaterialFront || materials.rubberCrimson);
+    const frontPad = new THREE.Mesh(
+      padGeom,
+      rubberMaterialFront || materials.tackyRubberCrimson || materials.rubberCrimson
+    );
     frontPad.position.z = 0.014;
     frontPad.castShadow = true;
     frontPad.receiveShadow = true;
     root.add(frontPad);
 
-    const backPad = new THREE.Mesh(padGeom, rubberMaterialBack || materials.rubberCobalt);
+    const backPad = new THREE.Mesh(
+      padGeom,
+      rubberMaterialBack || materials.tackyRubberCobalt || materials.rubberCobalt
+    );
     backPad.position.z = -0.022;
     backPad.castShadow = true;
     backPad.receiveShadow = true;
     root.add(backPad);
 
-    // 外向き法線保証のフレアグリップ回転体
+    // 無塗装マット導管仕上げのフレアグリップ回転体
     const gripPairs = [[0.0, -0.45]];
     const gripSteps = 18;
     for (let i = 0; i <= gripSteps; i++) {
@@ -609,7 +768,7 @@
     gripMesh.receiveShadow = true;
     root.add(gripMesh);
 
-    // グリップ根元の楕円真鍮メダリオンインレイ（表裏、文字なし）
+    // グリップ根元の楕円真鍮メダリオンインレイ（金属反射との対比、文字なし）
     for (let side = -1; side <= 1; side += 2) {
       const inlay = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.008, 20), materials.brassMetal);
       inlay.rotation.x = Math.PI * 0.5;
@@ -624,7 +783,6 @@
     cap.castShadow = true;
     root.add(cap);
 
-    // 相手打ち手キャラクターの2ボーンIK手首が握る正確なグリップアンカー
     const gripAnchor = new THREE.Object3D();
     gripAnchor.position.set(0, -0.30, 0);
     root.add(gripAnchor);
@@ -638,88 +796,90 @@
   }
 
   // =========================================================================
-  // 全6試合（matchIndex 0..5）の相手打ち手アスリート外観プロファイル表
+  // 全6試合（matchIndex 0..5）の相手打ち手アスリート外観プロファイル表（白飛び防止オフホワイトグレー調整済み）
   // =========================================================================
   const MATCH_ATHLETE_PROFILES = [
     {
-      // 第1試合 (wide_plate): コバルトポロ＋白スポーツサンバイザー＋白ショーツ
-      jerseyHex: 0x1f63d8,
-      trimHex: 0xf4f7fb,
-      shortsHex: 0xeef3f8,
-      shoeHex: 0x1f63d8,
-      hairHex: 0x262d3a,
+      // 第1試合 (wide_plate): コバルトポロ＋オフホワイトサンバイザー＆ショーツ
+      jerseyHex: 0x1b56c2,
+      trimHex: 0xd8e0ea,
+      shortsHex: 0xd8e0ea,
+      shoeHex: 0x1b56c2,
+      hairHex: 0x222834,
       headgear: 'sun_visor',
-      visorHex: 0xf5f8fc,
+      visorHex: 0xd8e0ea,
       heightScale: 0.97,
       browAngle: 0.10
     },
     {
       // 第2試合 (side_wing): アンバーイエロー×赤トリムジャージ＋後ろ被りキャップ
-      jerseyHex: 0xe69a18,
-      trimHex: 0xc93b2b,
-      shortsHex: 0x202c3d,
-      shoeHex: 0xc93b2b,
-      hairHex: 0x3b281c,
+      jerseyHex: 0xd98e14,
+      trimHex: 0xb83324,
+      shortsHex: 0x1e2938,
+      shoeHex: 0xb83324,
+      hairHex: 0x362418,
       headgear: 'backwards_cap',
-      visorHex: 0xc93b2b,
+      visorHex: 0xb83324,
       heightScale: 1.00,
       browAngle: 0.16
     },
     {
       // 第3試合 (curve_cup): エメラルドユニフォーム＋黄色ヘアバンド＋丸フレームゴーグル
-      jerseyHex: 0x159967,
-      trimHex: 0xf4c531,
-      shortsHex: 0x1c3632,
-      shoeHex: 0x159967,
-      hairHex: 0x1e252f,
+      jerseyHex: 0x12875b,
+      trimHex: 0xe6b828,
+      shortsHex: 0x19302c,
+      shoeHex: 0x12875b,
+      hairHex: 0x1a2029,
       headgear: 'headband_goggles',
-      visorHex: 0xf4c531,
+      visorHex: 0xe6b828,
       heightScale: 0.98,
       browAngle: 0.18
     },
     {
       // 第4試合 (spin_roller): タンジェリンオレンジ×濃紺トラックジャケット＋バンダナ＆ツインお団子
-      jerseyHex: 0xe05d1b,
-      trimHex: 0x1d344d,
-      shortsHex: 0x1b2b40,
-      shoeHex: 0xe05d1b,
-      hairHex: 0x2d1e18,
+      jerseyHex: 0xcf5215,
+      trimHex: 0x1a2f46,
+      shortsHex: 0x182638,
+      shoeHex: 0xcf5215,
+      hairHex: 0x291b15,
       headgear: 'bandana_buns',
-      visorHex: 0x1d344d,
+      visorHex: 0x1a2f46,
       heightScale: 1.02,
       browAngle: 0.22
     },
     {
       // 第5試合 (split_frame): シアンテックジャージ＋オーバーイヤーヘッドホン＋クリアバイザー
-      jerseyHex: 0x0d9bb5,
-      trimHex: 0xffbe2e,
-      shortsHex: 0x1d2633,
-      shoeHex: 0x0d9bb5,
-      hairHex: 0x1a2230,
+      jerseyHex: 0x0b89a1,
+      trimHex: 0xf0b126,
+      shortsHex: 0x1a222e,
+      shoeHex: 0x0b89a1,
+      hairHex: 0x171e2b,
       headgear: 'headphones_visor',
-      visorHex: 0xffbe2e,
+      visorHex: 0xf0b126,
       heightScale: 1.05,
       browAngle: 0.26
     },
     {
       // 第6試合以降 (turbo_spring / エキシビション): マゼンタ×ゴールド王冠バイザーチャンピオン
-      jerseyHex: 0xc92a6a,
-      trimHex: 0xf7b801,
-      shortsHex: 0xf2f4f8,
-      shoeHex: 0xc92a6a,
-      hairHex: 0x1e1a28,
+      jerseyHex: 0xb5225d,
+      trimHex: 0xebae00,
+      shortsHex: 0xd8e0ea,
+      shoeHex: 0xb5225d,
+      hairHex: 0x1a1624,
       headgear: 'crown_visor',
-      visorHex: 0xf7b801,
+      visorHex: 0xebae00,
       heightScale: 1.07,
       browAngle: 0.30
     }
   ];
 
   // =========================================================================
-  // 関節構造付き3D相手打ち手キャラクタービルダー（身長約1.62m基準・両足デッキ接地・2ボーンIK腕）
+  // 関節構造付き3D相手打ち手キャラクタービルダー（身長約1.74m基準・白目＆虹彩＆口元＆前髪房・衣装ディテール強化）
   // =========================================================================
   function buildOpponentAthleteMesh(THREE, materials, matchIdx) {
-    const profile = MATCH_ATHLETE_PROFILES[Math.min(MATCH_ATHLETE_PROFILES.length - 1, Math.max(0, matchIdx))];
+    const clampedMatch = Math.min(MATCH_ATHLETE_PROFILES.length - 1, Math.max(0, matchIdx));
+    const profile = MATCH_ATHLETE_PROFILES[clampedMatch];
+    const s = profile.heightScale * 1.08;
 
     const jerseyMat = materials.athleteFabric.clone();
     jerseyMat.color.setHex(profile.jerseyHex);
@@ -736,6 +896,9 @@
     const hairMat = materials.athleteDark.clone();
     hairMat.color.setHex(profile.hairHex);
 
+    const lipMat = materials.athleteDark.clone();
+    lipMat.color.setHex(0x522522);
+
     const visorMat = (profile.headgear === 'crown_visor')
       ? materials.brassMetal
       : materials.athleteFabric.clone();
@@ -744,73 +907,94 @@
     }
 
     const root = new THREE.Group();
-    root.scale.setScalar(profile.heightScale);
+    root.scale.setScalar(s);
 
-    // --- 1. 左右スニーカー（長さ0.26m × 幅0.105m × 高さ0.085m）＆脚・膝前傾スタンス ---
-    const shoeGeom = createBeveledBlockGeometry(0.106, 0.062, 0.255, 0.042, 0.014);
-    const soleGeom = createBeveledBlockGeometry(0.114, 0.024, 0.268, 0.046, 0.006);
+    // --- 1. 左右スニーカー（2層アウトソール＋アッパー＋ベロ(タン)＋ヒールカウンター）＆前傾クラウチ脚 ---
+    const outsoleBottomGeom = createBeveledBlockGeometry(0.116, 0.012, 0.272, 0.046, 0.004);
+    const midsoleGeom = createBeveledBlockGeometry(0.113, 0.016, 0.266, 0.045, 0.005);
+    const shoeGeom = createBeveledBlockGeometry(0.106, 0.058, 0.248, 0.040, 0.013);
+    const tongueGeom = createBeveledBlockGeometry(0.058, 0.044, 0.022, 0.012, 0.005);
+    const heelCounterGeom = createBeveledBlockGeometry(0.108, 0.044, 0.068, 0.036, 0.008);
+
     const calfGeom = createSolidLatheGeometry([
       [0.0, 0.0],
       [0.036, 0.01],
       [0.038, 0.10],
-      [0.052, 0.26],
-      [0.047, 0.36],
-      [0.0, 0.37]
+      [0.052, 0.25],
+      [0.047, 0.34],
+      [0.0, 0.35]
     ], 20);
     const thighGeom = createSolidLatheGeometry([
       [0.0, 0.0],
       [0.049, 0.01],
-      [0.058, 0.18],
-      [0.068, 0.33],
-      [0.0, 0.35]
+      [0.058, 0.17],
+      [0.068, 0.31],
+      [0.0, 0.33]
     ], 20);
     const shortCuffGeom = createSolidLatheGeometry([
       [0.0, 0.0],
       [0.080, 0.005],
-      [0.083, 0.05],
-      [0.092, 0.19],
-      [0.0, 0.20]
+      [0.084, 0.05],
+      [0.092, 0.18],
+      [0.0, 0.19]
     ], 22);
 
     const feetAnchors = [];
     for (let side = -1; side <= 1; side += 2) {
       const footGroup = new THREE.Group();
-      // 肩幅より広い卓球の構えスタンス（左右足間隔 0.42m）
-      footGroup.position.set(side * 0.21, 0.0, side > 0 ? 0.03 : -0.03);
-      footGroup.rotation.y = side * 0.14;
+      footGroup.position.set(side * 0.215, 0.0, side > 0 ? 0.035 : -0.025);
+      footGroup.rotation.y = side * 0.15;
 
-      const sole = new THREE.Mesh(soleGeom, trimMat);
-      sole.position.z = 0.035;
-      sole.castShadow = true;
-      sole.receiveShadow = true;
-      footGroup.add(sole);
+      // 2層アウトソール（濃色グリップラバー底＋オフホワイトミッドソール）
+      const tread = new THREE.Mesh(outsoleBottomGeom, materials.athleteDark);
+      tread.position.set(0, 0.0, 0.035);
+      tread.castShadow = true;
+      footGroup.add(tread);
+
+      const midsole = new THREE.Mesh(midsoleGeom, trimMat);
+      midsole.position.set(0, 0.011, 0.034);
+      midsole.castShadow = true;
+      midsole.receiveShadow = true;
+      footGroup.add(midsole);
 
       const upper = new THREE.Mesh(shoeGeom, shoeUpperMat);
-      upper.position.set(0, 0.020, 0.028);
+      upper.position.set(0, 0.024, 0.026);
       upper.castShadow = true;
       upper.receiveShadow = true;
       footGroup.add(upper);
 
+      // シュータン（ベロ）
+      const tongue = new THREE.Mesh(tongueGeom, trimMat);
+      tongue.position.set(0, 0.064, 0.044);
+      tongue.rotation.x = -0.46;
+      tongue.castShadow = true;
+      footGroup.add(tongue);
+
+      // ヒールカウンター（踵ホールド補強カップ）
+      const heelCup = new THREE.Mesh(heelCounterGeom, materials.darkCastMetal);
+      heelCup.position.set(0, 0.025, -0.068);
+      heelCup.castShadow = true;
+      footGroup.add(heelCup);
+
       // ソックス足首リブ
       const sock = new THREE.Mesh(new THREE.CylinderGeometry(0.040, 0.043, 0.058, 18), trimMat);
-      sock.position.set(0, 0.086, -0.015);
+      sock.position.set(0, 0.088, -0.016);
       sock.castShadow = true;
       footGroup.add(sock);
 
       root.add(footGroup);
       feetAnchors.push(footGroup);
 
-      // すね〜膝〜太もも（卓球の前傾クラウチに合わせて膝を軽く曲げた自然な立脚）
       const legGroup = new THREE.Group();
-      legGroup.position.set(side * 0.20, 0.085, side > 0 ? 0.015 : -0.035);
+      legGroup.position.set(side * 0.205, 0.086, side > 0 ? 0.02 : -0.03);
 
       const calf = new THREE.Mesh(calfGeom, materials.athleteSkin);
-      calf.rotation.x = 0.14; // 膝がわずかに前へ出る前傾角
+      calf.rotation.x = 0.16;
       calf.castShadow = true;
       calf.receiveShadow = true;
       legGroup.add(calf);
 
-      const kneePos = new THREE.Vector3(0, 0.355, 0.050);
+      const kneePos = new THREE.Vector3(0, 0.335, 0.054);
       const knee = new THREE.Mesh(new THREE.SphereGeometry(0.048, 16, 14), materials.athleteSkin);
       knee.position.copy(kneePos);
       knee.castShadow = true;
@@ -818,13 +1002,13 @@
 
       const thigh = new THREE.Mesh(thighGeom, materials.athleteSkin);
       thigh.position.copy(kneePos);
-      thigh.rotation.x = -0.22; // 膝から腰へ向かってやや後ろ上方へ戻る
+      thigh.rotation.x = -0.24;
       thigh.rotation.z = side * 0.11;
       thigh.castShadow = true;
       legGroup.add(thigh);
 
       const shortLeg = new THREE.Mesh(shortCuffGeom, shortsMat);
-      shortLeg.position.set(-side * 0.022, 0.49, 0.01);
+      shortLeg.position.set(-side * 0.022, 0.465, 0.01);
       shortLeg.rotation.x = -0.18;
       shortLeg.rotation.z = side * 0.10;
       shortLeg.castShadow = true;
@@ -834,9 +1018,9 @@
       root.add(legGroup);
     }
 
-    // --- 2. 骨盤ショーツ＆前傾ユニフォーム胴体（16点曲線Lathe 28分割） ---
+    // --- 2. 骨盤ショーツ＆前傾ユニフォーム胴体（シャツ裾リブ・Vガゼット・ラグランライン付き） ---
     const hipGroup = new THREE.Group();
-    hipGroup.position.set(0, 0.80, -0.02);
+    hipGroup.position.set(0, 0.755, -0.02);
     root.add(hipGroup);
 
     const pelvisGeom = createSolidLatheGeometry([
@@ -855,24 +1039,23 @@
 
     const torsoPivot = new THREE.Group();
     torsoPivot.position.set(0, 0.10, 0.0);
-    torsoPivot.rotation.x = 0.16; // 卓球の構え前傾 0.16 rad
+    torsoPivot.rotation.x = 0.20;
     hipGroup.add(torsoPivot);
 
-    // 16点滑らか曲線のユニフォーム胴体（ウエストくびれ〜胸郭〜なだらかな肩）
     const torsoCurvePts = [
       [0.000, 0.000],
-      [0.132, 0.006],
-      [0.144, 0.045],
-      [0.140, 0.095],
-      [0.142, 0.145],
-      [0.152, 0.195],
-      [0.168, 0.245],
-      [0.184, 0.295],
-      [0.196, 0.340],
-      [0.200, 0.378],
-      [0.192, 0.408],
-      [0.168, 0.432],
-      [0.130, 0.448],
+      [0.134, 0.006],
+      [0.146, 0.045],
+      [0.142, 0.095],
+      [0.144, 0.145],
+      [0.154, 0.195],
+      [0.170, 0.245],
+      [0.188, 0.295],
+      [0.202, 0.340],
+      [0.208, 0.378],
+      [0.198, 0.408],
+      [0.172, 0.432],
+      [0.132, 0.448],
       [0.092, 0.456],
       [0.062, 0.460],
       [0.000, 0.462]
@@ -884,116 +1067,145 @@
     torsoMesh.receiveShadow = true;
     torsoPivot.add(torsoMesh);
 
-    // 胸元のスポーティなV切り替えアクセント帯（文字・数字・記号ゼロ）
+    // シャツ裾リブ
+    const hemRib = new THREE.Mesh(new THREE.TorusGeometry(0.142, 0.014, 10, 26), trimMat);
+    hemRib.rotation.x = Math.PI * 0.5;
+    hemRib.scale.set(1.0, 0.69, 1.0);
+    hemRib.position.set(0, 0.016, 0);
+    hemRib.castShadow = true;
+    torsoPivot.add(hemRib);
+
+    // 胸元アクセント帯（文字・記号ゼロ）
     const chestStripe = new THREE.Mesh(
-      createBeveledBlockGeometry(0.24, 0.042, 0.025, 0.012, 0.006),
+      createBeveledBlockGeometry(0.24, 0.036, 0.024, 0.010, 0.005),
       trimMat
     );
-    chestStripe.position.set(0, 0.30, 0.122);
+    chestStripe.position.set(0, 0.295, 0.126);
     torsoPivot.add(chestStripe);
 
-    // 襟リブ（TorusGeometry）
-    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.084, 0.018, 12, 24), trimMat);
+    // 襟リブ＆襟元の立体Vガゼット切り替え
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.018, 12, 24), trimMat);
     collar.rotation.x = Math.PI * 0.52;
     collar.scale.set(1.0, 0.84, 1.0);
     collar.position.set(0, 0.456, 0.008);
     collar.castShadow = true;
     torsoPivot.add(collar);
 
-    // 左右の半袖スリーブキャップ＆肩アンカー
+    const vGussetShape = new THREE.Shape();
+    vGussetShape.moveTo(-0.036, 0.026);
+    vGussetShape.lineTo(0.036, 0.026);
+    vGussetShape.lineTo(0.0, -0.042);
+    vGussetShape.closePath();
+    const vGussetGeom = new THREE.ExtrudeGeometry(vGussetShape, {
+      depth: 0.014, bevelEnabled: true, bevelThickness: 0.003, bevelSize: 0.003, bevelSegments: 2
+    });
+    vGussetGeom.center();
+    const vGusset = new THREE.Mesh(vGussetGeom, trimMat);
+    vGusset.position.set(0, 0.415, 0.096);
+    vGusset.rotation.x = -0.32;
+    torsoPivot.add(vGusset);
+
+    // 左右の半袖スリーブキャップ＋袖口リブ＋肩から袖口へ走るラグランライン帯
     const sleeveGeom = createSolidLatheGeometry([
       [0.0, 0.0],
-      [0.064, 0.005],
-      [0.066, 0.055],
-      [0.058, 0.115],
-      [0.0, 0.125]
+      [0.066, 0.005],
+      [0.068, 0.055],
+      [0.060, 0.120],
+      [0.0, 0.130]
     ], 18);
 
     for (let side = -1; side <= 1; side += 2) {
       const sleeve = new THREE.Mesh(sleeveGeom, jerseyMat);
-      sleeve.position.set(side * 0.192, 0.382, 0.01);
+      sleeve.position.set(side * 0.200, 0.382, 0.012);
       sleeve.rotation.z = side * 1.18;
       sleeve.castShadow = true;
       torsoPivot.add(sleeve);
 
-      const cuffTrim = new THREE.Mesh(new THREE.TorusGeometry(0.062, 0.010, 10, 20), trimMat);
-      cuffTrim.position.set(side * 0.238, 0.358, 0.01);
+      const cuffTrim = new THREE.Mesh(new THREE.TorusGeometry(0.063, 0.011, 10, 20), trimMat);
+      cuffTrim.position.set(side * 0.248, 0.356, 0.012);
       cuffTrim.rotation.y = Math.PI * 0.5;
       cuffTrim.rotation.x = side * 0.32;
       torsoPivot.add(cuffTrim);
+
+      const raglanCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.082, 0.452, 0.022),
+        new THREE.Vector3(side * 0.168, 0.430, 0.024),
+        new THREE.Vector3(side * 0.246, 0.398, 0.018)
+      ]);
+      const raglanBand = new THREE.Mesh(new THREE.TubeGeometry(raglanCurve, 12, 0.0095, 8, false), trimMat);
+      raglanBand.castShadow = true;
+      torsoPivot.add(raglanBand);
     }
 
-    // ラケット保持側（+X側：胴体がラケットより -0.24m オフセットして自然に脇で構える側）の肩アンカー
+    // 肩幅アンカー ±0.215m
     const racketShoulderAnchor = new THREE.Object3D();
-    racketShoulderAnchor.position.set(0.205, 0.375, 0.02);
+    racketShoulderAnchor.position.set(0.215, 0.372, 0.022);
     torsoPivot.add(racketShoulderAnchor);
 
-    // バランス側（-X側）の関節付き腕（肩ピボット → 上腕 → 肘 → 前腕＋リストバンド → 手）
+    // バランス側（-X側）の関節付き腕
     const offArmShoulder = new THREE.Group();
-    offArmShoulder.position.set(-0.205, 0.375, 0.02);
+    offArmShoulder.position.set(-0.215, 0.372, 0.022);
     torsoPivot.add(offArmShoulder);
 
     const offUpperGeom = createSolidLatheGeometry([
-      [0.0, -0.23],
-      [0.040, -0.22],
-      [0.044, -0.11],
-      [0.048, -0.01],
+      [0.0, -0.24],
+      [0.041, -0.23],
+      [0.045, -0.11],
+      [0.049, -0.01],
       [0.0, 0.0]
     ], 18);
     const offUpper = new THREE.Mesh(offUpperGeom, materials.athleteSkin);
-    offUpper.rotation.z = -0.34;
+    offUpper.rotation.z = -0.36;
     offUpper.rotation.x = 0.24;
     offUpper.castShadow = true;
     offArmShoulder.add(offUpper);
 
     const offElbowPivot = new THREE.Group();
-    offElbowPivot.position.set(-0.075, -0.20, 0.055);
-    offElbowPivot.rotation.x = -0.95;
-    offElbowPivot.rotation.y = 0.35;
+    offElbowPivot.position.set(-0.082, -0.21, 0.058);
+    offElbowPivot.rotation.x = -0.98;
+    offElbowPivot.rotation.y = 0.36;
     offArmShoulder.add(offElbowPivot);
 
     const offForearmGeom = createSolidLatheGeometry([
-      [0.0, -0.21],
-      [0.033, -0.20],
-      [0.039, -0.09],
-      [0.042, -0.01],
+      [0.0, -0.22],
+      [0.033, -0.21],
+      [0.040, -0.09],
+      [0.043, -0.01],
       [0.0, 0.0]
     ], 18);
     const offForearm = new THREE.Mesh(offForearmGeom, materials.athleteSkin);
     offForearm.castShadow = true;
     offElbowPivot.add(offForearm);
 
-    const offWristband = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.039, 0.044, 18), trimMat);
-    offWristband.position.y = -0.165;
+    const offWristband = new THREE.Mesh(new THREE.CylinderGeometry(0.039, 0.040, 0.046, 18), trimMat);
+    offWristband.position.y = -0.172;
     offElbowPivot.add(offWristband);
 
-    const offHand = new THREE.Mesh(new THREE.SphereGeometry(0.042, 16, 14), materials.athleteSkin);
+    const offHand = new THREE.Mesh(new THREE.SphereGeometry(0.043, 16, 14), materials.athleteSkin);
     offHand.scale.set(0.88, 1.08, 0.72);
-    offHand.position.y = -0.22;
+    offHand.position.y = -0.228;
     offHand.castShadow = true;
     offElbowPivot.add(offHand);
 
-    // --- 3. 首・頭部・表情・6試合別ヘッドギア ---
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.055, 0.085, 18), materials.athleteSkin);
-    neck.position.set(0, 0.49, 0.012);
+    // --- 3. 首・頭部・白目＋虹彩＋キャッチライト・鼻梁・口元カーブ・前髪＆もみあげ立体房5本 ---
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.056, 0.088, 18), materials.athleteSkin);
+    neck.position.set(0, 0.492, 0.012);
     neck.castShadow = true;
     torsoPivot.add(neck);
 
     const headGroup = new THREE.Group();
-    headGroup.position.set(0, 0.625, 0.025);
-    // 前傾した胴体に対して視線が水平正面（プレイヤー側）を向くようピッチ補正
-    headGroup.rotation.x = -0.12;
+    headGroup.position.set(0, 0.628, 0.026);
+    headGroup.rotation.x = -0.16;
     torsoPivot.add(headGroup);
 
-    // 顎側をわずかにテーパーさせた自然な頭部Sphere (28×22分割)
-    const headGeom = new THREE.SphereGeometry(0.146, 28, 22);
+    const headGeom = new THREE.SphereGeometry(0.148, 28, 22);
     const hPos = headGeom.attributes.position;
     for (let i = 0; i < hPos.count; i++) {
       const py = hPos.getY(i);
       if (py < 0) {
-        const taper = 1.0 + (py / 0.146) * 0.15;
+        const taper = 1.0 + (py / 0.148) * 0.16;
         hPos.setX(i, hPos.getX(i) * taper);
-        hPos.setZ(i, hPos.getZ(i) * (0.96 + (py / 0.146) * 0.08));
+        hPos.setZ(i, hPos.getZ(i) * (0.96 + (py / 0.148) * 0.08));
       }
     }
     headGeom.computeVertexNormals();
@@ -1003,66 +1215,132 @@
     headGroup.add(headMesh);
 
     // 後頭部〜側頭部のベースヘアキャップ
-    const hairCapGeom = new THREE.SphereGeometry(0.151, 26, 20, 0, Math.PI * 2, 0, Math.PI * 0.62);
+    const hairCapGeom = new THREE.SphereGeometry(0.153, 26, 20, 0, Math.PI * 2, 0, Math.PI * 0.62);
     const hairCap = new THREE.Mesh(hairCapGeom, hairMat);
     hairCap.rotation.x = -0.32;
     hairCap.position.set(0, 0.012, -0.008);
     hairCap.castShadow = true;
     headGroup.add(hairCap);
 
-    // 左右の耳・小さな鼻筋・黒目＋ハイライト・角度のついた眉
+    // ヘッドギアの下から覗く前髪3房＋左右もみあげ2房（計5本の立体テーパー髪房）
+    const hairLockSpecs = [
+      // 前髪左・中央・右の3房（眉と白目・虹彩を隠さず額を立体的に縁取る高さ）
+      [
+        new THREE.Vector3(-0.060, 0.084, 0.120),
+        new THREE.Vector3(-0.048, 0.066, 0.142),
+        new THREE.Vector3(-0.032, 0.050, 0.146)
+      ],
+      [
+        new THREE.Vector3(-0.006, 0.088, 0.124),
+        new THREE.Vector3(0.008, 0.068, 0.145),
+        new THREE.Vector3(0.020, 0.050, 0.148)
+      ],
+      [
+        new THREE.Vector3(0.052, 0.084, 0.120),
+        new THREE.Vector3(0.068, 0.064, 0.140),
+        new THREE.Vector3(0.080, 0.048, 0.142)
+      ],
+      // 左もみあげ房
+      [
+        new THREE.Vector3(-0.132, 0.052, 0.052),
+        new THREE.Vector3(-0.144, 0.018, 0.062),
+        new THREE.Vector3(-0.138, -0.022, 0.068)
+      ],
+      // 右もみあげ房
+      [
+        new THREE.Vector3(0.132, 0.052, 0.052),
+        new THREE.Vector3(0.144, 0.018, 0.062),
+        new THREE.Vector3(0.138, -0.022, 0.068)
+      ]
+    ];
+    for (let lk = 0; lk < hairLockSpecs.length; lk++) {
+      const lockCurve = new THREE.CatmullRomCurve3(hairLockSpecs[lk]);
+      const lockGeom = createTaperedCurveTubeGeometry(lockCurve, 10, 0.018, 0.003, 8);
+      const lockMesh = new THREE.Mesh(lockGeom, hairMat);
+      lockMesh.castShadow = true;
+      headGroup.add(lockMesh);
+    }
+
+    // 左右の耳・白目（強膜）＋黒目虹彩＋キャッチライト・眉
+    const scleraGeom = new THREE.SphereGeometry(0.024, 16, 12);
+    const irisGeom = new THREE.SphereGeometry(0.015, 14, 10);
+    const sparkGeom = new THREE.SphereGeometry(0.0055, 10, 8);
+
     for (let side = -1; side <= 1; side += 2) {
-      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.032, 14, 12), materials.athleteSkin);
-      ear.scale.set(0.58, 1.05, 0.75);
-      ear.position.set(side * 0.142, -0.008, -0.005);
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.033, 14, 12), materials.athleteSkin);
+      ear.scale.set(0.58, 1.06, 0.75);
+      ear.position.set(side * 0.144, -0.008, -0.005);
       ear.castShadow = true;
       headGroup.add(ear);
 
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.018, 16, 12), materials.athleteDark);
-      eye.scale.set(0.92, 1.15, 0.65);
-      eye.position.set(side * 0.052, 0.008, 0.136);
-      headGroup.add(eye);
+      // 白目（強膜）
+      const sclera = new THREE.Mesh(scleraGeom, materials.pingPongBall);
+      sclera.scale.set(0.95, 1.12, 0.55);
+      sclera.position.set(side * 0.053, 0.008, 0.134);
+      headGroup.add(sclera);
 
-      const spark = new THREE.Mesh(
-        new THREE.SphereGeometry(0.006, 10, 8),
-        materials.pingPongBall
-      );
-      spark.position.set(side * 0.052 - 0.005, 0.015, 0.146);
+      // 黒目虹彩
+      const iris = new THREE.Mesh(irisGeom, materials.athleteDark);
+      iris.scale.set(0.92, 1.08, 0.62);
+      iris.position.set(side * 0.052, 0.008, 0.142);
+      headGroup.add(iris);
+
+      // キャッチライト白点
+      const spark = new THREE.Mesh(sparkGeom, materials.pingPongBall);
+      spark.position.set(side * 0.052 - 0.0045, 0.015, 0.150);
       headGroup.add(spark);
 
-      // 試合段階に応じて凛々しくなる眉造形（文字・記号ではない立体パーツ）
       const brow = new THREE.Mesh(
-        createBeveledBlockGeometry(0.044, 0.011, 0.014, 0.005, 0.003),
+        createBeveledBlockGeometry(0.048, 0.012, 0.015, 0.005, 0.003),
         hairMat
       );
-      brow.position.set(side * 0.054, 0.038, 0.138);
+      brow.position.set(side * 0.054, 0.040, 0.140);
       brow.rotation.z = -side * profile.browAngle;
       headGroup.add(brow);
     }
 
-    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.019, 14, 12), materials.athleteSkin);
-    nose.scale.set(0.78, 0.95, 1.05);
-    nose.position.set(0, -0.016, 0.146);
-    headGroup.add(nose);
+    // 立体的な鼻梁＋鼻先
+    const noseBridge = new THREE.Mesh(
+      createBeveledBlockGeometry(0.017, 0.036, 0.022, 0.006, 0.003),
+      materials.athleteSkin
+    );
+    noseBridge.position.set(0, -0.016, 0.138);
+    noseBridge.rotation.x = -0.28;
+    headGroup.add(noseBridge);
+
+    const noseTip = new THREE.Mesh(new THREE.SphereGeometry(0.017, 14, 12), materials.athleteSkin);
+    noseTip.scale.set(0.82, 0.92, 1.08);
+    noseTip.position.set(0, -0.020, 0.151);
+    headGroup.add(noseTip);
+
+    // 試合段階に応じて引き締まる口元の立体3点ベジェカーブ（半径 0.0045m）
+    const smileArch = 0.010 - clampedMatch * 0.0022;
+    const mouthCurve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(-0.028, -0.054, 0.133),
+      new THREE.Vector3(0.0, -0.054 - smileArch, 0.143),
+      new THREE.Vector3(0.028, -0.054, 0.133)
+    );
+    const mouthMesh = new THREE.Mesh(new THREE.TubeGeometry(mouthCurve, 14, 0.0045, 8, false), lipMat);
+    headGroup.add(mouthMesh);
 
     // --- 4. 試合ごとの特徴的な頭部アクセサリー（6種） ---
     buildAthleteHeadgear(THREE, headGroup, profile, materials, visorMat, trimMat, hairMat);
 
-    // --- 5. ラケットを実際に握る2ボーンIK利き腕（ワールド空間追従リムとしてsceneまたはroot直下に保持） ---
-    // root基準ではなくワールド座標で直接 lookAt できるよう専用グループを構築（スケールは heightScale 同期）
+    // --- 5. ラケットを握る2ボーンIK利き腕（upperLen = 0.33*s, forearmLen = 0.31*s） ---
     const ikArmRoot = new THREE.Group();
-    const s = profile.heightScale;
+    const upperLen = 0.33 * s;
+    const forearmLen = 0.31 * s;
 
     const upperLimbGroup = new THREE.Group();
     const upperSleeveMesh = new THREE.Mesh(
-      createZAlignedLimbGeometry(0.056 * s, 0.052 * s, 0.046 * s, 0.11 * s, 18),
+      createZAlignedLimbGeometry(0.058 * s, 0.054 * s, 0.048 * s, 0.12 * s, 18),
       jerseyMat
     );
     upperSleeveMesh.castShadow = true;
     upperLimbGroup.add(upperSleeveMesh);
 
     const upperSkinMesh = new THREE.Mesh(
-      createZAlignedLimbGeometry(0.046 * s, 0.044 * s, 0.039 * s, 0.29 * s, 18),
+      createZAlignedLimbGeometry(0.047 * s, 0.045 * s, 0.040 * s, upperLen, 18),
       materials.athleteSkin
     );
     upperSkinMesh.castShadow = true;
@@ -1070,48 +1348,47 @@
     ikArmRoot.add(upperLimbGroup);
 
     const forearmLimbGroup = new THREE.Group();
-    const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.040 * s, 16, 12), materials.athleteSkin);
+    const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.041 * s, 16, 12), materials.athleteSkin);
     elbowJoint.castShadow = true;
     forearmLimbGroup.add(elbowJoint);
 
     const forearmSkinMesh = new THREE.Mesh(
-      createZAlignedLimbGeometry(0.040 * s, 0.037 * s, 0.031 * s, 0.27 * s, 18),
+      createZAlignedLimbGeometry(0.041 * s, 0.038 * s, 0.032 * s, forearmLen, 18),
       materials.athleteSkin
     );
     forearmSkinMesh.castShadow = true;
     forearmLimbGroup.add(forearmSkinMesh);
 
     const wristBand = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.037 * s, 0.038 * s, 0.045 * s, 18),
+      new THREE.CylinderGeometry(0.038 * s, 0.039 * s, 0.046 * s, 18),
       trimMat
     );
     wristBand.rotation.x = Math.PI * 0.5;
-    wristBand.position.z = 0.20 * s;
+    wristBand.position.z = 0.235 * s;
     wristBand.castShadow = true;
     forearmLimbGroup.add(wristBand);
     ikArmRoot.add(forearmLimbGroup);
 
-    // ラケットグリップを包み込んで握る立体ハンド（手のひら＋丸めた4指ブロック＋親指）
     const handGroup = new THREE.Group();
     const palm = new THREE.Mesh(
-      createBeveledBlockGeometry(0.068 * s, 0.072 * s, 0.046 * s, 0.020 * s, 0.008 * s),
+      createBeveledBlockGeometry(0.064 * s, 0.068 * s, 0.044 * s, 0.018 * s, 0.007 * s),
       materials.athleteSkin
     );
-    palm.position.set(0, -0.036 * s, -0.015 * s);
+    palm.position.set(0, -0.032 * s, -0.014 * s);
     palm.castShadow = true;
     handGroup.add(palm);
 
     const fingers = new THREE.Mesh(
-      createBeveledBlockGeometry(0.066 * s, 0.058 * s, 0.048 * s, 0.020 * s, 0.008 * s),
+      createBeveledBlockGeometry(0.062 * s, 0.054 * s, 0.046 * s, 0.018 * s, 0.007 * s),
       materials.athleteSkin
     );
-    fingers.position.set(0, -0.030 * s, 0.022 * s);
+    fingers.position.set(0, -0.028 * s, 0.020 * s);
     fingers.castShadow = true;
     handGroup.add(fingers);
 
-    const thumb = new THREE.Mesh(new THREE.SphereGeometry(0.022 * s, 14, 10), materials.athleteSkin);
+    const thumb = new THREE.Mesh(new THREE.SphereGeometry(0.021 * s, 14, 10), materials.athleteSkin);
     thumb.scale.set(0.85, 1.35, 0.85);
-    thumb.position.set(-0.032 * s, 0.012 * s, 0.018 * s);
+    thumb.position.set(-0.030 * s, 0.012 * s, 0.016 * s);
     thumb.rotation.z = -0.45;
     thumb.castShadow = true;
     handGroup.add(thumb);
@@ -1129,9 +1406,10 @@
       upperLimbGroup: upperLimbGroup,
       forearmLimbGroup: forearmLimbGroup,
       handGroup: handGroup,
-      upperLen: 0.29 * s,
-      forearmLen: 0.27 * s,
-      footAOs: []
+      upperLen: upperLen,
+      forearmLen: forearmLen,
+      footAOs: [],
+      torsoAO: null
     };
 
     return root;
@@ -1140,89 +1418,84 @@
   function buildAthleteHeadgear(THREE, headGroup, profile, materials, visorMat, trimMat, hairMat) {
     const kind = profile.headgear;
 
-    // 共通ヘッドバンドリング
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.153, 0.151, 0.040, 28, 1, true), visorMat);
-    band.position.set(0, 0.052, 0);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.153, 0.154, 0.038, 28, 1, true), visorMat);
+    band.position.set(0, 0.074, 0);
     band.material = visorMat.clone();
     band.material.side = THREE.DoubleSide;
     band.castShadow = true;
     headGroup.add(band);
 
-    // 前方曲面バイザーつばヘルパー
     const makeCurvedBrim = function (mat, isFront) {
       const brimGeom = new THREE.CylinderGeometry(
-        0.195, 0.152, 0.016, 24, 1, false,
+        0.192, 0.153, 0.014, 24, 1, false,
         isFront ? -Math.PI * 0.36 : Math.PI * 0.64,
         Math.PI * 0.72
       );
       const brim = new THREE.Mesh(brimGeom, mat);
-      brim.rotation.y = Math.PI * 0.5; // Cylinderの角度0(+Z)に正面を合わせる調整: sin(theta)=x, cos(theta)=z
-      // Three.js CylinderGeometry: x = r*sin(theta), z = r*cos(theta) なので theta=0 が +Z 正面！rotation.y = 0 で正面！
       brim.rotation.y = 0;
-      brim.rotation.x = isFront ? 0.20 : -0.18;
-      brim.position.set(0, 0.048, isFront ? 0.032 : -0.032);
+      brim.rotation.x = isFront ? 0.02 : -0.18;
+      brim.position.set(0, 0.076, isFront ? 0.024 : -0.032);
       brim.castShadow = true;
       return brim;
     };
 
     if (kind === 'sun_visor') {
       const brim = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.205, 0.152, 0.014, 24, 1, false, -Math.PI * 0.36, Math.PI * 0.72),
+        new THREE.CylinderGeometry(0.196, 0.153, 0.013, 24, 1, false, -Math.PI * 0.36, Math.PI * 0.72),
         visorMat
       );
-      brim.rotation.x = 0.22;
-      brim.position.set(0, 0.046, 0.025);
+      brim.rotation.x = 0.02;
+      brim.position.set(0, 0.076, 0.022);
       brim.castShadow = true;
       headGroup.add(brim);
     } else if (kind === 'backwards_cap') {
       const dome = new THREE.Mesh(
-        new THREE.SphereGeometry(0.154, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.48),
+        new THREE.SphereGeometry(0.156, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.48),
         visorMat
       );
-      dome.position.y = 0.024;
+      dome.position.y = 0.026;
       dome.castShadow = true;
       headGroup.add(dome);
 
       const rearBrim = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.20, 0.150, 0.014, 20, 1, false, Math.PI * 0.68, Math.PI * 0.64),
+        new THREE.CylinderGeometry(0.20, 0.152, 0.014, 20, 1, false, Math.PI * 0.68, Math.PI * 0.64),
         visorMat
       );
       rearBrim.rotation.x = -0.16;
-      rearBrim.position.set(0, 0.044, -0.02);
+      rearBrim.position.set(0, 0.048, -0.02);
       rearBrim.castShadow = true;
       headGroup.add(rearBrim);
     } else if (kind === 'headband_goggles') {
       for (let side = -1; side <= 1; side += 2) {
         const rim = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.008, 12, 22), materials.darkCastMetal);
-        rim.position.set(side * 0.054, 0.058, 0.142);
+        rim.position.set(side * 0.054, 0.076, 0.140);
         rim.rotation.x = -0.22;
         headGroup.add(rim);
 
         const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.033, 0.033, 0.008, 20), materials.windbreakGlass);
         lens.rotation.x = Math.PI * 0.5 - 0.22;
-        lens.position.set(side * 0.054, 0.058, 0.144);
+        lens.position.set(side * 0.054, 0.076, 0.142);
         headGroup.add(lens);
       }
     } else if (kind === 'bandana_buns') {
       for (let side = -1; side <= 1; side += 2) {
-        const bun = new THREE.Mesh(new THREE.SphereGeometry(0.058, 18, 14), hairMat);
-        bun.position.set(side * 0.145, 0.095, -0.035);
+        const bun = new THREE.Mesh(new THREE.SphereGeometry(0.060, 18, 14), hairMat);
+        bun.position.set(side * 0.146, 0.096, -0.035);
         bun.castShadow = true;
         headGroup.add(bun);
 
         const tie = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.009, 10, 18), trimMat);
-        tie.position.set(side * 0.125, 0.082, -0.030);
+        tie.position.set(side * 0.126, 0.084, -0.030);
         tie.rotation.y = side * 0.8;
         headGroup.add(tie);
       }
     } else if (kind === 'headphones_visor') {
-      // オーバーイヤーヘッドホンアーチ＋左右イヤーカップ＋クリアバイザー
       const archCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(-0.158, 0.005, 0.0),
-        new THREE.Vector3(-0.135, 0.135, 0.0),
-        new THREE.Vector3(0.0, 0.178, 0.0),
-        new THREE.Vector3(0.135, 0.135, 0.0),
-        new THREE.Vector3(0.158, 0.005, 0.0)
+        new THREE.Vector3(-0.160, 0.005, 0.0),
+        new THREE.Vector3(-0.138, 0.138, 0.0),
+        new THREE.Vector3(0.0, 0.180, 0.0),
+        new THREE.Vector3(0.138, 0.138, 0.0),
+        new THREE.Vector3(0.160, 0.005, 0.0)
       ]);
       const arch = new THREE.Mesh(new THREE.TubeGeometry(archCurve, 24, 0.014, 12, false), materials.darkCastMetal);
       arch.castShadow = true;
@@ -1231,29 +1504,28 @@
       for (let side = -1; side <= 1; side += 2) {
         const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.044, 0.036, 20), visorMat);
         cup.rotation.z = Math.PI * 0.5;
-        cup.position.set(side * 0.158, -0.004, 0.0);
+        cup.position.set(side * 0.160, -0.004, 0.0);
         cup.castShadow = true;
         headGroup.add(cup);
       }
 
       const clearBrim = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.205, 0.152, 0.012, 24, 1, false, -Math.PI * 0.36, Math.PI * 0.72),
+        new THREE.CylinderGeometry(0.204, 0.154, 0.012, 24, 1, false, -Math.PI * 0.36, Math.PI * 0.72),
         materials.windbreakGlass
       );
-      clearBrim.rotation.x = 0.20;
-      clearBrim.position.set(0, 0.046, 0.026);
+      clearBrim.rotation.x = 0.02;
+      clearBrim.position.set(0, 0.076, 0.022);
       headGroup.add(clearBrim);
     } else if (kind === 'crown_visor') {
       const goldBrim = makeCurvedBrim(materials.brassMetal, true);
       headGroup.add(goldBrim);
 
-      // 王冠風の3峰立体クレスト（幾何造形のみ、記号ゼロ）
       for (let p = -1; p <= 1; p++) {
         const peak = new THREE.Mesh(
           new THREE.ConeGeometry(0.026, p === 0 ? 0.082 : 0.064, 16),
           materials.brassMetal
         );
-        peak.position.set(p * 0.056, 0.102, 0.128 - Math.abs(p) * 0.014);
+        peak.position.set(p * 0.056, 0.106, 0.130 - Math.abs(p) * 0.014);
         peak.rotation.x = 0.15;
         peak.rotation.z = -p * 0.18;
         peak.castShadow = true;
@@ -1274,8 +1546,8 @@
       this.height = Math.max(240, container.clientHeight || window.innerHeight);
 
       this.scene = new THREE.Scene();
-      // 遠景ビル群だけに自然な空気遠近感を与える明るい大気フォグ（近景はクリアなコントラストを維持）
-      this.scene.fog = new THREE.FogExp2(0x8ba2be, 0.0068);
+      // 26m以内のコート・相手選手・塔屋・隣接低層屋上はフォグ0%で鮮明に描き、26m〜104mの遠景ビル群のみ空気遠近へ溶け込ませる
+      this.scene.fog = new THREE.Fog(0x56769e, 26.0, 104.0);
 
       this.camera = new THREE.PerspectiveCamera(46, this.width / this.height, 0.1, 175);
       this.cameraTarget = new THREE.Vector3(0, 0.98, -0.50);
@@ -1296,7 +1568,7 @@
       }
       if ('toneMapping' in this.renderer && THREE.ACESFilmicToneMapping) {
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        this.renderer.toneMappingExposure = 1.08;
+        this.renderer.toneMappingExposure = 0.92;
       }
       container.appendChild(this.renderer.domElement);
 
@@ -1306,7 +1578,6 @@
         this.scene.environment = this.envMap;
       }
 
-      // ゲーム状態変数（全3段階・計6試合・各試合3本先取・最大6パーツ合体・隅に最大6本相手ラケット蓄積）
       this.phase = 'PHASE_SERVE_READY';
       this.matchIndex = 0;
       this.pointsToWinMatch = 3;
@@ -1323,7 +1594,6 @@
       this.playerTrayBallMeshes = [];
       this.opponentTrayBallMeshes = [];
 
-      // ポインタ・スイング入力変数
       this.pointerDown = false;
       this.pointerNDC = new THREE.Vector2(0, 0);
       this.raycaster = new THREE.Raycaster();
@@ -1343,11 +1613,10 @@
       this.opponentLoadout = null;
       this.opponentRacketMesh = null;
       this.opponentCharacterGroup = null;
-      this.opponentBodyX = -0.28;
-      this.opponentPos = new THREE.Vector3(0, 1.02, -2.18);
+      this.opponentBodyX = -0.50;
+      this.opponentPos = new THREE.Vector3(0, 0.93, -2.18);
       this.opponentSwingTimer = 0;
 
-      // 2ボーンIK計算用再利用ベクトル（GCゼロ）
       this._ikShoulderWorld = new THREE.Vector3();
       this._ikGripWorld = new THREE.Vector3();
       this._ikDelta = new THREE.Vector3();
@@ -1389,44 +1658,41 @@
     }
 
     // -----------------------------------------------------------------------
-    // 午後遅めの斜光太陽・スカイリムライト・空ドーム
+    // 午後遅めの低い斜光太陽（コントラスト比 4.5:1 以上）・スカイリムライト・空ドーム
     // -----------------------------------------------------------------------
     buildLightingAndSky() {
-      const skySphere = new THREE.Mesh(new THREE.SphereGeometry(125, 40, 28), this.materials.skyDome);
+      const skySphere = new THREE.Mesh(new THREE.SphereGeometry(132, 40, 28), this.materials.skyDome);
       this.scene.add(skySphere);
 
-      // 環境半球光（暗部が浮き上がらないよう強度 0.42 に抑制）
-      const hemi = new THREE.HemisphereLight(0xc8e0ff, 0x3a2e25, 0.42);
+      // 環境半球光を強度 0.22 に引き締め、地面反射色を暗褐色 0x1c1510 に設定
+      const hemi = new THREE.HemisphereLight(0x6ea4e8, 0x1c1510, 0.22);
       this.scene.add(hemi);
 
-      // 主光源：午後遅めの斜光太陽 (-7.8, 7.2, 4.6) → 天板にサテンハイライト勾配と斜め影を作る
-      const keyLight = new THREE.DirectionalLight(0xfff0d2, 1.68);
-      keyLight.position.set(-7.8, 7.2, 4.6);
-      keyLight.target.position.set(0, 0, -1.6);
+      // 主光源：午後遅めの低い斜光 (-9.2, 5.6, 4.2)（仰角約28.5°）→ 長い斜め影で空間の立体感を構築
+      const keyLight = new THREE.DirectionalLight(0xffdfa8, 1.86);
+      keyLight.position.set(-9.2, 5.6, 4.2);
+      keyLight.target.position.set(0, 0, -2.0);
       this.scene.add(keyLight.target);
 
       keyLight.castShadow = true;
       keyLight.shadow.mapSize.width = 2048;
       keyLight.shadow.mapSize.height = 2048;
-      keyLight.shadow.camera.near = 1.0;
-      keyLight.shadow.camera.far = 35.0;
-      keyLight.shadow.camera.left = -10.8;
-      keyLight.shadow.camera.right = 10.8;
-      keyLight.shadow.camera.top = 10.8;
-      keyLight.shadow.camera.bottom = -10.8;
-      keyLight.shadow.bias = -0.0003;
-      keyLight.shadow.normalBias = 0.018;
+      keyLight.shadow.camera.near = 0.8;
+      keyLight.shadow.camera.far = 42.0;
+      keyLight.shadow.camera.left = -13.6;
+      keyLight.shadow.camera.right = 13.6;
+      keyLight.shadow.camera.top = 13.6;
+      keyLight.shadow.camera.bottom = -13.6;
+      keyLight.shadow.bias = -0.00025;
+      keyLight.shadow.normalBias = 0.014;
       this.scene.add(keyLight);
 
-      // 逆光スカイリムライト：相手打ち手や魔改造パーツの輪郭を背景から立体分離
-      const rimLight = new THREE.DirectionalLight(0x6fa4ff, 0.36);
-      rimLight.position.set(6.4, 3.8, -6.8);
+      // 逆光スカイリムライト：暗部を潰さず相手打ち手や魔改造パーツの輪郭のみを分離
+      const rimLight = new THREE.DirectionalLight(0x4a7fd4, 0.24);
+      rimLight.position.set(6.4, 3.6, -6.8);
       this.scene.add(rimLight);
     }
 
-    /**
-     * 乗算合成の円形接地AOデカールを追加
-     */
     addContactAO(x, y, z, radiusX, radiusZ, rotY) {
       const disc = new THREE.Mesh(new THREE.CircleGeometry(1.0, 28), this.materials.contactAO);
       disc.rotation.x = -Math.PI * 0.5;
@@ -1438,9 +1704,6 @@
       return disc;
     }
 
-    /**
-     * 壁際・デッキ段差際から外側(+localZ方向)へ滑らかに減衰する帯状乗算Linear AOを追加
-     */
     addLinearAOStrip(x, y, z, length, falloffWidth, yawRad) {
       const hw = length * 0.5;
       const geom = new THREE.BufferGeometry();
@@ -1456,7 +1719,6 @@
         0, 1, 0,
         0, 1, 0
       ]);
-      // V=1(壁際で最も濃い) → V=0(外側で完全な白1.0)
       const uvs = new Float32Array([
         0, 1,
         1, 1,
@@ -1477,46 +1739,49 @@
     }
 
     // -----------------------------------------------------------------------
-    // 屋上2層フロア（防水モルタル＋木製コートデッキ）・外周パラペット＆透過安全柵・高密度卓球台
+    // 屋上2層フロア（暗灰色防水モルタル＋非周期木製デッキ）・スパン枠付きスモーク防風柵・高密度卓球台
     // -----------------------------------------------------------------------
     buildArenaAndTable() {
       // 1. 屋上防水モルタル床スラブ (26.0m × 24.0m, 中心 (0, 0, -1.2))
-      const slabGeom = new THREE.PlaneGeometry(26.0, 24.0, 4, 4);
+      const slabGeom = new THREE.PlaneGeometry(26.0, 24.0, 24, 24);
       const slabMesh = new THREE.Mesh(slabGeom, this.materials.rooftopConcrete);
       slabMesh.rotation.x = -Math.PI * 0.5;
       slabMesh.position.set(0, 0.0, -1.2);
       slabMesh.receiveShadow = true;
       this.scene.add(slabMesh);
 
-      // 外周パラペット内縁の暗色排水溝グレーチング帯＆壁際Linear AO
-      const gutterMat = this.materials.darkCastMetal;
-      const northGutter = new THREE.Mesh(new THREE.PlaneGeometry(25.6, 0.22), gutterMat);
+      // 外周パラペット内縁の暗色排水溝チャネル＋鋳鉄グレーチング格子蓋4箇所
+      const recessDarkMat = this.materials.athleteDark;
+      const northGutter = new THREE.Mesh(new THREE.PlaneGeometry(25.6, 0.24), recessDarkMat);
       northGutter.rotation.x = -Math.PI * 0.5;
-      northGutter.position.set(0, 0.0015, -12.93);
+      northGutter.position.set(0, 0.0012, -12.92);
       northGutter.receiveShadow = true;
       this.scene.add(northGutter);
 
-      const southGutter = new THREE.Mesh(new THREE.PlaneGeometry(25.6, 0.22), gutterMat);
+      const southGutter = new THREE.Mesh(new THREE.PlaneGeometry(25.6, 0.24), recessDarkMat);
       southGutter.rotation.x = -Math.PI * 0.5;
-      southGutter.position.set(0, 0.0015, 10.53);
+      southGutter.position.set(0, 0.0012, 10.52);
       southGutter.receiveShadow = true;
       this.scene.add(southGutter);
 
       for (let side = -1; side <= 1; side += 2) {
-        const sideGutter = new THREE.Mesh(new THREE.PlaneGeometry(0.22, 23.6), gutterMat);
+        const sideGutter = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 23.6), recessDarkMat);
         sideGutter.rotation.x = -Math.PI * 0.5;
-        sideGutter.position.set(side * 12.73, 0.0015, -1.2);
+        sideGutter.position.set(side * 12.72, 0.0012, -1.2);
         sideGutter.receiveShadow = true;
         this.scene.add(sideGutter);
       }
 
-      // パラペット壁際全周の Linear AO
-      this.addLinearAOStrip(0, 0.003, -13.06, 25.8, 0.65, 0);
-      this.addLinearAOStrip(0, 0.003, 10.66, 25.8, 0.65, Math.PI);
-      this.addLinearAOStrip(-12.86, 0.003, -1.2, 23.8, 0.65, Math.PI * 0.5);
-      this.addLinearAOStrip(12.86, 0.003, -1.2, 23.8, 0.65, -Math.PI * 0.5);
+      // 外周排水溝内の立体鋳鉄グレーチング格子蓋4箇所
+      this.buildPerimeterDrainGratings();
 
-      // 2. 中央インレイ木製コートデッキ (幅 6.20m × 奥行 7.80m × 上面高 y = 0.026m, 中心 z = -0.15)
+      // パラペット壁際全周の Linear AO
+      this.addLinearAOStrip(0, 0.003, -13.06, 25.8, 0.72, 0);
+      this.addLinearAOStrip(0, 0.003, 10.66, 25.8, 0.72, Math.PI);
+      this.addLinearAOStrip(-12.86, 0.003, -1.2, 23.8, 0.72, Math.PI * 0.5);
+      this.addLinearAOStrip(12.86, 0.003, -1.2, 23.8, 0.72, -Math.PI * 0.5);
+
+      // 2. 中央インレイ木製コートデッキ (幅 6.20m × 奥行 7.80m × 上面高 y = 0.026m, repeat 1×1 非周期一枚割り)
       const deckW = 6.20;
       const deckL = 7.80;
       const deckCenterZ = -0.15;
@@ -1534,7 +1799,7 @@
       deckMesh.castShadow = true;
       this.scene.add(deckMesh);
 
-      // デッキ外周の濃色アルミ見切り縁枠 (幅 0.08m)
+      // デッキ外周の濃色アルミ見切り縁枠
       const trimOuter = createRoundedRectShape(deckW + 0.14, deckL + 0.14, 0.22);
       const trimInner = createRoundedRectShape(deckW - 0.01, deckL - 0.01, 0.18);
       trimOuter.holes.push(trimInner);
@@ -1551,15 +1816,15 @@
       this.scene.add(deckTrim);
 
       // デッキ外周からモルタル床へ落ちる段差Linear AO
-      this.addLinearAOStrip(0, 0.003, deckCenterZ - deckL * 0.5 - 0.07, deckW + 0.2, 0.28, Math.PI);
-      this.addLinearAOStrip(0, 0.003, deckCenterZ + deckL * 0.5 + 0.07, deckW + 0.2, 0.28, 0);
-      this.addLinearAOStrip(-deckW * 0.5 - 0.07, 0.003, deckCenterZ, deckL + 0.2, 0.28, -Math.PI * 0.5);
-      this.addLinearAOStrip(deckW * 0.5 + 0.07, 0.003, deckCenterZ, deckL + 0.2, 0.28, Math.PI * 0.5);
+      this.addLinearAOStrip(0, 0.003, deckCenterZ - deckL * 0.5 - 0.07, deckW + 0.2, 0.34, Math.PI);
+      this.addLinearAOStrip(0, 0.003, deckCenterZ + deckL * 0.5 + 0.07, deckW + 0.2, 0.34, 0);
+      this.addLinearAOStrip(-deckW * 0.5 - 0.07, 0.003, deckCenterZ, deckL + 0.2, 0.34, -Math.PI * 0.5);
+      this.addLinearAOStrip(deckW * 0.5 + 0.07, 0.003, deckCenterZ, deckL + 0.2, 0.34, Math.PI * 0.5);
 
-      // 3. 矩形コンクリートパラペット壁（高さ1.06m × 厚み0.28m）＋亜鉛メッキ笠木＋透過防風安全柵
+      // 3. 矩形コンクリートパラペット壁＋亜鉛メッキ笠木＋スパン別フレーム付きスモーク防風安全柵
       this.buildRooftopParapetAndSafetyFence();
 
-      // 4. 高密度卓球台（2分割天板 + 濃色エプロン枠 + 折りたたみH脚キャスター + Cクランプ透かしネット）
+      // 4. 高密度卓球台（濃紺インディゴ2分割天板 + 暗色裏面遮蔽板 + H脚キャスター + Cクランプ透かしネット）
       this.buildDetailedPingPongTable();
 
       // 5. サーブ待機ボールの下で脈動する真鍮リング
@@ -1574,7 +1839,7 @@
       this.buildScoreBallTray(1.53, 1.05, true);
       this.buildScoreBallTray(1.53, -1.05, false);
 
-      // 7. コート左奥隅の「負けて小さくなった相手ラケット蓄積マット＆木製スタンド枠」（木製デッキ y=0.026 上）
+      // 7. コート左奥隅の「負けて小さくなった相手ラケット蓄積マット＆木製スタンド枠」
       const matShape = createRoundedRectShape(0.95, 2.95, 0.14);
       const matGeom = new THREE.ExtrudeGeometry(matShape, {
         depth: 0.020, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.006, bevelSegments: 3
@@ -1588,7 +1853,7 @@
       cornerMat.receiveShadow = true;
       cornerMat.castShadow = true;
       this.scene.add(cornerMat);
-      this.addContactAO(-2.02, 0.029, -0.82, 0.66, 1.66);
+      this.addContactAO(-2.02, 0.029, -0.82, 0.68, 1.68);
 
       const railCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(-2.22, 0.055, -2.18),
@@ -1600,8 +1865,66 @@
       rackRail.castShadow = true;
       this.scene.add(rackRail);
 
-      // 8. コート囲いバリケード8基・背もたれ鋳鉄ベンチ5基＆小物・屋上プランター植栽6基・キャスター付きボールキャディ2基
+      // 8. コート周辺備品・ボタニカルプランター植栽・手前左右端前景フレーミング設備
       this.buildArenaInstancedProps();
+      this.buildForegroundFramingProps();
+    }
+
+    buildPerimeterDrainGratings() {
+      const grateSpecs = [
+        { x: -3.20, z: -12.92, yaw: 0 },
+        { x: 3.20,  z: -12.92, yaw: 0 },
+        { x: -12.72, z: -4.20, yaw: Math.PI * 0.5 },
+        { x: 12.72,  z: -4.20, yaw: Math.PI * 0.5 }
+      ];
+      const barCountPerGrate = 11;
+      const barGeom = createBeveledBlockGeometry(0.028, 0.014, 0.22, 0.004, 0.003);
+      const railGeom = createBeveledBlockGeometry(0.86, 0.016, 0.024, 0.004, 0.003);
+
+      const barInst = new THREE.InstancedMesh(
+        barGeom,
+        this.materials.steelFrame.clone(),
+        grateSpecs.length * barCountPerGrate
+      );
+      const railInst = new THREE.InstancedMesh(
+        railGeom,
+        this.materials.darkCastMetal.clone(),
+        grateSpecs.length * 2
+      );
+      barInst.receiveShadow = true;
+      railInst.receiveShadow = true;
+
+      const dummy = new THREE.Object3D();
+      let bIdx = 0;
+      let rIdx = 0;
+
+      for (let g = 0; g < grateSpecs.length; g++) {
+        const gs = grateSpecs[g];
+        const cosY = Math.cos(gs.yaw);
+        const sinY = Math.sin(gs.yaw);
+
+        for (let s = -1; s <= 1; s += 2) {
+          const lz = s * 0.105;
+          dummy.position.set(gs.x + lz * sinY, 0.002, gs.z + lz * cosY);
+          dummy.rotation.set(0, gs.yaw, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          railInst.setMatrixAt(rIdx++, dummy.matrix);
+        }
+
+        for (let k = 0; k < barCountPerGrate; k++) {
+          const lx = -0.38 + (k / (barCountPerGrate - 1)) * 0.76;
+          dummy.position.set(gs.x + lx * cosY, 0.002, gs.z - lx * sinY);
+          dummy.rotation.set(0, gs.yaw, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          barInst.setMatrixAt(bIdx++, dummy.matrix);
+        }
+      }
+      barInst.instanceMatrix.needsUpdate = true;
+      railInst.instanceMatrix.needsUpdate = true;
+      this.scene.add(barInst);
+      this.scene.add(railInst);
     }
 
     buildRooftopParapetAndSafetyFence() {
@@ -1634,25 +1957,22 @@
         this.scene.add(capMesh);
       }
 
-      // パラペット笠木上の転落防止スチールフェンス（地上高 2.22m）＋半透明防風ポリカーボネートパネル
+      // パラペット笠木上の転落防止スチール支柱（北11スパン12本、西東各10スパン11本）
       const postPositions = [];
-      // 北面（奥 z = -13.2, x: -12.6 .. +12.6, 11スパン = 12本）
-      const northCount = 11;
-      for (let i = 0; i <= northCount; i++) {
-        const px = -12.6 + (25.2 * i) / northCount;
+      const northSpans = 11;
+      for (let i = 0; i <= northSpans; i++) {
+        const px = -12.6 + (25.2 * i) / northSpans;
         postPositions.push({ x: px, z: -13.2 });
       }
-      // 西面・東面（x = ±13.0, z: -12.6 .. +9.8, 10スパン）
-      const sideSteps = 10;
-      for (let i = 1; i <= sideSteps; i++) {
-        const pz = -12.8 + (22.4 * i) / sideSteps;
+      const sideSpans = 10;
+      for (let i = 0; i <= sideSpans; i++) {
+        const pz = -12.8 + (22.4 * i) / sideSpans;
         postPositions.push({ x: -13.0, z: pz });
         postPositions.push({ x: 13.0, z: pz });
       }
 
       const fenceH = 1.12;
       const postGeom = new THREE.CylinderGeometry(0.028, 0.030, fenceH, 16);
-      // r128: InstancedMesh 用マテリアルは必ず独立 clone()
       const postInst = new THREE.InstancedMesh(postGeom, this.materials.steelFrame.clone(), postPositions.length);
       postInst.castShadow = true;
       postInst.receiveShadow = true;
@@ -1678,8 +1998,8 @@
       this.scene.add(postInst);
       this.scene.add(flangeInst);
 
-      // 上下2段の横桟パイプ（北・西・東）
-      const railHeights = [wallH + 0.22, wallH + fenceH - 0.02];
+      // 上下2段の横桟パイプ
+      const railHeights = [wallH + 0.20, wallH + fenceH - 0.02];
       for (let r = 0; r < railHeights.length; r++) {
         const ry = railHeights[r];
         const northRail = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.019, 25.8, 14), this.materials.steelFrame);
@@ -1697,21 +2017,91 @@
         }
       }
 
-      // 支柱間の半透明ポリカーボネート防風パネル（空と周辺低層〜中層ビルを美しく透かす）
-      const northGlass = new THREE.Mesh(new THREE.PlaneGeometry(25.1, 0.86), this.materials.windbreakGlass);
-      northGlass.position.set(0, wallH + 0.68, -13.2);
-      this.scene.add(northGlass);
+      // スパン別独立スモーク防風ポリカパネル（北11スパン: 2.18×0.82m、東西各10スパン: 2.14×0.82m）＋上下濃色Uチャンネル枠＋支柱クランプ金具
+      const panelCenterY = wallH + 0.66;
+      const panelH = 0.82;
+      const northPanelGeom = new THREE.PlaneGeometry(2.18, panelH);
+      const sidePanelGeom = new THREE.PlaneGeometry(2.14, panelH);
 
-      for (let side = -1; side <= 1; side += 2) {
-        const sideGlass = new THREE.Mesh(new THREE.PlaneGeometry(22.2, 0.86), this.materials.windbreakGlass);
-        sideGlass.rotation.y = -side * Math.PI * 0.5;
-        sideGlass.position.set(side * 13.0, wallH + 0.68, -1.6);
-        this.scene.add(sideGlass);
+      const totalSpans = northSpans + sideSpans * 2; // 31スパン
+      const uChannelGeom = createBeveledBlockGeometry(1.0, 0.032, 0.036, 0.005, 0.004);
+      const uChannelInst = new THREE.InstancedMesh(uChannelGeom, this.materials.darkCastMetal.clone(), totalSpans * 2);
+      uChannelInst.castShadow = true;
+
+      const clampGeom = createBeveledBlockGeometry(0.068, 0.042, 0.056, 0.008, 0.004);
+      const clampInst = new THREE.InstancedMesh(clampGeom, this.materials.darkCastMetal.clone(), totalSpans * 4);
+
+      let uIdx = 0;
+      let cIdx = 0;
+
+      // 北面 11スパン
+      const northStep = 25.2 / northSpans;
+      for (let i = 0; i < northSpans; i++) {
+        const cx = -12.6 + (i + 0.5) * northStep;
+        const pMesh = new THREE.Mesh(northPanelGeom, this.materials.windbreakGlass);
+        pMesh.position.set(cx, panelCenterY, -13.2);
+        this.scene.add(pMesh);
+
+        for (let tb = -1; tb <= 1; tb += 2) {
+          const uy = panelCenterY + tb * (panelH * 0.5) - 0.016;
+          dummy.position.set(cx, uy, -13.2);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(2.20, 1, 1);
+          dummy.updateMatrix();
+          uChannelInst.setMatrixAt(uIdx++, dummy.matrix);
+        }
+
+        for (let lr = -1; lr <= 1; lr += 2) {
+          for (let tb = -1; tb <= 1; tb += 2) {
+            dummy.position.set(cx + lr * 1.11, panelCenterY + tb * 0.28, -13.2);
+            dummy.rotation.set(0, 0, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            clampInst.setMatrixAt(cIdx++, dummy.matrix);
+          }
+        }
       }
+
+      // 西面・東面 各10スパン
+      const sideStep = 22.4 / sideSpans;
+      for (let side = -1; side <= 1; side += 2) {
+        const sx = side * 13.0;
+        const rotY = -side * Math.PI * 0.5;
+        for (let i = 0; i < sideSpans; i++) {
+          const cz = -12.8 + (i + 0.5) * sideStep;
+          const pMesh = new THREE.Mesh(sidePanelGeom, this.materials.windbreakGlass);
+          pMesh.rotation.y = rotY;
+          pMesh.position.set(sx, panelCenterY, cz);
+          this.scene.add(pMesh);
+
+          for (let tb = -1; tb <= 1; tb += 2) {
+            const uy = panelCenterY + tb * (panelH * 0.5) - 0.016;
+            dummy.position.set(sx, uy, cz);
+            dummy.rotation.set(0, Math.PI * 0.5, 0);
+            dummy.scale.set(2.16, 1, 1);
+            dummy.updateMatrix();
+            uChannelInst.setMatrixAt(uIdx++, dummy.matrix);
+          }
+
+          for (let lr = -1; lr <= 1; lr += 2) {
+            for (let tb = -1; tb <= 1; tb += 2) {
+              dummy.position.set(sx, panelCenterY + tb * 0.28, cz + lr * 1.09);
+              dummy.rotation.set(0, Math.PI * 0.5, 0);
+              dummy.scale.set(1, 1, 1);
+              dummy.updateMatrix();
+              clampInst.setMatrixAt(cIdx++, dummy.matrix);
+            }
+          }
+        }
+      }
+
+      uChannelInst.instanceMatrix.needsUpdate = true;
+      clampInst.instanceMatrix.needsUpdate = true;
+      this.scene.add(uChannelInst);
+      this.scene.add(clampInst);
     }
 
     buildDetailedPingPongTable() {
-      // 1. 2分割面取り天板（全体 幅 2.70m × 奥行 4.60m × 上面高 y = 0.760m、中央 8mm スリット）
       const halfW = 2.70;
       const halfL = 2.296;
       const bevel = 0.006;
@@ -1729,11 +2119,9 @@
         });
         geom.rotateX(-Math.PI * 0.5);
         geom.computeBoundingBox();
-        // 上面を厳密に y = 0.760m に一致させる
         geom.translate(0, 0.760 - geom.boundingBox.max.y, centerZ);
         geom.computeVertexNormals();
 
-        // コート全体 (-1.35..+1.35, -2.30..+2.30) に連続対応するUVを割り当て、白線と打球摩耗帯をつなぐ
         const pos = geom.attributes.position;
         const norm = geom.attributes.normal;
         const uv = new Float32Array(pos.count * 2);
@@ -1745,7 +2133,6 @@
             uv[i * 2] = Math.max(0, Math.min(1, (wx + 1.35) / 2.70));
             uv[i * 2 + 1] = Math.max(0, Math.min(1, 1.0 - (wz + 2.30) / 4.60));
           } else {
-            // 側面エッジは白線帯の端色に対応させて競技台の白いサイドエッジラインを表現
             uv[i * 2] = 0.008;
             uv[i * 2 + 1] = 0.5;
           }
@@ -1758,7 +2145,14 @@
         this.scene.add(halfMesh);
       }
 
-      // 2. 天板外縁から 0.04m 内側にセットバックした濃色スチールエプロン枠
+      // 天板裏面のエプロン枠内側に暗色裏板（2.50m × 4.40m, y = 0.722 下向き）を貼り、照り返しを遮断して台下の濃い影溜まりを形成
+      const underBaffle = new THREE.Mesh(new THREE.PlaneGeometry(2.50, 4.40), this.materials.athleteDark);
+      underBaffle.rotation.x = Math.PI * 0.5;
+      underBaffle.position.set(0, 0.722, 0);
+      underBaffle.castShadow = true;
+      this.scene.add(underBaffle);
+
+      // 天板外縁から 0.04m セットバックした濃色スチールエプロン枠
       const apronOuter = createRoundedRectShape(2.62, 4.52, 0.04);
       const apronInner = createRoundedRectShape(2.55, 4.45, 0.03);
       apronOuter.holes.push(apronInner);
@@ -1774,7 +2168,6 @@
       apronMesh.receiveShadow = true;
       this.scene.add(apronMesh);
 
-      // 3. 外側4本の角パイプ面取り脚 + 高さ調整ラバーアジャスター + 斜めスチールブレース（デッキ上面 y=0.026 接地）
       const deckY = 0.026;
       const outerLegGeom = createBeveledBlockGeometry(0.054, 0.65, 0.054, 0.010, 0.006);
       const adjusterGeom = createSolidLatheGeometry([
@@ -1805,7 +2198,6 @@
         foot.castShadow = true;
         this.scene.add(foot);
 
-        // 天板裏へ伸びる斜めスチールブレース
         const braceZ = lz > 0 ? lz - 0.52 : lz + 0.52;
         const braceCurve = new THREE.CatmullRomCurve3([
           new THREE.Vector3(lx, deckY + 0.24, lz),
@@ -1815,10 +2207,9 @@
         brace.castShadow = true;
         this.scene.add(brace);
 
-        this.addContactAO(lx, deckY + 0.003, lz, 0.19, 0.19);
+        this.addContactAO(lx, deckY + 0.003, lz, 0.22, 0.22);
       }
 
-      // 外側脚間の横連結タイバー（前後）
       for (let sz = -1; sz <= 1; sz += 2) {
         const crossTie = new THREE.Mesh(
           createBeveledBlockGeometry(2.04, 0.036, 0.036, 0.008, 0.005),
@@ -1829,7 +2220,6 @@
         this.scene.add(crossTie);
       }
 
-      // 4. 中央折りたたみキャスターH脚フレーム2基 (z = ±0.54m) ＋ ストッパー付き双輪キャスター4個 ＋ 折りたたみ斜め支柱
       const hPostGeom = createBeveledBlockGeometry(0.048, 0.55, 0.048, 0.010, 0.005);
       const hBeamGeom = createBeveledBlockGeometry(1.76, 0.044, 0.044, 0.008, 0.005);
       const wheelGeom = new THREE.CylinderGeometry(0.052, 0.052, 0.038, 24);
@@ -1857,7 +2247,6 @@
           vPost.castShadow = true;
           this.scene.add(vPost);
 
-          // キャスターフォーク金具＋双輪タイヤ＋ストッパーレバー
           const fork = new THREE.Mesh(
             createBeveledBlockGeometry(0.054, 0.072, 0.068, 0.012, 0.005),
             this.materials.steelFrame
@@ -1886,14 +2275,14 @@
           linkTube.castShadow = true;
           this.scene.add(linkTube);
 
-          this.addContactAO(hx, deckY + 0.003, hz, 0.18, 0.18);
+          this.addContactAO(hx, deckY + 0.003, hz, 0.20, 0.20);
         }
       }
 
-      // 台下全体を引き締める大判乗算 Contact AO
-      this.addContactAO(0, deckY + 0.002, 0, 1.88, 2.76);
+      // 台下全体を強く引き締める大判乗算 Contact AO (1.96m × 2.86m)
+      this.addContactAO(0, deckY + 0.002, 0, 1.96, 2.86);
 
-      // 5. 重厚なCクランプ式ネット支柱（x = ±1.44m）＋ 実透過ネット（alphaTest: 0.42）
+      // 重厚なCクランプ式ネット支柱＋実透過ネット
       const clampShape = new THREE.Shape();
       clampShape.moveTo(0.0, 0.690);
       clampShape.lineTo(0.115, 0.690);
@@ -1951,7 +2340,6 @@
         this.scene.add(clampGroup);
       }
 
-      // 透かし編みネット本体（網目を光と背景が実際に抜け、網目の影も天板へ落ちる）
       const netCloth = new THREE.Mesh(new THREE.PlaneGeometry(2.86, 0.176, 32, 6), this.materials.netMesh);
       const netPos = netCloth.geometry.attributes.position;
       for (let i = 0; i < netPos.count; i++) {
@@ -1973,7 +2361,6 @@
       }
       this.scene.add(netCloth);
 
-      // ネット上端の白い布テープ帯（幅2.87m × 高さ0.022m × 厚み0.007m、文字・ロゴゼロ）
       const tapeGeom = createBeveledBlockGeometry(2.87, 0.022, 0.008, 0.002, 0.002);
       const tPos = tapeGeom.attributes.position;
       for (let i = 0; i < tPos.count; i++) {
@@ -2018,7 +2405,7 @@
         cupRing.position.set(x, 0.752, sz);
         this.scene.add(cupRing);
 
-        this.addContactAO(x, 0.749, sz, 0.065, 0.065);
+        this.addContactAO(x, 0.749, sz, 0.068, 0.068);
 
         const slotVec = new THREE.Vector3(x, 0.805, sz);
         if (isPlayerSide) this.playerTraySlots.push(slotVec);
@@ -2027,10 +2414,158 @@
     }
 
     // -----------------------------------------------------------------------
-    // 単純複製を排除したコート周辺備品（バリケード8基・鋳鉄木製ベンチ5基＆生活小物・プランター植栽6基・キャスターボールキャディ2基）
+    // 前景レイヤー（操作領域 x∈[-1.65,+1.65], z∈[1.62,2.55] 外の左右コート脇フレーミング設備）
+    // -----------------------------------------------------------------------
+    buildForegroundFramingProps() {
+      // ① 左手前コート脇設備：予備ラケット・タオル掛けスタンド（屋上外縁 (-3.55, 3.55) ＆ 開始画角下左端 (-2.08, 2.56)）
+      const buildTowelStand = (px, py, pz, yaw, heightM) => {
+        const g = new THREE.Group();
+        g.position.set(px, py, pz);
+        g.rotation.y = yaw;
+
+        const baseFootGeom = createBeveledBlockGeometry(0.044, 0.028, 0.36, 0.010, 0.004);
+        for (let sx = -1; sx <= 1; sx += 2) {
+          const foot = new THREE.Mesh(baseFootGeom, this.materials.darkCastMetal);
+          foot.position.set(sx * 0.24, 0, 0);
+          foot.castShadow = true;
+          g.add(foot);
+        }
+
+        const standArch = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(-0.24, 0.02, 0),
+          new THREE.Vector3(-0.24, heightM, 0),
+          new THREE.Vector3(0.24, heightM, 0),
+          new THREE.Vector3(0.24, 0.02, 0)
+        ]);
+        const frame = new THREE.Mesh(new THREE.TubeGeometry(standArch, 22, 0.016, 10, false), this.materials.darkCastMetal);
+        frame.castShadow = true;
+        g.add(frame);
+
+        const midBar = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.46, 10), this.materials.steelFrame);
+        midBar.rotation.z = Math.PI * 0.5;
+        midBar.position.set(0, heightM * 0.52, 0);
+        g.add(midBar);
+
+        // 掛けられた濃紺＆ティールのスポーツタオル
+        const towelMat = this.materials.athleteFabric.clone();
+        towelMat.color.setHex(0x1f497d);
+        const towel = new THREE.Mesh(
+          createBeveledBlockGeometry(0.24, 0.26, 0.042, 0.016, 0.007),
+          towelMat
+        );
+        towel.position.set(-0.08, heightM - 0.14, 0.005);
+        towel.castShadow = true;
+        g.add(towel);
+
+        // 下段ラックに立て掛けた予備ラケット
+        const spareRacket = buildBaseRacketMesh(
+          THREE,
+          this.materials,
+          this.materials.tackyRubberCrimson,
+          this.materials.tackyRubberCobalt
+        );
+        spareRacket.scale.setScalar(0.46);
+        spareRacket.position.set(0.11, 0.24, 0.06);
+        spareRacket.rotation.set(-0.34, 0.22, -0.18);
+        g.add(spareRacket);
+
+        this.scene.add(g);
+        this.addContactAO(px, py + 0.003, pz, 0.36, 0.24, -yaw);
+      };
+
+      // ② 右手前コート脇設備：濃色ラバーマット上のクーラージャグ＆折りたたみ審判スツール
+      const buildCoolerAndStool = (px, py, pz, yaw) => {
+        const g = new THREE.Group();
+        g.position.set(px, py, pz);
+        g.rotation.y = yaw;
+
+        // 濃色ラバーマット
+        const mat = new THREE.Mesh(
+          createBeveledBlockGeometry(0.68, 0.016, 0.44, 0.04, 0.005),
+          this.materials.athleteDark
+        );
+        mat.receiveShadow = true;
+        g.add(mat);
+
+        // 折りたたみX脚スツール（高さ 0.38m）
+        const seatMat = this.materials.barrierFabric.clone();
+        seatMat.color.setHex(0x1b334d);
+        const seat = new THREE.Mesh(
+          createBeveledBlockGeometry(0.30, 0.024, 0.26, 0.02, 0.006),
+          seatMat
+        );
+        seat.position.set(-0.14, 0.36, 0);
+        seat.castShadow = true;
+        g.add(seat);
+
+        const xPairs = [
+          [[-0.25, 0.02, -0.10], [-0.03, 0.36, -0.10]],
+          [[-0.03, 0.02, -0.10], [-0.25, 0.36, -0.10]],
+          [[-0.25, 0.02,  0.10], [-0.03, 0.36,  0.10]],
+          [[-0.03, 0.02,  0.10], [-0.25, 0.36,  0.10]]
+        ];
+        for (let i = 0; i < xPairs.length; i++) {
+          const lc = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(xPairs[i][0][0], xPairs[i][0][1], xPairs[i][0][2]),
+            new THREE.Vector3(xPairs[i][1][0], xPairs[i][1][1], xPairs[i][1][2])
+          ]);
+          const leg = new THREE.Mesh(new THREE.TubeGeometry(lc, 6, 0.011, 8, false), this.materials.steelFrame);
+          leg.castShadow = true;
+          g.add(leg);
+        }
+
+        // スツール上の保温クーラージャグ（全高 0.68m）
+        const jugGeom = createSolidLatheGeometry([
+          [0.0, 0.0],
+          [0.115, 0.006],
+          [0.122, 0.24],
+          [0.116, 0.27],
+          [0.0, 0.275]
+        ], 22);
+        const jugBody = new THREE.Mesh(jugGeom, this.materials.partPlasticCobalt);
+        jugBody.position.set(-0.14, 0.382, 0);
+        jugBody.castShadow = true;
+        g.add(jugBody);
+
+        const jugLid = new THREE.Mesh(new THREE.CylinderGeometry(0.126, 0.126, 0.036, 22), this.materials.athleteDark);
+        jugLid.position.set(-0.14, 0.655, 0);
+        jugLid.castShadow = true;
+        g.add(jugLid);
+
+        const handleArch = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(-0.23, 0.66, 0),
+          new THREE.Vector3(-0.14, 0.73, 0),
+          new THREE.Vector3(-0.05, 0.66, 0)
+        ]);
+        const jugHandle = new THREE.Mesh(new THREE.TubeGeometry(handleArch, 12, 0.010, 8, false), this.materials.athleteDark);
+        g.add(jugHandle);
+
+        // 脇に置いたスペアボトル
+        const subBottle = new THREE.Mesh(
+          createSolidLatheGeometry([[0, 0], [0.042, 0.004], [0.044, 0.19], [0.024, 0.24], [0, 0.25]], 18),
+          this.materials.partPlasticAmber
+        );
+        subBottle.position.set(0.18, 0.016, 0.04);
+        subBottle.castShadow = true;
+        g.add(subBottle);
+
+        this.scene.add(g);
+        this.addContactAO(px, py + 0.003, pz, 0.44, 0.30, -yaw);
+      };
+
+      // 外側屋上スラブ上のコート脇ステーション（仕様座標 (-3.55, 3.55) / (3.65, 3.45)）
+      buildTowelStand(-3.55, 0.0, 3.55, 0.38, 0.74);
+      buildCoolerAndStool(3.65, 0.0, 3.45, -0.36);
+
+      // 開始画面 (1194×834) の下左右端を逆光シルエットで締めるデッキ端フレーミング（操作領域外 |x|>2.04）
+      buildTowelStand(-2.08, 0.026, 2.58, 0.42, 0.66);
+      buildCoolerAndStool(2.12, 0.026, 2.52, -0.38);
+    }
+
+    // -----------------------------------------------------------------------
+    // コート周辺備品（バリケード8基・専用一枚板木目ベンチ5基・脱球体ロゼット植栽6基・ボールキャディ2基）
     // -----------------------------------------------------------------------
     buildArenaInstancedProps() {
-      // ① 卓球コート囲いAフレームバリケード（計8基、自然な角度ゆらぎ＆布色個体差）
       const barrierOuterCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(-0.71, 0.04, 0),
         new THREE.Vector3(-0.71, 0.68, 0),
@@ -2045,7 +2580,6 @@
       for (let i = 0; i < cPos.count; i++) {
         const u = cPos.getX(i) / 0.67;
         const v = cPos.getY(i) / 0.24;
-        // 風と重力によるリアルな布パネルの微小なたわみ
         const sag = (1 - u * u) * (1 - v * v) * 0.022;
         cPos.setZ(i, sag);
         cPos.setY(i, cPos.getY(i) - (1 - u * u) * 0.010);
@@ -2053,17 +2587,14 @@
       clothGeom.computeVertexNormals();
 
       const barrierSpecs = [
-        // 右側面ウイング3基
-        { x: 3.48, z: -1.92, yaw: -Math.PI * 0.5 + 0.032, tint: 0x17314d },
-        { x: 3.50, z: -0.10, yaw: -Math.PI * 0.5 - 0.024, tint: 0x152c45 },
-        { x: 3.46, z: 1.72, yaw: -Math.PI * 0.5 + 0.041, tint: 0x193452 },
-        // 左側面奥寄り2基（手前側は敗北ラケット蓄積マットを見やすく開放）
-        { x: -3.48, z: -2.35, yaw: Math.PI * 0.5 - 0.036, tint: 0x162f4a },
-        { x: -3.46, z: -0.55, yaw: Math.PI * 0.5 + 0.028, tint: 0x18324e },
-        // 相手後方バックストップ3基（打ち手のシルエットが明るいモルタル床に映える奥行き位置）
-        { x: -2.28, z: -5.05, yaw: 0.042, tint: 0x152c46 },
-        { x: 0.00, z: -5.12, yaw: -0.024, tint: 0x183350 },
-        { x: 2.28, z: -5.02, yaw: -0.038, tint: 0x162e48 }
+        { x: 3.48, z: -1.92, yaw: -Math.PI * 0.5 + 0.032, tint: 0x152b44 },
+        { x: 3.50, z: -0.10, yaw: -Math.PI * 0.5 - 0.024, tint: 0x13273e },
+        { x: 3.46, z: 1.72, yaw: -Math.PI * 0.5 + 0.041, tint: 0x162e48 },
+        { x: -3.48, z: -2.35, yaw: Math.PI * 0.5 - 0.036, tint: 0x142940 },
+        { x: -3.46, z: -0.55, yaw: Math.PI * 0.5 + 0.028, tint: 0x152c45 },
+        { x: -2.28, z: -5.05, yaw: 0.042, tint: 0x13273e },
+        { x: 0.00, z: -5.12, yaw: -0.024, tint: 0x162d46 },
+        { x: 2.28, z: -5.02, yaw: -0.038, tint: 0x14283f }
       ];
 
       for (let i = 0; i < barrierSpecs.length; i++) {
@@ -2092,16 +2623,16 @@
         bGroup.add(cloth);
 
         this.scene.add(bGroup);
-        this.addContactAO(bs.x, 0.003, bs.z, 0.82, 0.24, -bs.yaw);
+        this.addContactAO(bs.x, 0.003, bs.z, 0.84, 0.26, -bs.yaw);
       }
 
-      // ② 背もたれ・鋳鉄フレーム付き木製屋上ベンチ（計5基、非対称配置＋木部色調差＋固有の生活小物）
+      // ② 背もたれ・鋳鉄フレーム付き木製屋上ベンチ5基（専用一枚板 benchSlatWood ＋ 中〜濃色ウッド染色）
       const benchSpecs = [
-        { x: 4.46, z: -2.45, yaw: -Math.PI * 0.5 - 0.14, woodTint: 0xf4d5b2, prop: 'crate_bottles' },
-        { x: 4.62, z: -0.20, yaw: -Math.PI * 0.5 + 0.06, woodTint: 0xe3b384, prop: 'towel_flask' },
-        { x: 4.38, z: 1.95, yaw: -Math.PI * 0.5 + 0.18, woodTint: 0xc98b5e, prop: 'none' },
-        { x: -4.46, z: -2.65, yaw: Math.PI * 0.5 + 0.15, woodTint: 0xdba87a, prop: 'sports_bag' },
-        { x: -4.52, z: 0.60, yaw: Math.PI * 0.5 - 0.09, woodTint: 0xedd0ad, prop: 'draped_towel' }
+        { x: 4.46, z: -2.45, yaw: -Math.PI * 0.5 - 0.14, woodTint: 0xd49b6a, prop: 'crate_bottles' },
+        { x: 4.62, z: -0.20, yaw: -Math.PI * 0.5 + 0.06, woodTint: 0xb87b4b, prop: 'towel_flask' },
+        { x: 4.38, z: 1.95, yaw: -Math.PI * 0.5 + 0.18, woodTint: 0x965b34, prop: 'none' },
+        { x: -4.46, z: -2.65, yaw: Math.PI * 0.5 + 0.15, woodTint: 0xa86b40, prop: 'sports_bag' },
+        { x: -4.52, z: 0.60, yaw: Math.PI * 0.5 - 0.09, woodTint: 0xc48a5a, prop: 'draped_towel' }
       ];
 
       const slatGeom = createBeveledBlockGeometry(1.52, 0.028, 0.088, 0.012, 0.005);
@@ -2126,10 +2657,9 @@
         bg.position.set(b.x, 0, b.z);
         bg.rotation.y = b.yaw;
 
-        const woodMat = this.materials.courtWoodDeck.clone();
+        const woodMat = this.materials.benchSlatWood.clone();
         woodMat.color.setHex(b.woodTint);
 
-        // 座面木製スノコ4枚
         for (let s = 0; s < 4; s++) {
           const slat = new THREE.Mesh(slatGeom, woodMat);
           slat.position.set(0, 0.405, 0.15 - s * 0.105);
@@ -2137,7 +2667,6 @@
           slat.receiveShadow = true;
           bg.add(slat);
         }
-        // 背もたれ木製スノコ3枚
         for (let s = 0; s < 3; s++) {
           const bSlat = new THREE.Mesh(slatGeom, woodMat);
           bSlat.position.set(0, 0.52 + s * 0.105, -0.205 - s * 0.022);
@@ -2147,7 +2676,6 @@
           bg.add(bSlat);
         }
 
-        // 左右の曲線鋳鉄サイドフレーム＆肘掛け
         for (let sx = -1; sx <= 1; sx += 2) {
           const lx = sx * 0.64;
           const cFrame = new THREE.Mesh(castFrameGeom, this.materials.darkCastMetal);
@@ -2166,25 +2694,20 @@
           bg.add(arm);
         }
 
-        // 特定のベンチに固有の生活小物を添える（単調な複製の完全排除）
         this.attachBenchLifestyleProps(bg, b.prop);
 
         this.scene.add(bg);
-        this.addContactAO(b.x, 0.003, b.z, 0.92, 0.42, -b.yaw);
+        this.addContactAO(b.x, 0.003, b.z, 0.94, 0.44, -b.yaw);
       }
 
-      // ③ 屋上プランター植栽（計6基、テラコッタ鉢＋黒土＋90個の3階調グリーン葉群InstancedMesh）
       this.buildRooftopPlanters();
-
-      // ④ キャスター脚付き卓球ボールキャディ2基（予備球48球入り、デッキ上面 y=0.026 接地）
       this.buildWheeledBallCaddies();
     }
 
     attachBenchLifestyleProps(benchGroup, propKind) {
       if (propKind === 'towel_flask') {
-        // 畳んだコーラル色のスポーツタオル2段＋ティール色のステンレスボトル
         const towelMat = this.materials.athleteFabric.clone();
-        towelMat.color.setHex(0xe86452);
+        towelMat.color.setHex(0xd45646);
         const foldBottom = new THREE.Mesh(
           createBeveledBlockGeometry(0.32, 0.026, 0.22, 0.03, 0.008),
           towelMat
@@ -2216,7 +2739,6 @@
         flask.castShadow = true;
         benchGroup.add(flask);
       } else if (propKind === 'crate_bottles') {
-        // ベンチ脇床の樹脂ドリンククレート＋半透明ボトル4本
         const crateGroup = new THREE.Group();
         crateGroup.position.set(0.98, 0.0, 0.06);
         crateGroup.rotation.y = 0.24;
@@ -2238,24 +2760,24 @@
           [0.0, 0.235]
         ], 18);
         const offsets = [[-0.08, -0.055], [0.08, -0.055], [-0.08, 0.055], [0.08, 0.055]];
+        const capMat = this.materials.rubberDimpleCobalt || this.materials.rubberCobalt;
         for (let i = 0; i < offsets.length; i++) {
           const btl = new THREE.Mesh(bottleGeom, this.materials.windbreakGlass);
           btl.position.set(offsets[i][0], 0.08, offsets[i][1]);
           crateGroup.add(btl);
 
-          const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, 0.022, 14), this.materials.rubberCobalt);
+          const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, 0.022, 14), capMat);
           cap.position.set(offsets[i][0], 0.31, offsets[i][1]);
           crateGroup.add(cap);
         }
         benchGroup.add(crateGroup);
       } else if (propKind === 'sports_bag') {
-        // 左ベンチ脇の丸みを帯びたスポーツボストンバッグ
         const bagGroup = new THREE.Group();
         bagGroup.position.set(-1.02, 0.0, 0.10);
         bagGroup.rotation.y = -0.32;
 
         const bagMat = this.materials.athleteFabric.clone();
-        bagMat.color.setHex(0x223c5e);
+        bagMat.color.setHex(0x1f3654);
         const body = new THREE.Mesh(
           createBeveledBlockGeometry(0.50, 0.25, 0.26, 0.085, 0.024),
           bagMat
@@ -2283,7 +2805,7 @@
         benchGroup.add(bagGroup);
       } else if (propKind === 'draped_towel') {
         const towelMat = this.materials.athleteFabric.clone();
-        towelMat.color.setHex(0x3a82d6);
+        towelMat.color.setHex(0x2f6fba);
         const draped = new THREE.Mesh(
           createBeveledBlockGeometry(0.28, 0.22, 0.045, 0.02, 0.008),
           towelMat
@@ -2309,20 +2831,24 @@
       const rimGeom = createBeveledBlockGeometry(1.18, 0.055, 0.52, 0.040, 0.010);
       const soilGeom = createBeveledBlockGeometry(1.04, 0.03, 0.38, 0.02, 0.005);
 
-      const leavesPerPlanter = 15;
-      const totalLeaves = planterSpecs.length * leavesPerPlanter;
-      const leafGeom = new THREE.SphereGeometry(0.18, 16, 12);
-      // setColorAt による3階調グリーンが濁らず鮮やかに乗るよう clone() し base color を白へ設定
+      // 素の球体を完全廃止：5枚束複合ボタニカル・ロゼット葉群 24クラスター/鉢 × 6鉢 = 144インスタンス
+      const clustersPerPlanter = 24;
+      const totalClusters = planterSpecs.length * clustersPerPlanter;
+      const rosetteGeom = createBotanicalRosetteGeometry();
       const leafInstMat = this.materials.foliageLeaf.clone();
       leafInstMat.color.setHex(0xffffff);
-      const foliageInst = new THREE.InstancedMesh(leafGeom, leafInstMat, totalLeaves);
+      leafInstMat.side = THREE.DoubleSide;
+      const foliageInst = new THREE.InstancedMesh(rosetteGeom, leafInstMat, totalClusters);
       foliageInst.castShadow = true;
       foliageInst.receiveShadow = true;
 
-      const palette = [
-        new THREE.Color(0x2f5e2e), // 深緑
-        new THREE.Color(0x487a3b), // オリーブグリーン
-        new THREE.Color(0x639947)  // 日向の若葉色
+      // 内部遮蔽影から日向新芽までの5階調ボタニカルパレット
+      const palette5 = [
+        new THREE.Color(0x163018), // 0: 下層内奥の深い遮蔽影
+        new THREE.Color(0x234820), // 1: 中層影
+        new THREE.Color(0x35662c), // 2: 標準葉
+        new THREE.Color(0x4e863a), // 3: 日向葉
+        new THREE.Color(0x6da84a)  // 4: 頂部新芽
       ];
       const dummy = new THREE.Object3D();
       const tmpCol = new THREE.Color();
@@ -2349,31 +2875,68 @@
         soil.position.y = 0.415;
         pg.add(soil);
 
+        // 各鉢3本（計18本）の木質幹・枝（テーパー曲線TubeGeometry）
+        const stemSeeds = [-0.30, 0.0, 0.30];
+        for (let st = 0; st < 3; st++) {
+          const bx = stemSeeds[st] + ((i + st) % 2 === 0 ? 0.02 : -0.02);
+          const leanX = (st - 1) * 0.08;
+          const leanZ = ((st + i) % 2 === 0 ? 1 : -1) * 0.05;
+          const stemCurve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(bx, 0.42, 0.0),
+            new THREE.Vector3(bx + leanX * 0.5, 0.54, leanZ * 0.6),
+            new THREE.Vector3(bx + leanX, 0.66 + (st === 1 ? 0.05 : 0.0), leanZ)
+          ]);
+          const stemGeom = createTaperedCurveTubeGeometry(stemCurve, 8, 0.022, 0.008, 7);
+          const stemMesh = new THREE.Mesh(stemGeom, this.materials.racketHandleWood);
+          stemMesh.castShadow = true;
+          pg.add(stemMesh);
+        }
+
         this.scene.add(pg);
-        this.addContactAO(ps.x, 0.003, ps.z, 0.72, 0.38, -ps.yaw);
+        this.addContactAO(ps.x, 0.003, ps.z, 0.74, 0.40, -ps.yaw);
 
         const cosY = Math.cos(ps.yaw);
         const sinY = Math.sin(ps.yaw);
 
-        for (let k = 0; k < leavesPerPlanter; k++) {
-          const lx = -0.42 + (k / (leavesPerPlanter - 1)) * 0.84 + ((k * 37) % 7 - 3) * 0.018;
-          const lz = (((k * 53) % 11) - 5) * 0.024;
-          const tier = (k % 3);
-          const ly = 0.50 + tier * 0.10 + ((k * 17) % 5) * 0.018;
+        for (let k = 0; k < clustersPerPlanter; k++) {
+          const colSlot = k % 8;
+          const tier = Math.floor(k / 8); // 0=下層, 1=中層, 2=上層頂部
+          const uSpan = (colSlot / 7.0) * 2.0 - 1.0; // -1..+1
+          const lx = uSpan * (0.44 - tier * 0.05) + (((k * 37 + i * 11) % 7) - 3) * 0.015;
+          const lz = ((((k * 53 + i * 17) % 9) - 4) * 0.026) * (1.0 - tier * 0.2);
+          const ly = 0.47 + tier * 0.105 + ((k * 19) % 5) * 0.014;
 
           const wx = ps.x + lx * cosY + lz * sinY;
           const wz = ps.z - lx * sinY + lz * cosY;
 
           dummy.position.set(wx, ly, wz);
-          dummy.rotation.set(((k * 19) % 7) * 0.14, ps.yaw + k * 0.7, ((k * 23) % 5 - 2) * 0.16);
-          const sx = 0.85 + (k % 4) * 0.15;
-          const sy = 0.68 + ((k + 1) % 3) * 0.18;
-          const sz = 0.82 + ((k + 2) % 4) * 0.14;
-          dummy.scale.set(sx, sy, sz);
+          dummy.rotation.set(
+            (((k * 23) % 7) - 3) * 0.11,
+            ps.yaw + k * 1.15 + i * 0.5,
+            (((k * 29) % 7) - 3) * 0.11
+          );
+          const sc = (1.05 - tier * 0.08) * (0.88 + (k % 4) * 0.08);
+          dummy.scale.set(sc, sc * (0.92 + (k % 3) * 0.10), sc);
           dummy.updateMatrix();
           foliageInst.setMatrixAt(leafIdx, dummy.matrix);
 
-          tmpCol.copy(palette[(i + k) % palette.length]);
+          // 太陽方向 (-X, +Y, +Z) に対する露出度と層高から5階調を割り当て
+          const dxLocal = wx - ps.x;
+          const dzLocal = wz - ps.z;
+          const sunExposure = (-dxLocal * 0.79 + dzLocal * 0.36) * 0.8 + tier * 0.55;
+          let palIdx;
+          if (tier === 0 && Math.abs(lz) < 0.045) {
+            palIdx = 0;
+          } else if (sunExposure < 0.10) {
+            palIdx = 1;
+          } else if (sunExposure < 0.55) {
+            palIdx = 2;
+          } else if (tier < 2 || sunExposure < 0.95) {
+            palIdx = 3;
+          } else {
+            palIdx = 4;
+          }
+          tmpCol.copy(palette5[palIdx]);
           foliageInst.setColorAt(leafIdx, tmpCol);
           leafIdx++;
         }
@@ -2390,7 +2953,6 @@
       const deckY = 0.026;
       const caddyPositions = [[2.35, -2.35], [-2.55, -2.65]];
 
-      // 上部バスケット（外向き＋内向き法線整列の回転体）
       const basketPts = [
         new THREE.Vector2(0.0, 0.0),
         new THREE.Vector2(0.20, 0.0),
@@ -2423,7 +2985,6 @@
         topRim.castShadow = true;
         cg.add(topRim);
 
-        // 4本の細いスチールX脚＋キャスター小車輪
         for (let c = 0; c < 4; c++) {
           const ang = Math.PI * 0.25 + c * Math.PI * 0.5;
           const fx = Math.cos(ang) * 0.22;
@@ -2447,10 +3008,9 @@
         }
 
         this.scene.add(cg);
-        this.addContactAO(bx, deckY + 0.003, bz, 0.34, 0.34);
+        this.addContactAO(bx, deckY + 0.003, bz, 0.36, 0.36);
       }
 
-      // キャディバスケット内の予備ピンポン玉48球（r128: clone() マテリアル使用）
       const ballGeom = new THREE.SphereGeometry(0.044, 18, 14);
       const ballInstCount = 48;
       const ballInst = new THREE.InstancedMesh(ballGeom, this.materials.pingPongBall.clone(), ballInstCount);
@@ -2479,10 +3039,9 @@
     }
 
     // -----------------------------------------------------------------------
-    // 空間の3層レイヤー：中景（塔屋・高架水槽・空調室外機）＋ 遠景（高低差ある周辺ビル22棟・立体積雲8群）
+    // 屋上建築設備（塔屋・高架水槽・室外機・床這い配管3系統）＋ 方向別陰影付き周辺都市ビル群（22棟＋遠景8棟）＋ FBM積雲8群
     // -----------------------------------------------------------------------
     buildRooftopArchitectureAndSkyline() {
-      // 1. 中景左奥：階段室ペントハウス（塔屋）(中心 x = -8.35m, z = -9.4m, 4.4m × 3.8m × 3.35m)
       const phX = -7.45;
       const phZ = -9.35;
       const phW = 4.40;
@@ -2499,7 +3058,6 @@
       phBody.receiveShadow = true;
       penthouse.add(phBody);
 
-      // 0.24m張り出した屋根スラブ庇＋亜鉛メッキ水切り笠木
       const phRoof = new THREE.Mesh(
         createBeveledBlockGeometry(phW + 0.48, 0.18, phD + 0.48, 0.04, 0.018, [4.6, 4.6]),
         this.materials.rooftopConcrete
@@ -2517,7 +3075,6 @@
       phFlashing.castShadow = true;
       penthouse.add(phFlashing);
 
-      // コート側（前面 +Z 壁面、やや内側寄り）の奥まった濃色スチールドア＋丸窓＋レバー＋小庇＋ブラケット外灯
       const doorX = 0.85;
       const doorZ = phD * 0.5;
       const doorFrame = new THREE.Mesh(
@@ -2529,7 +3086,7 @@
       penthouse.add(doorFrame);
 
       const doorPanelMat = this.materials.darkCastMetal.clone();
-      doorPanelMat.color.setHex(0x283648);
+      doorPanelMat.color.setHex(0x233042);
       const doorPanel = new THREE.Mesh(
         createBeveledBlockGeometry(0.96, 2.02, 0.06, 0.015, 0.008),
         doorPanelMat
@@ -2561,7 +3118,6 @@
       doorCanopy.castShadow = true;
       penthouse.add(doorCanopy);
 
-      // 暖色発光ガラス球の壁付けブラケット外灯
       const lampArm = new THREE.Mesh(
         createBeveledBlockGeometry(0.06, 0.06, 0.18, 0.01, 0.005),
         this.materials.darkCastMetal
@@ -2570,16 +3126,15 @@
       penthouse.add(lampArm);
 
       const lampMat = new THREE.MeshStandardMaterial({
-        color: 0xfff2cc,
-        emissive: new THREE.Color(0xffbe55),
-        emissiveIntensity: 0.85,
+        color: 0xffe8b5,
+        emissive: new THREE.Color(0xffb442),
+        emissiveIntensity: 0.90,
         roughness: 0.25
       });
       const lampBulb = new THREE.Mesh(new THREE.SphereGeometry(0.085, 16, 14), lampMat);
       lampBulb.position.set(doorX, 2.48, doorZ + 0.15);
       penthouse.add(lampBulb);
 
-      // 東側面（+X コート向き壁）の換気ガラリルーバー
       const louverFrame = new THREE.Mesh(
         createBeveledBlockGeometry(0.08, 0.76, 1.06, 0.02, 0.008),
         this.materials.darkCastMetal
@@ -2597,19 +3152,13 @@
       }
 
       this.scene.add(penthouse);
-      // 塔屋足元全周の Linear AO
-      this.addLinearAOStrip(phX, 0.0035, phZ + phD * 0.5, phW + 0.1, 0.55, 0);
-      this.addLinearAOStrip(phX + phW * 0.5, 0.0035, phZ, phD + 0.1, 0.55, Math.PI * 0.5);
-      this.addLinearAOStrip(phX - phW * 0.5, 0.0035, phZ, phD + 0.1, 0.55, -Math.PI * 0.5);
-      this.addLinearAOStrip(phX, 0.0035, phZ - phD * 0.5, phW + 0.1, 0.55, Math.PI);
+      this.addLinearAOStrip(phX, 0.0035, phZ + phD * 0.5, phW + 0.1, 0.62, 0);
+      this.addLinearAOStrip(phX + phW * 0.5, 0.0035, phZ, phD + 0.1, 0.62, Math.PI * 0.5);
+      this.addLinearAOStrip(phX - phW * 0.5, 0.0035, phZ, phD + 0.1, 0.62, -Math.PI * 0.5);
+      this.addLinearAOStrip(phX, 0.0035, phZ - phD * 0.5, phW + 0.1, 0.62, Math.PI);
 
-      // 2. 中景右奥：高架水槽（受水槽タンク＋スチールアングル架台＋タラップ＋配管）＆業務用空調室外機2台
       this.buildWaterTankAndHVAC();
-
-      // 3. 遠景：高低差と奥行きを持つ周辺都市ビル群（低層隣接屋根7棟＋中層・高層15棟＝計22棟）
       this.buildSurroundingSkyline();
-
-      // 4. 遠景：立体積雲クラスター（計8群、太陽側クリームハイライト〜雲影ブルーグレーの2層立体陰影）
       this.buildVolumetricClouds();
     }
 
@@ -2619,7 +3168,6 @@
       const wtGroup = new THREE.Group();
       wtGroup.position.set(wtX, 0, wtZ);
 
-      // スチールアングル架台（高さ1.35m、4本柱＋リング梁＋X筋交いブレース）
       const towerH = 1.35;
       const span = 0.84;
       const colGeom = createBeveledBlockGeometry(0.11, towerH, 0.11, 0.015, 0.006);
@@ -2632,18 +3180,16 @@
         col.position.set(cx, 0, cz);
         col.castShadow = true;
         wtGroup.add(col);
-        this.addContactAO(wtX + cx, 0.0035, wtZ + cz, 0.28, 0.28);
+        this.addContactAO(wtX + cx, 0.0035, wtZ + cz, 0.30, 0.30);
 
         const nx = corners[(i + 1) % 4][0];
         const nz = corners[(i + 1) % 4][1];
-        // 上部受け梁＆中間水平梁
         const beamCurveTop = new THREE.CatmullRomCurve3([
           new THREE.Vector3(cx, towerH - 0.04, cz),
           new THREE.Vector3(nx, towerH - 0.04, nz)
         ]);
         wtGroup.add(new THREE.Mesh(new THREE.TubeGeometry(beamCurveTop, 4, 0.042, 8, false), this.materials.darkCastMetal));
 
-        // 斜めブレース筋交い
         const diagA = new THREE.CatmullRomCurve3([
           new THREE.Vector3(cx, 0.12, cz),
           new THREE.Vector3(nx, towerH - 0.10, nz)
@@ -2653,7 +3199,6 @@
         wtGroup.add(braceA);
       }
 
-      // 円筒形パネル受水槽（半径1.10m、高さ2.05m、上下ドーム鏡板＋水平フランジリブ付き LatheGeometry 28分割）
       const tankGeom = createSolidLatheGeometry([
         [0.0, 0.0],
         [0.52, 0.03],
@@ -2673,15 +3218,14 @@
         [0.0, 2.17]
       ], 28);
       const tankMat = this.materials.rooftopConcrete.clone();
-      tankMat.color.setHex(0xdce2e8);
-      tankMat.roughness = 0.46;
+      tankMat.color.setHex(0xb8c0c8);
+      tankMat.roughness = 0.48;
       const tankMesh = new THREE.Mesh(tankGeom, tankMat);
       tankMesh.position.y = towerH;
       tankMesh.castShadow = true;
       tankMesh.receiveShadow = true;
       wtGroup.add(tankMesh);
 
-      // 点検タラップ梯子（カメラから見える左前面側）
       for (let s = -1; s <= 1; s += 2) {
         const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 3.32, 10), this.materials.steelFrame);
         rail.position.set(-0.88 + s * 0.12, 1.72, 0.86 + s * 0.12);
@@ -2696,7 +3240,6 @@
         wtGroup.add(rung);
       }
 
-      // 給水・揚水配管ダクト（TubeGeometry）
       const pipeCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(0.45, 0.0, 0.92),
         new THREE.Vector3(0.45, 1.25, 0.92),
@@ -2707,14 +3250,14 @@
       wtGroup.add(supplyPipe);
 
       this.scene.add(wtGroup);
-      this.addContactAO(wtX, 0.003, wtZ, 1.45, 1.45);
+      this.addContactAO(wtX, 0.003, wtZ, 1.50, 1.50);
 
-      // 手前脇に並ぶ業務用空調室外機2台 (幅 1.05m × 奥行 0.44m × 高さ 0.86m)
+      // 業務用空調室外機2台
       const hvacPositions = [[5.55, -8.70], [6.78, -8.70]];
       const hvacBodyGeom = createBeveledBlockGeometry(1.05, 0.82, 0.44, 0.03, 0.014);
       const hvacMat = this.materials.rooftopConcrete.clone();
-      hvacMat.color.setHex(0xd6d9de);
-      hvacMat.roughness = 0.52;
+      hvacMat.color.setHex(0xb4bbc4);
+      hvacMat.roughness = 0.54;
 
       for (let i = 0; i < hvacPositions.length; i++) {
         const hx = hvacPositions[i][0];
@@ -2722,7 +3265,6 @@
         const hg = new THREE.Group();
         hg.position.set(hx, 0, hz);
 
-        // 防振ゴムベース脚2本
         for (let sx = -1; sx <= 1; sx += 2) {
           const pad = new THREE.Mesh(
             createBeveledBlockGeometry(0.12, 0.045, 0.48, 0.01, 0.005),
@@ -2738,7 +3280,6 @@
         cabinet.receiveShadow = true;
         hg.add(cabinet);
 
-        // 円形凹みファンシュラウド＋ガードグリルリング
         const fanDark = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.03, 24), this.materials.athleteDark);
         fanDark.rotation.x = Math.PI * 0.5;
         fanDark.position.set(-0.14, 0.48, 0.215);
@@ -2750,7 +3291,6 @@
           hg.add(gRing);
         }
 
-        // 冷媒配管ダクト
         const ductCurve = new THREE.CatmullRomCurve3([
           new THREE.Vector3(0.53, 0.28, 0.0),
           new THREE.Vector3(0.66, 0.24, -0.05),
@@ -2760,18 +3300,83 @@
         hg.add(duct);
 
         this.scene.add(hg);
-        this.addContactAO(hx, 0.003, hz, 0.68, 0.36);
+        this.addContactAO(hx, 0.003, hz, 0.70, 0.38);
       }
+
+      // モルタル床面（y = 0.035m）を這う亜鉛メッキ電線管・給水配管ライン3系統（半径 0.022m）＋サドル留め金具12個＋細いlinearAO
+      const conduitPaths = [
+        // 系統1：室外機2台 → 北パラペット脇トレンチ → 塔屋東壁へ横断する電線・冷媒管
+        [
+          new THREE.Vector3(6.85, 0.035, -8.88),
+          new THREE.Vector3(6.85, 0.035, -11.95),
+          new THREE.Vector3(1.20, 0.035, -11.95),
+          new THREE.Vector3(-5.25, 0.035, -11.95),
+          new THREE.Vector3(-5.25, 0.035, -9.60)
+        ],
+        // 系統2：高架水槽給水立ち下がり → 東パラペット沿い南下ライン
+        [
+          new THREE.Vector3(7.90, 0.035, -8.58),
+          new THREE.Vector3(11.65, 0.035, -8.58),
+          new THREE.Vector3(11.65, 0.035, -1.50),
+          new THREE.Vector3(11.65, 0.035, 4.80)
+        ],
+        // 系統3：塔屋背面 → 西パラペット沿い配電コンジットライン
+        [
+          new THREE.Vector3(-9.65, 0.035, -9.50),
+          new THREE.Vector3(-11.65, 0.035, -9.50),
+          new THREE.Vector3(-11.65, 0.035, -2.40),
+          new THREE.Vector3(-11.65, 0.035, 4.40)
+        ]
+      ];
+
+      const saddleGeom = createBeveledBlockGeometry(0.11, 0.056, 0.048, 0.012, 0.004);
+      const saddleInst = new THREE.InstancedMesh(saddleGeom, this.materials.darkCastMetal.clone(), 12);
+      saddleInst.castShadow = true;
+      const dummy = new THREE.Object3D();
+      const tangent = new THREE.Vector3();
+      const pt = new THREE.Vector3();
+      let sIdx = 0;
+
+      for (let p = 0; p < conduitPaths.length; p++) {
+        const curve = new THREE.CatmullRomCurve3(conduitPaths[p]);
+        const pipeMesh = new THREE.Mesh(
+          new THREE.TubeGeometry(curve, 36, 0.022, 10, false),
+          this.materials.steelFrame
+        );
+        pipeMesh.castShadow = true;
+        pipeMesh.receiveShadow = true;
+        this.scene.add(pipeMesh);
+
+        // 各系統に4個ずつ（計12個）のサドル留め金具を配置
+        for (let k = 0; k < 4; k++) {
+          const u = 0.14 + k * 0.24;
+          curve.getPointAt(u, pt);
+          curve.getTangentAt(u, tangent);
+          dummy.position.set(pt.x, 0.002, pt.z);
+          dummy.rotation.set(0, Math.atan2(tangent.x, tangent.z), 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          saddleInst.setMatrixAt(sIdx++, dummy.matrix);
+        }
+      }
+      saddleInst.instanceMatrix.needsUpdate = true;
+      this.scene.add(saddleInst);
+
+      // 配管ライン直下の細い乗算 Linear AO
+      this.addLinearAOStrip(0.80, 0.0025, -11.95, 12.1, 0.14, 0);
+      this.addLinearAOStrip(11.65, 0.0025, -1.85, 13.3, 0.14, -Math.PI * 0.5);
+      this.addLinearAOStrip(-11.65, 0.0025, -2.55, 13.8, 0.14, Math.PI * 0.5);
     }
 
     buildSurroundingSkyline() {
-      // 5系統の都市建築カラーパレット（文字・看板ゼロ、窓反射と外壁目地法線付き）
+      // 重厚な都市建築6色パレット（vertexColors: true で方向別日向/日陰＆キャニオン陰影を乗算）
       const facadeColors = [
-        0xcfc5b7, // ウォームベージュ
-        0x94a3b5, // クールスレート
-        0xb89682, // テラコッタブラウン
-        0xdcd8d0, // オフホワイト
-        0x798a9e  // ブルーグレー
+        0x7d4232, // 0: 深赤褐色ブリックタイル
+        0x3d4b5c, // 1: チャコールスレート・カーテンウォール
+        0x82684e, // 2: ウォームアンバー砂岩パネル
+        0x4e5957, // 3: ダークオリーブグレー打ち放し
+        0x2f435c, // 4: ディープネイビー鋼板＆ガラス
+        0x695044  // 5: 焦げ茶テラコッタタイル
       ];
       const facadeMats = [];
       for (let i = 0; i < facadeColors.length; i++) {
@@ -2780,39 +3385,49 @@
         facadeMats.push(m);
       }
 
-      // 合計22棟：
-      // - 手前中遠景 (z = -17.5 .. -24.5m) に「この屋上より低い隣接ビルの屋上スラブが見える低層棟 (topY = -2.2 .. +0.35m)」を7棟配置して高所感を確定
-      // - その奥と左右 (z = -26 .. -58m, x = -43 .. +43m) に高低差・セットバック・塔屋を持つ中層〜高層棟15棟を配置
+      // 隣接低層屋上用の太陽光パネル材質・FRP受水槽材質
+      const solarPanelMat = new THREE.MeshStandardMaterial({
+        color: 0x13284c,
+        roughness: 0.20,
+        metalness: 0.38,
+        envMapIntensity: 0.85
+      });
+      const frpTankMat = this.materials.rooftopConcrete.clone();
+      frpTankMat.color.setHex(0x889199);
+      frpTankMat.roughness = 0.48;
+
+      // 周辺都市ビル22棟（手前隣接低層7棟のうち4棟は topY = -0.30m 〜 +0.45m で屋上設備を立体的に見下ろせる）
       const bSpecs = [
-        // 低層隣接ビル群（7棟：防風ポリカ柵越し・パラペット越しに屋上スラブと小塔屋が見下ろせる）
-        { x: -15.6, z: -18.2, w: 6.4, d: 6.0, topY: -0.95, pal: 2, kind: 'low_roof', yaw: 0.03 },
-        { x: -5.4,  z: -18.8, w: 6.8, d: 6.2, topY: -1.85, pal: 0, kind: 'low_roof', yaw: -0.02 },
-        { x: 4.2,   z: -18.5, w: 6.6, d: 5.8, topY: -1.35, pal: 3, kind: 'low_roof', yaw: 0.02 },
-        { x: 13.8,  z: -19.0, w: 6.8, d: 6.2, topY: -2.05, pal: 1, kind: 'low_roof', yaw: -0.03 },
-        { x: 22.2,  z: -19.6, w: 6.8, d: 6.2, topY: -0.35, pal: 4, kind: 'low_roof', yaw: 0.04 },
-        { x: -19.5, z: -9.5,  w: 6.6, d: 8.2, topY: -0.55, pal: 3, kind: 'low_roof', yaw: -0.02 },
-        { x: 19.8,  z: -8.8,  w: 6.8, d: 8.4, topY: -1.10, pal: 0, kind: 'low_roof', yaw: 0.02 },
+        // 低層隣接ビル群（7棟：パラペット笠木上・スモーク防風柵越しに屋上設備が立体的に見下ろせる高さ）
+        { x: -15.6, z: -18.2, w: 6.6, d: 6.2, topY: 0.78,  pal: 0, kind: 'low_roof', roofEquip: 'solar_hvac',  yaw: 0.04 },
+        { x: -5.4,  z: -18.8, w: 6.8, d: 6.2, topY: 0.68,  pal: 2, kind: 'low_roof', roofEquip: 'frp_antenna', yaw: -0.03 },
+        { x: 4.4,   z: -18.5, w: 6.6, d: 6.0, topY: 0.84,  pal: 3, kind: 'low_roof', roofEquip: 'solar_only',  yaw: 0.03 },
+        { x: 14.0,  z: -19.0, w: 6.8, d: 6.2, topY: 0.96,  pal: 5, kind: 'low_roof', roofEquip: 'cubicle_ant', yaw: -0.04 },
+        { x: 22.4,  z: -19.6, w: 6.8, d: 6.2, topY: -0.85, pal: 1, kind: 'low_roof', roofEquip: 'none',        yaw: 0.04 },
+        { x: -19.5, z: -9.5,  w: 6.6, d: 8.2, topY: -0.55, pal: 4, kind: 'low_roof', roofEquip: 'none',        yaw: -0.02 },
+        { x: 19.8,  z: -8.8,  w: 6.8, d: 8.4, topY: -1.05, pal: 2, kind: 'low_roof', roofEquip: 'none',        yaw: 0.02 },
 
-        // 中層〜高層ビル群（15棟：ビルの間に青空と積雲が抜けるスカイラインリズム＆高低差）
-        { x: -25.5, z: -28.0, w: 7.4,  d: 7.0,  topY: 4.2,  pal: 1, kind: 'setback',  yaw: 0.05 },
-        { x: -14.8, z: -31.0, w: 7.2,  d: 7.2,  topY: 2.3,  pal: 0, kind: 'balcony',  yaw: -0.03 },
-        { x: -3.6,  z: -34.0, w: 6.6,  d: 6.8,  topY: 3.1,  pal: 4, kind: 'penthouse', yaw: 0.02 },
-        { x: 7.8,   z: -32.5, w: 6.8,  d: 7.0,  topY: 1.9,  pal: 2, kind: 'balcony',  yaw: -0.02 },
-        { x: 18.2,  z: -29.5, w: 7.2,  d: 7.0,  topY: 4.6,  pal: 3, kind: 'setback',  yaw: 0.04 },
-        { x: 28.5,  z: -27.5, w: 7.8,  d: 7.4,  topY: 3.4,  pal: 1, kind: 'penthouse', yaw: -0.05 },
+        // 中層〜高層ビル群（15棟）
+        { x: -25.5, z: -28.0, w: 7.4, d: 7.0, topY: 4.4,  pal: 1, kind: 'setback',   yaw: 0.06 },
+        { x: -14.8, z: -31.0, w: 7.2, d: 7.2, topY: 2.5,  pal: 5, kind: 'balcony',   yaw: -0.04 },
+        { x: -3.6,  z: -34.0, w: 6.6, d: 6.8, topY: 3.3,  pal: 4, kind: 'penthouse', yaw: 0.03 },
+        { x: 7.8,   z: -32.5, w: 6.8, d: 7.0, topY: 2.1,  pal: 0, kind: 'balcony',   yaw: -0.03 },
+        { x: 18.2,  z: -29.5, w: 7.2, d: 7.0, topY: 4.8,  pal: 2, kind: 'setback',   yaw: 0.05 },
+        { x: 28.5,  z: -27.5, w: 7.8, d: 7.4, topY: 3.6,  pal: 3, kind: 'penthouse', yaw: -0.05 },
 
-        { x: -36.5, z: -40.0, w: 9.2,  d: 8.4,  topY: 7.4,  pal: 3, kind: 'setback',  yaw: 0.06 },
-        { x: -21.5, z: -45.5, w: 8.4,  d: 8.2,  topY: 7.8,  pal: 4, kind: 'penthouse', yaw: -0.03 },
-        { x: -9.6,  z: -49.0, w: 7.8,  d: 8.0,  topY: 4.8,  pal: 0, kind: 'balcony',  yaw: 0.01 },
-        { x: 2.2,   z: -53.0, w: 7.6,  d: 8.0,  topY: 6.2,  pal: 1, kind: 'setback',  yaw: -0.02 },
-        { x: 13.8,  z: -48.0, w: 8.2,  d: 8.2,  topY: 5.1,  pal: 3, kind: 'penthouse', yaw: 0.03 },
-        { x: 25.8,  z: -45.0, w: 8.6,  d: 8.2,  topY: 8.4,  pal: 2, kind: 'setback',  yaw: -0.04 },
-        { x: 38.5,  z: -40.0, w: 9.6,  d: 8.8,  topY: 6.8,  pal: 4, kind: 'balcony',  yaw: -0.06 },
-        { x: -30.5, z: -16.5, w: 7.6,  d: 8.6,  topY: 2.8,  pal: 2, kind: 'penthouse', yaw: 0.04 },
-        { x: 31.0,  z: -15.8, w: 7.8,  d: 8.6,  topY: 3.5,  pal: 0, kind: 'balcony',  yaw: -0.03 }
+        { x: -36.5, z: -40.0, w: 9.2, d: 8.4, topY: 7.6,  pal: 4, kind: 'setback',   yaw: 0.06 },
+        { x: -21.5, z: -45.5, w: 8.4, d: 8.2, topY: 8.0,  pal: 1, kind: 'penthouse', yaw: -0.04 },
+        { x: -9.6,  z: -49.0, w: 7.8, d: 8.0, topY: 5.0,  pal: 0, kind: 'balcony',   yaw: 0.02 },
+        { x: 2.2,   z: -53.0, w: 7.6, d: 8.0, topY: 6.4,  pal: 4, kind: 'setback',   yaw: -0.03 },
+        { x: 13.8,  z: -48.0, w: 8.2, d: 8.2, topY: 5.3,  pal: 3, kind: 'penthouse', yaw: 0.04 },
+        { x: 25.8,  z: -45.0, w: 8.6, d: 8.2, topY: 8.6,  pal: 5, kind: 'setback',   yaw: -0.05 },
+        { x: 38.5,  z: -40.0, w: 9.6, d: 8.8, topY: 7.0,  pal: 1, kind: 'balcony',   yaw: -0.06 },
+        { x: -30.5, z: -16.5, w: 7.6, d: 8.6, topY: 2.9,  pal: 0, kind: 'penthouse', yaw: 0.04 },
+        { x: 31.0,  z: -15.8, w: 7.8, d: 8.6, topY: 3.6,  pal: 2, kind: 'balcony',   yaw: -0.03 }
       ];
 
       const baseBottomY = -18.0;
+      const tarMat = this.materials.rooftopTar;
 
       for (let i = 0; i < bSpecs.length; i++) {
         const b = bSpecs[i];
@@ -2821,24 +3436,23 @@
         bg.position.set(b.x, baseBottomY, b.z);
         bg.rotation.y = b.yaw;
 
-        // 1タイル = 横4窓(約6.8m) × 縦4階(約13.2m) の実寸メートル基準UV投影
         const bodyGeom = createSkylineBlockGeometry(b.w, totalH, b.d, 0.08, 0.04, [17.6, 51.2]);
         const bodyMesh = new THREE.Mesh(bodyGeom, facadeMats[b.pal]);
         bg.add(bodyMesh);
 
-        // 屋上パラペット縁枠（すべてのビル上端に立体的な屋上スラブと立ち上がり縁を設ける）
+        // 暗灰色タール防水の屋上スラブ＆パラペット立ち上がり縁
         const roofSlab = new THREE.Mesh(
           createSkylineBlockGeometry(b.w - 0.5, 0.16, b.d - 0.5, 0.04, 0.02, [5.0, 5.0]),
-          this.materials.rooftopConcrete
+          tarMat
         );
         roofSlab.position.y = totalH - 0.06;
         bg.add(roofSlab);
 
         const rimT = 0.28;
-        const rimH = 0.48;
+        const rimH = 0.44;
         const pFront = new THREE.Mesh(
           createSkylineBlockGeometry(b.w + 0.06, rimH, rimT, 0.03, 0.015, [5.0, 5.0]),
-          this.materials.rooftopConcrete
+          tarMat
         );
         pFront.position.set(0, totalH - 0.05, b.d * 0.5 - rimT * 0.5);
         bg.add(pFront);
@@ -2850,13 +3464,12 @@
         for (let sx = -1; sx <= 1; sx += 2) {
           const pSide = new THREE.Mesh(
             createSkylineBlockGeometry(rimT, rimH, b.d, 0.03, 0.015, [5.0, 5.0]),
-            this.materials.rooftopConcrete
+            tarMat
           );
           pSide.position.set(sx * (b.w * 0.5 - rimT * 0.5), totalH - 0.05, 0);
           bg.add(pSide);
         }
 
-        // シルエット別の上部構造ディテール
         if (b.kind === 'setback') {
           const upperH = 2.6 + (i % 3) * 0.9;
           const upper = new THREE.Mesh(
@@ -2868,19 +3481,24 @@
 
           const crown = new THREE.Mesh(
             createSkylineBlockGeometry(b.w * 0.70, 0.22, b.d * 0.68, 0.04, 0.02),
-            this.materials.rooftopConcrete
+            tarMat
           );
           crown.position.set(-b.w * 0.06, totalH + upperH, -b.d * 0.05);
           bg.add(crown);
         } else if (b.kind === 'penthouse' || b.kind === 'low_roof') {
-          const hutW = b.kind === 'low_roof' ? 1.8 : 2.8;
-          const hutH = b.kind === 'low_roof' ? 1.35 : 2.1;
+          const hutW = b.kind === 'low_roof' ? 1.65 : 2.8;
+          const hutH = b.kind === 'low_roof' ? 1.15 : 2.1;
           const hut = new THREE.Mesh(
             createSkylineBlockGeometry(hutW, hutH, hutW * 0.88, 0.04, 0.02, [4.5, 4.5]),
-            this.materials.rooftopConcrete
+            tarMat
           );
-          hut.position.set((i % 2 === 0 ? 1 : -1) * b.w * 0.20, totalH + 0.05, -b.d * 0.12);
+          hut.position.set((i % 2 === 0 ? -1 : 1) * b.w * 0.25, totalH + 0.05, -b.d * 0.20);
           bg.add(hut);
+
+          // 手前隣接低層ビル4棟の屋上設備（傾斜25°の2列×3枚太陽光パネル架台・小型FRP受水槽・空調キュービクル・通信ポールアンテナ）
+          if (b.roofEquip && b.roofEquip !== 'none') {
+            this.populateAdjacentLowRoofEquipment(bg, totalH + 0.10, b.roofEquip, solarPanelMat, frpTankMat);
+          }
         } else if (b.kind === 'balcony') {
           const bandCount = Math.min(4, Math.max(2, Math.floor((b.topY + 4) / 3.2)));
           for (let k = 0; k < bandCount; k++) {
@@ -2888,7 +3506,7 @@
             if (by < 4.0) break;
             const slabBand = new THREE.Mesh(
               createSkylineBlockGeometry(b.w + 0.36, 0.24, b.d + 0.36, 0.04, 0.015),
-              this.materials.rooftopConcrete
+              tarMat
             );
             slabBand.position.y = by;
             bg.add(slabBand);
@@ -2897,26 +3515,220 @@
 
         this.scene.add(bg);
       }
+
+      // 最遠景（z = -68m 〜 -84m, x = -52m 〜 +52m）：地平線の隙間を締める遠方都市シルエット層8棟（濃紺スレート 0x3a5273）
+      const distantMat = this.materials.buildingFacade.clone();
+      distantMat.color.setHex(0x3a5273);
+      distantMat.envMapIntensity = 0.30;
+
+      const horizonTowers = [
+        { x: -49.0, z: -72.0, w: 11.5, d: 9.5, topY: 9.2,  setback: true },
+        { x: -34.5, z: -78.0, w: 10.5, d: 9.0, topY: 5.8,  setback: false },
+        { x: -20.5, z: -74.0, w: 9.8,  d: 8.8, topY: 11.2, setback: true },
+        { x: -7.5,  z: -82.0, w: 10.2, d: 9.2, topY: 4.2,  setback: false },
+        { x: 6.8,   z: -79.0, w: 10.8, d: 9.4, topY: 8.8,  setback: true },
+        { x: 20.4,  z: -75.0, w: 9.6,  d: 8.8, topY: 3.8,  setback: false },
+        { x: 34.0,  z: -81.0, w: 11.2, d: 9.6, topY: 10.6, setback: true },
+        { x: 48.5,  z: -71.0, w: 11.8, d: 9.8, topY: 6.4,  setback: false }
+      ];
+
+      for (let i = 0; i < horizonTowers.length; i++) {
+        const ht = horizonTowers[i];
+        const hTotal = ht.topY - baseBottomY;
+        const tg = new THREE.Group();
+        tg.position.set(ht.x, baseBottomY, ht.z);
+
+        const mainTower = new THREE.Mesh(
+          createSkylineBlockGeometry(ht.w, hTotal, ht.d, 0.10, 0.05, [19.2, 54.0]),
+          distantMat
+        );
+        tg.add(mainTower);
+
+        if (ht.setback) {
+          const spireBlock = new THREE.Mesh(
+            createSkylineBlockGeometry(ht.w * 0.62, 2.8, ht.d * 0.62, 0.08, 0.04, [19.2, 54.0]),
+            distantMat
+          );
+          spireBlock.position.y = hTotal;
+          tg.add(spireBlock);
+        }
+        this.scene.add(tg);
+      }
+    }
+
+    populateAdjacentLowRoofEquipment(buildingGroup, roofY, equipKind, solarPanelMat, frpTankMat) {
+      if (!this._sharedLowRoofGeoms) {
+        this._sharedLowRoofGeoms = {
+          panelGeom: createSkylineBlockGeometry(1.02, 0.045, 0.72, 0.012, 0.005),
+          frameGeom: createSkylineBlockGeometry(1.06, 0.032, 0.76, 0.012, 0.004),
+          legGeom: new THREE.CylinderGeometry(0.025, 0.025, 0.42, 8),
+          sectorGeom: createSkylineBlockGeometry(0.16, 0.68, 0.09, 0.015, 0.006),
+          skidGeom: createSkylineBlockGeometry(1.56, 0.18, 1.26, 0.02, 0.01)
+        };
+      }
+      const sg = this._sharedLowRoofGeoms;
+      const addSolarArray = (ox, oz) => {
+        // 傾斜角 25° (0.436 rad)、2列×3枚 = 6枚の太陽光パネル架台
+        const tiltRad = 25 * Math.PI / 180;
+        const panelGeom = sg.panelGeom;
+        const frameGeom = sg.frameGeom;
+        const legGeom = sg.legGeom;
+
+        for (let row = 0; row < 2; row++) {
+          const rz = oz + (row - 0.5) * 1.18;
+          for (let col = 0; col < 3; col++) {
+            const cx = ox + (col - 1) * 1.12;
+            const unit = new THREE.Group();
+            unit.position.set(cx, roofY + 0.26, rz);
+            unit.rotation.x = tiltRad;
+
+            const backing = new THREE.Mesh(frameGeom, this.materials.steelFrame);
+            unit.add(backing);
+
+            const cell = new THREE.Mesh(panelGeom, solarPanelMat);
+            cell.position.y = 0.020;
+            unit.add(cell);
+            buildingGroup.add(unit);
+
+            const strut = new THREE.Mesh(legGeom, this.materials.steelFrame);
+            strut.position.set(cx, roofY + 0.20, rz - 0.16);
+            buildingGroup.add(strut);
+          }
+        }
+      };
+
+      const addTelecomAntenna = (ox, oz) => {
+        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.058, 2.85, 10), this.materials.steelFrame);
+        mast.position.set(ox, roofY + 1.42, oz);
+        buildingGroup.add(mast);
+
+        // 3方向のセクタアンテナパネル
+        const sectorGeom = sg.sectorGeom;
+        for (let a = 0; a < 3; a++) {
+          const ang = (a / 3) * Math.PI * 2 + 0.3;
+          const sec = new THREE.Mesh(sectorGeom, frpTankMat);
+          sec.position.set(ox + Math.sin(ang) * 0.13, roofY + 2.38, oz + Math.cos(ang) * 0.13);
+          sec.rotation.y = ang;
+          buildingGroup.add(sec);
+        }
+      };
+
+      const addHvacCubicle = (ox, oz) => {
+        const cub = new THREE.Mesh(
+          createSkylineBlockGeometry(1.45, 1.05, 0.92, 0.04, 0.02),
+          this.materials.darkCastMetal
+        );
+        cub.position.set(ox, roofY, oz);
+        buildingGroup.add(cub);
+
+        const topFan = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.34, 0.14, 16), this.materials.steelFrame);
+        topFan.position.set(ox - 0.26, roofY + 1.08, oz);
+        buildingGroup.add(topFan);
+      };
+
+      const addFrpWaterTank = (ox, oz) => {
+        const skid = new THREE.Mesh(
+          sg.skidGeom,
+          this.materials.darkCastMetal
+        );
+        skid.position.set(ox, roofY, oz);
+        buildingGroup.add(skid);
+
+        const tank = new THREE.Mesh(
+          createSkylineBlockGeometry(1.42, 1.18, 1.12, 0.06, 0.03),
+          frpTankMat
+        );
+        tank.position.set(ox, roofY + 0.18, oz);
+        buildingGroup.add(tank);
+      };
+
+      if (equipKind === 'solar_hvac') {
+        addSolarArray(0.55, 0.85);
+        addHvacCubicle(1.85, -1.25);
+      } else if (equipKind === 'frp_antenna') {
+        addFrpWaterTank(-1.15, 0.95);
+        addHvacCubicle(1.25, 0.85);
+        addTelecomAntenna(2.15, -1.55);
+      } else if (equipKind === 'solar_only') {
+        addSolarArray(-0.45, 0.80);
+        addTelecomAntenna(-2.10, -1.60);
+      } else if (equipKind === 'cubicle_ant') {
+        addSolarArray(0.45, 0.90);
+        addFrpWaterTank(-1.75, -0.95);
+        addTelecomAntenna(2.20, -1.45);
+      }
     }
 
     buildVolumetricClouds() {
-      // 太陽側上面が暖かいクリームホワイト (#fff7ea)、下面が青紫の雲影 (#8c9db8) になる頂点カラー高分割楕円体
-      const createCloudPuffGeometry = function () {
-        const geom = new THREE.SphereGeometry(1.0, 24, 18);
+      // 3D決定論FBMノイズ（3オクターブ）で球体輪郭を ±22% 崩し、下部 y < -0.15 をフラットな雲底（アンビルベース）に成形
+      const noise3D = function (x, y, z, seed) {
+        const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+        const xf = x - xi, yf = y - yi, zf = z - zi;
+        const u = xf * xf * (3 - 2 * xf);
+        const v = yf * yf * (3 - 2 * yf);
+        const w = zf * zf * (3 - 2 * zf);
+
+        const h3 = function (ix, iy, iz) {
+          return TexLib.hash2i(ix + iz * 131, iy + iz * 257, seed);
+        };
+        const c000 = h3(xi, yi, zi),     c100 = h3(xi + 1, yi, zi);
+        const c010 = h3(xi, yi + 1, zi), c110 = h3(xi + 1, yi + 1, zi);
+        const c001 = h3(xi, yi, zi + 1), c101 = h3(xi + 1, yi, zi + 1);
+        const c011 = h3(xi, yi + 1, zi + 1), c111 = h3(xi + 1, yi + 1, zi + 1);
+
+        const x00 = c000 + (c100 - c000) * u;
+        const x10 = c010 + (c110 - c010) * u;
+        const x01 = c001 + (c101 - c001) * u;
+        const x11 = c011 + (c111 - c011) * u;
+        const y0 = x00 + (x10 - x00) * v;
+        const y1 = x01 + (x11 - x01) * v;
+        return y0 + (y1 - y0) * w;
+      };
+
+      const createCloudPuffGeometry = function (seedOffset) {
+        const geom = new THREE.SphereGeometry(1.0, 28, 20);
         const pos = geom.attributes.position;
+        const sd = 409 + seedOffset * 173;
+
+        for (let i = 0; i < pos.count; i++) {
+          const px = pos.getX(i);
+          const py = pos.getY(i);
+          const pz = pos.getZ(i);
+
+          const fbm =
+            noise3D(px * 1.9, py * 1.9, pz * 1.9, sd) * 0.56 +
+            noise3D(px * 3.8, py * 3.8, pz * 3.8, sd + 59) * 0.29 +
+            noise3D(px * 7.6, py * 7.6, pz * 7.6, sd + 127) * 0.15;
+
+          const disp = 1.0 + (fbm - 0.5) * 0.44; // ±22% 放射方向変位
+          let nx = px * disp;
+          let ny = py * disp;
+          let nz = pz * disp;
+
+          // y < -0.15 の下部を緩やかに平らに潰して積雲特有のアンビルベースを形成
+          if (ny < -0.15) {
+            ny = -0.15 + (ny + 0.15) * 0.30;
+          }
+          pos.setXYZ(i, nx, ny, nz);
+        }
+        geom.computeVertexNormals();
+
+        // 太陽側雲頂 0xfff2d6（ウォームクリーム）〜 中間 0xc4d0e2 〜 雲底影 0x4e6282（深いスレートインディゴ）
+        const norm = geom.attributes.normal;
         const colors = new Float32Array(pos.count * 3);
-        const cLit = new THREE.Color(0xfff7ea);
-        const cMid = new THREE.Color(0xdbe3ef);
-        const cShade = new THREE.Color(0x8899b5);
-        const sunVec = new THREE.Vector3(-0.65, 0.68, 0.34).normalize();
+        const cLit = new THREE.Color(0xfff2d6);
+        const cMid = new THREE.Color(0xc4d0e2);
+        const cShade = new THREE.Color(0x4e6282);
+        const sunVec = new THREE.Vector3(-9.2, 5.6, 4.2).normalize();
         const tmp = new THREE.Color();
         const nVec = new THREE.Vector3();
 
         for (let i = 0; i < pos.count; i++) {
-          nVec.set(pos.getX(i), pos.getY(i), pos.getZ(i)).normalize();
-          const sunFactor = Math.max(0, Math.min(1, nVec.dot(sunVec) * 0.52 + nVec.y * 0.36 + 0.48));
-          if (sunFactor > 0.5) {
-            tmp.copy(cMid).lerp(cLit, (sunFactor - 0.5) * 2.0);
+          nVec.set(norm.getX(i), norm.getY(i), norm.getZ(i)).normalize();
+          const vy = pos.getY(i);
+          const sunFactor = Math.max(0, Math.min(1, nVec.dot(sunVec) * 0.46 + vy * 0.44 + 0.46));
+          if (sunFactor > 0.50) {
+            tmp.copy(cMid).lerp(cLit, (sunFactor - 0.50) * 2.0);
           } else {
             tmp.copy(cShade).lerp(cMid, sunFactor * 2.0);
           }
@@ -2928,25 +3740,31 @@
         return geom;
       };
 
-      const puffGeom = createCloudPuffGeometry();
-      // 開始画面の地平線上ビル間ギャップ（y = 3.2..9.5m）から上空（y = 10..19m）まで奥行きを作る8群の立体積雲
+      // 4種類の異なるFBM造形パフを組み合わせて有機的積雲8群を構成
+      const puffVariants = [
+        createCloudPuffGeometry(0),
+        createCloudPuffGeometry(1),
+        createCloudPuffGeometry(2),
+        createCloudPuffGeometry(3)
+      ];
+
       const clusters = [
         { x: -29.0, y: 6.4,  z: -55.0, s: 1.25 },
-        { x: -15.2, y: 5.6,  z: -60.0, s: 1.20 },
-        { x: -3.8,  y: 6.2,  z: -58.0, s: 1.28 },
-        { x: 8.2,   y: 5.5,  z: -60.0, s: 1.22 },
-        { x: 19.8,  y: 6.6,  z: -57.0, s: 1.26 },
-        { x: 31.5,  y: 6.0,  z: -54.0, s: 1.18 },
+        { x: -15.2, y: 5.7,  z: -60.0, s: 1.20 },
+        { x: -3.8,  y: 6.3,  z: -58.0, s: 1.28 },
+        { x: 8.2,   y: 5.6,  z: -60.0, s: 1.22 },
+        { x: 19.8,  y: 6.7,  z: -57.0, s: 1.26 },
+        { x: 31.5,  y: 6.1,  z: -54.0, s: 1.18 },
         { x: -12.0, y: 11.8, z: -64.0, s: 1.48 },
         { x: 13.5,  y: 12.6, z: -66.0, s: 1.52 }
       ];
 
       const subPuffs = [
-        { ox: 0.0,   oy: 0.45, oz: 0.0,  sx: 2.8, sy: 1.55, sz: 1.7 },
-        { ox: -2.05, oy: -0.1, oz: 0.25, sx: 2.1, sy: 1.20, sz: 1.4 },
-        { ox: 2.10,  oy: -0.15, oz: 0.2, sx: 2.2, sy: 1.18, sz: 1.4 },
-        { ox: -0.95, oy: 0.85, oz: -0.2, sx: 1.85, sy: 1.35, sz: 1.3 },
-        { ox: 1.05,  oy: 0.65, oz: 0.15, sx: 1.75, sy: 1.25, sz: 1.3 }
+        { ox: 0.0,   oy: 0.42, oz: 0.0,  sx: 2.85, sy: 1.55, sz: 1.75 },
+        { ox: -2.05, oy: -0.06, oz: 0.25, sx: 2.15, sy: 1.18, sz: 1.42 },
+        { ox: 2.10,  oy: -0.08, oz: 0.20, sx: 2.22, sy: 1.16, sz: 1.42 },
+        { ox: -0.95, oy: 0.86, oz: -0.20, sx: 1.88, sy: 1.38, sz: 1.32 },
+        { ox: 1.05,  oy: 0.68, oz: 0.15, sx: 1.78, sy: 1.28, sz: 1.32 }
       ];
 
       for (let i = 0; i < clusters.length; i++) {
@@ -2956,8 +3774,10 @@
 
         for (let p = 0; p < subPuffs.length; p++) {
           const sp = subPuffs[p];
-          const mesh = new THREE.Mesh(puffGeom, this.materials.cloudPuff);
+          const geom = puffVariants[(i + p) % puffVariants.length];
+          const mesh = new THREE.Mesh(geom, this.materials.cloudPuff);
           mesh.position.set(sp.ox * cl.s, sp.oy * cl.s, sp.oz * cl.s);
+          mesh.rotation.y = ((i * 3 + p) % 5) * 0.42;
           mesh.scale.set(sp.sx * cl.s, sp.sy * cl.s, sp.sz * cl.s);
           cg.add(mesh);
         }
@@ -2966,15 +3786,15 @@
     }
 
     // -----------------------------------------------------------------------
-    // 自分のラケット（永久蓄積①）と相手打ち手＆相手ラケット（敗北時に部品剥離・縮小隅蓄積②）
+    // 自分のラケット（永久蓄積①）と相手打ち手＆相手ラケット（0.62スケール＆フォアハンド構え・縮小0.42隅蓄積②）
     // -----------------------------------------------------------------------
     buildPlayerRacket() {
       this.playerRacketGroup = new THREE.Group();
       this.playerBaseMesh = buildBaseRacketMesh(
         THREE,
         this.materials,
-        this.materials.rubberCrimson,
-        this.materials.rubberCobalt
+        this.materials.tackyRubberCrimson,
+        this.materials.tackyRubberCobalt
       );
       this.playerRacketGroup.add(this.playerBaseMesh);
       this.playerRacketGroup.position.copy(this.playerRacketPos);
@@ -3009,6 +3829,9 @@
           this.scene.remove(ud.footAOs[i]);
         }
       }
+      if (ud && ud.torsoAO) {
+        this.scene.remove(ud.torsoAO);
+      }
       this.scene.remove(this.opponentCharacterGroup);
       this.opponentCharacterGroup = null;
     }
@@ -3021,14 +3844,13 @@
       this.removeOpponentCharacterImmediate();
 
       this.opponentLoadout = Parts.buildOpponentLoadout(matchIdx);
-      const stageRubbers = [
-        this.materials.rubberCobalt,
-        this.materials.rubberEmerald,
-        this.materials.rubberTangerine
-      ];
-      const stageMat = stageRubbers[(this.opponentLoadout.stage - 1) % stageRubbers.length];
+      const isStageOne = this.opponentLoadout.stage === 1;
+      const frontRubber = isStageOne ? this.materials.tackyRubberCobalt : this.materials.tackyRubberCrimson;
+      const backRubber = isStageOne ? this.materials.tackyRubberCrimson : this.materials.tackyRubberCobalt;
+
       const oppGroup = new THREE.Group();
-      const base = buildBaseRacketMesh(THREE, this.materials, stageMat, stageMat);
+      oppGroup.scale.setScalar(0.62);
+      const base = buildBaseRacketMesh(THREE, this.materials, frontRubber, backRubber);
       oppGroup.add(base);
       oppGroup.userData.gripAnchor = base.userData.gripAnchor;
 
@@ -3046,23 +3868,25 @@
         base.userData.partsMount.add(pMesh);
       }
 
-      this.opponentPos.set(0, 1.02, -2.18);
-      oppGroup.position.copy(this.opponentPos);
-      oppGroup.rotation.y = Math.PI;
+      this.opponentPos.set(0, 0.93, -2.18);
+      oppGroup.position.set(this.opponentPos.x + 0.06, 0.93, -2.18);
+      oppGroup.rotation.set(0.38, Math.PI - 0.18, 0.40);
       this.scene.add(oppGroup);
       this.opponentRacketMesh = oppGroup;
 
-      // 関節構造付き3D相手打ち手アスリートをデッキ上 (z = -2.54, y = 0.026) に配置
+      // 相手打ち手アスリートをラケット基準から -0.50m 左側のフォアハンド構え位置 (z = -2.42) に配置し、顔・胴体を100%露出
       const athlete = buildOpponentAthleteMesh(THREE, this.materials, matchIdx);
-      this.opponentBodyX = this.opponentPos.x - 0.28;
-      athlete.position.set(this.opponentBodyX, 0.026, -2.54);
+      this.opponentBodyX = this.opponentPos.x - 0.50;
+      athlete.position.set(this.opponentBodyX, 0.026, -2.42);
       this.scene.add(athlete);
       this.scene.add(athlete.userData.ikArmRoot);
 
-      // 左右両足裏の乗算 Contact AO（デッキ上面 y = 0.0285）
-      const leftAO = this.addContactAO(this.opponentBodyX - 0.21, 0.0285, -2.56, 0.16, 0.23);
-      const rightAO = this.addContactAO(this.opponentBodyX + 0.21, 0.0285, -2.51, 0.16, 0.23);
+      // 左右足裏AO ＋ 体幹直下接地AO
+      const leftAO = this.addContactAO(this.opponentBodyX - 0.22, 0.0285, -2.45, 0.17, 0.24);
+      const rightAO = this.addContactAO(this.opponentBodyX + 0.22, 0.0285, -2.39, 0.17, 0.24);
+      const torsoAO = this.addContactAO(this.opponentBodyX, 0.0285, -2.42, 0.36, 0.25);
       athlete.userData.footAOs = [leftAO, rightAO];
+      athlete.userData.torsoAO = torsoAO;
 
       this.opponentCharacterGroup = athlete;
       this.syncOpponentAthleteIK(0, 0, 0);
@@ -3077,56 +3901,58 @@
       if (!charGroup || !racket) return;
 
       const ud = charGroup.userData;
-      const bob = Math.sin(elapsedSec * 6.2) * 0.012;
-      const bodyZ = -2.54 + swingForward * 0.32;
+      const bob = Math.sin(elapsedSec * 6.2) * 0.011;
+      const bodyZ = -2.42 + swingForward * 0.30;
 
       charGroup.position.set(this.opponentBodyX, 0.026 + Math.max(0, bob * 0.4), bodyZ);
-      charGroup.rotation.y = Math.max(-0.26, Math.min(0.26, -diffX * 0.24));
+      charGroup.rotation.y = Math.max(-0.24, Math.min(0.24, -0.06 - diffX * 0.22));
 
-      // スイング時の前傾と体幹ひねり、反対側バランス腕の逆位相モーション
-      ud.torsoPivot.rotation.x = 0.16 + swingForward * 0.42;
-      ud.torsoPivot.rotation.y = -swingForward * 0.65 - diffX * 0.12;
-      ud.headGroup.rotation.y = -ud.torsoPivot.rotation.y * 0.65;
-      ud.offArmShoulder.rotation.x = -swingForward * 1.1;
-      ud.offArmShoulder.rotation.z = -0.12 - Math.abs(diffX) * 0.2;
+      // フォアハンド構えの前傾・右肩のわずかな落としとスイングひねり
+      ud.torsoPivot.rotation.x = 0.20 + swingForward * 0.40;
+      ud.torsoPivot.rotation.y = -0.10 - swingForward * 0.62 - diffX * 0.12;
+      ud.torsoPivot.rotation.z = -0.05;
+      ud.headGroup.rotation.y = -ud.torsoPivot.rotation.y * 0.72;
+      ud.offArmShoulder.rotation.x = -swingForward * 1.05;
+      ud.offArmShoulder.rotation.z = -0.14 - Math.abs(diffX) * 0.18;
 
       charGroup.updateMatrixWorld(true);
       racket.updateMatrixWorld(true);
 
-      // 足裏 Contact AO を実際の左右スニーカー位置へ追従
       for (let f = 0; f < ud.feetAnchors.length; f++) {
         ud.feetAnchors[f].getWorldPosition(this._tmpWorldPos);
         ud.footAOs[f].position.set(this._tmpWorldPos.x, 0.0285, this._tmpWorldPos.z + 0.02);
       }
+      if (ud.torsoAO) {
+        ud.torsoAO.position.set(this.opponentBodyX, 0.0285, bodyZ);
+      }
 
-      // 肩アンカー S と ラケットグリップアンカー T のワールド座標を取得
       ud.racketShoulderAnchor.getWorldPosition(this._ikShoulderWorld);
       if (racket.userData.gripAnchor) {
         racket.userData.gripAnchor.getWorldPosition(this._ikGripWorld);
       } else {
-        this._ikGripWorld.copy(racket.position).add(new THREE.Vector3(0, -0.28, 0));
+        this._ikGripWorld.copy(racket.position).add(new THREE.Vector3(-0.06, -0.16, -0.06));
       }
 
       const l1 = ud.upperLen;
       const l2 = ud.forearmLen;
       this._ikDelta.subVectors(this._ikGripWorld, this._ikShoulderWorld);
       const rawDist = this._ikDelta.length();
-      const minReach = Math.abs(l1 - l2) + 0.02;
-      const maxReach = (l1 + l2) - 0.012;
+      const minReach = Math.abs(l1 - l2) + 0.025;
+      const maxReach = (l1 + l2) - 0.015;
       const d = Math.max(minReach, Math.min(maxReach, rawDist));
 
       if (rawDist > 1e-5) {
         this._ikDir.copy(this._ikDelta).divideScalar(rawDist);
       } else {
-        this._ikDir.set(0, -0.5, 0.866);
+        this._ikDir.set(0.3, -0.7, 0.6);
       }
 
-      // 自然な卓球フォア／バック構えの肘ポール方向（外側+X・下側-Y・やや後方-Z）
-      this._ikPole.set(0.45, -0.82, -0.35).normalize();
+      // 卓球フォアハンド構えの自然な脇の開きと肘ポール方向（外側+X・下側-Y・後方-Z）
+      this._ikPole.set(0.56, -0.74, -0.37).normalize();
       const proj = this._ikPole.dot(this._ikDir);
       this._ikPerp.copy(this._ikPole).addScaledVector(this._ikDir, -proj);
       if (this._ikPerp.lengthSq() < 1e-5) {
-        this._ikPerp.set(0, -1, 0);
+        this._ikPerp.set(0.5, -0.866, 0);
       } else {
         this._ikPerp.normalize();
       }
@@ -3153,7 +3979,8 @@
     archiveDefeatedOpponentToCorner() {
       if (!this.opponentRacketMesh || !this.opponentLoadout) return;
 
-      const strippedInfo = Parts.stripOpponentPart(this.opponentLoadout);
+      // stripOpponentPart() の核データ連携を維持しつつ、視覚蓄積スケールを 0.42（現役0.62より小さい戦利品サイズ）に設定
+      Parts.stripOpponentPart(this.opponentLoadout);
       const base = this.opponentRacketMesh.children[0];
       const mount = base.userData.partsMount;
 
@@ -3174,19 +4001,19 @@
 
         const targetZ = -2.02 + slotIdx * 0.46;
         const targetX = -1.96 + (slotIdx % 2) * 0.08;
-        archivedMesh.userData.targetCornerPos = new THREE.Vector3(targetX, 0.30, targetZ);
-        archivedMesh.userData.targetScale = strippedInfo.shrunkScale;
+        archivedMesh.userData.startScale = archivedMesh.scale.x || 0.62;
+        archivedMesh.userData.targetCornerPos = new THREE.Vector3(targetX, 0.25, targetZ);
+        archivedMesh.userData.targetScale = 0.42;
         archivedMesh.userData.targetRot = new THREE.Euler(-0.48, Math.PI * 0.36, 0.18);
         archivedMesh.userData.lerpProgress = 0;
 
-        this.addContactAO(targetX, 0.050, targetZ, 0.22, 0.16);
+        this.addContactAO(targetX, 0.050, targetZ, 0.20, 0.15);
         this.defeatedCornerRackets.push(archivedMesh);
       } else {
         this.scene.remove(this.opponentRacketMesh);
         this.opponentRacketMesh = null;
       }
 
-      // 敗北した打ち手アスリートは一礼しながら後方へ退場し、次の試合で新しい選手が登場する
       if (this.opponentCharacterGroup) {
         const retiring = this.opponentCharacterGroup;
         this.opponentCharacterGroup = null;
@@ -3202,33 +4029,38 @@
         ud.retireTimer += dt;
         const t = Math.min(1, ud.retireTimer / 0.80);
 
-        // 肩を落として丁寧にお辞儀しつつ一歩後ろへ下がって退場
-        ud.torsoPivot.rotation.x = 0.16 + Math.sin(Math.min(1, t * 1.6) * Math.PI * 0.5) * 0.55;
-        ch.position.z = -2.54 - t * 1.05;
-        const fadeScale = ud.heightScale * (1.0 - Math.max(0, (t - 0.55) / 0.45));
+        ud.torsoPivot.rotation.x = 0.20 + Math.sin(Math.min(1, t * 1.6) * Math.PI * 0.5) * 0.55;
+        ch.position.z = -2.42 - t * 1.05;
+        const fadeRatio = 1.0 - Math.max(0, (t - 0.55) / 0.45);
+        const fadeScale = ud.heightScale * fadeRatio;
         ch.scale.setScalar(Math.max(0.001, fadeScale));
 
-        // 利き腕を自然に体側へ下ろす
         ch.updateMatrixWorld(true);
         ud.racketShoulderAnchor.getWorldPosition(this._ikShoulderWorld);
-        this._ikElbow.copy(this._ikShoulderWorld).add(new THREE.Vector3(0.06, -0.24, 0.05));
-        this._ikWrist.copy(this._ikElbow).add(new THREE.Vector3(-0.02, -0.22, 0.08));
+        this._ikElbow.copy(this._ikShoulderWorld).add(new THREE.Vector3(0.06, -0.26, 0.05));
+        this._ikWrist.copy(this._ikElbow).add(new THREE.Vector3(-0.02, -0.24, 0.08));
         ud.upperLimbGroup.position.copy(this._ikShoulderWorld);
         ud.upperLimbGroup.lookAt(this._ikElbow);
         ud.forearmLimbGroup.position.copy(this._ikElbow);
         ud.forearmLimbGroup.lookAt(this._ikWrist);
         ud.handGroup.position.copy(this._ikWrist);
-        ud.ikArmRoot.scale.setScalar(Math.max(0.001, 1.0 - Math.max(0, (t - 0.55) / 0.45)));
+        ud.ikArmRoot.scale.setScalar(Math.max(0.001, fadeRatio));
 
         for (let f = 0; f < ud.footAOs.length; f++) {
           ud.feetAnchors[f].getWorldPosition(this._tmpWorldPos);
           ud.footAOs[f].position.set(this._tmpWorldPos.x, 0.0285, this._tmpWorldPos.z);
+        }
+        if (ud.torsoAO) {
+          ud.torsoAO.position.set(ch.position.x, 0.0285, ch.position.z);
         }
 
         if (t >= 1) {
           this.scene.remove(ud.ikArmRoot);
           for (let f = 0; f < ud.footAOs.length; f++) {
             this.scene.remove(ud.footAOs[f]);
+          }
+          if (ud.torsoAO) {
+            this.scene.remove(ud.torsoAO);
           }
           this.scene.remove(ch);
           this.retiringAthletes.splice(i, 1);
@@ -3254,7 +4086,7 @@
       mesh.castShadow = true;
       this.scene.add(mesh);
 
-      const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.072, 20), this.materials.contactAO);
+      const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.074, 20), this.materials.contactAO);
       shadow.rotation.x = -Math.PI * 0.5;
       shadow.position.set(x, 0.764, z);
       shadow.renderOrder = 2;
@@ -3527,7 +4359,7 @@
 
       const oppWorldPos = this.opponentRacketMesh
         ? this.opponentRacketMesh.position.clone()
-        : new THREE.Vector3(0, 1.1, -2.0);
+        : new THREE.Vector3(0, 1.0, -2.0);
       this.archiveDefeatedOpponentToCorner();
 
       this.floatingPrizePart = buildPartMesh(THREE, this.materials, prizePartId);
@@ -3979,17 +4811,20 @@
       }
       const swingForward = Math.sin((this.opponentSwingTimer / 0.22) * Math.PI) * 0.24;
 
-      // 当たり判定互換の相手ラケット座標・姿勢を完全維持
+      // 顔・胴体を隠さないウエスト〜フォアハンド高さ＆'XYZ'オイラー順でネット側(+Z)へ正しく前傾するスイング姿勢
       this.opponentRacketMesh.position.set(
-        this.opponentPos.x,
-        1.02 + Math.sin(elapsedSec * 3.1) * 0.025,
+        this.opponentPos.x + 0.06,
+        0.93 + Math.sin(elapsedSec * 3.1) * 0.02,
         -2.18 + swingForward
       );
-      this.opponentRacketMesh.rotation.z = -diff * 0.35;
-      this.opponentRacketMesh.rotation.x = -0.14 - swingForward * 1.4;
+      this.opponentRacketMesh.rotation.set(
+        0.38 + swingForward * 1.15,
+        Math.PI - 0.18,
+        0.40 - diff * 0.28
+      );
 
-      // 打ち手アスリートの胴体Xをラケットより -0.24m オフセットして滑らかに追従させ、2ボーンIKでグリップを握らせる
-      const desiredBodyX = Math.max(-1.58, Math.min(1.22, this.opponentPos.x - 0.28));
+      // 打ち手アスリートの胴体Xをラケット基準から -0.50m 左側に維持し、2ボーンIKでグリップを握らせる
+      const desiredBodyX = Math.max(-1.72, Math.min(1.08, this.opponentPos.x - 0.50));
       this.opponentBodyX += (desiredBodyX - this.opponentBodyX) * Math.min(1, dt * 14.0);
       this.syncOpponentAthleteIK(diff, swingForward, elapsedSec);
     }
@@ -4103,7 +4938,8 @@
           const p = dr.userData.lerpProgress;
           const ease = 1 - Math.pow(1 - p, 3);
           dr.position.lerp(dr.userData.targetCornerPos, ease);
-          const sc = 1.0 + (dr.userData.targetScale - 1.0) * ease;
+          const s0 = dr.userData.startScale || 0.62;
+          const sc = s0 + (dr.userData.targetScale - s0) * ease;
           dr.scale.set(sc, sc, sc);
           dr.rotation.set(
             dr.rotation.x + (dr.userData.targetRot.x - dr.rotation.x) * ease,
@@ -4209,7 +5045,7 @@
             input: case3Input,
             condition: 'Math.abs(ballX - racketX) <= captureHalfWidth && (Math.abs(dragVelX) >= 0.35 || swingSpeed >= 1.75 || hitOuterPart || Math.abs(ballX - racketX) >= 0.19)',
             stateId: res3.stateId,
-            structuralChange: 'パーツ連鎖発火により実体ボールが3球へ分裂＋横カーブ＋ターボバネ伸縮加速して相手守備を突破、自分側トレーに玉追加＆3球到達で相手パーツ分離浮上・相手ラケット縮小隅蓄積・PHASE_PART_GRAFT（ソケット合体操作）へ遷移'
+            structuralChange: 'パーツ連鎖発火により実体ボールが3球へ分裂＋横カーブ＋ターボバネ伸縮加速して相手守備を突破、自分側トレーに玉追加＆3球到達で相手パーツ分離浮上・相手ラケット0.42倍縮小隅蓄積・PHASE_PART_GRAFT（ソケット合体操作）へ遷移'
           }
         ]
       };
