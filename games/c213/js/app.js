@@ -1,8 +1,9 @@
 /**
  * app.js
- * Three.js (r128) 真の3D夜市屋台実装：『マーラータンの ぐを とりすぎる』
- * - 独立状態表モジュール MalatangStateTable (stateTable.js) 完全未改変・駆動
- * - プロシージャルPBRテクスチャ＆屋台IBL環境マップモジュール MalatangTextures (textures.js) 駆動
+ * Three.js (r128) 真の3D夜市屋台実装：『マーラータンの ぐを とりすぎる』 (v3)
+ * - 独立状態表モジュール MalatangStateTable (stateTable.js) 1バイト無改変・完全駆動
+ * - 高解像度プロシージャルPBR＋Sobel接空間normalMap＆屋台IBL環境マップモジュール MalatangTextures (textures.js) 駆動
+ * - 有機食材Wrap-Diffuse＋逆光リム透過シェーダ (applyOrganicSubsurfaceShader)・大ぶり具材造形・夜市外周路地3層空間・アスペクト適応構図
  * - 文字・数字・記号・看板 完全不使用／グロテスク・不衛生表現 完全不使用／タップ＆ドラッグ操作のみ
  */
 (function () {
@@ -192,22 +193,87 @@
   })();
 
   // ============================================================================
-  // 2. 全マテリアル一括生成（既存33マテリアル完全保持＋新規4マテリアル＝全37種）
-  //    material.roughness = 1.0 を基準に roughnessMap で実効粗さを直接制御
+  // 2. 有機食材サブサーフェス透過シェーダ注入＆全41マテリアル一括生成
+  //    接空間 normalMap 標準適用・流用ゼロ・Wrap-Diffuse＋逆光リム透過
   // ============================================================================
+  function applyOrganicSubsurfaceShader(mat, sssColorHex, wrapAmount, rimPower, rimStrength) {
+    var sssCol = new THREE.Color(sssColorHex);
+    var rPow = rimPower || 2.35;
+    var cacheKey =
+      'malatang_sss_' +
+      sssColorHex.toString(16) +
+      '_' +
+      wrapAmount.toFixed(2) +
+      '_' +
+      rPow.toFixed(2) +
+      '_' +
+      rimStrength.toFixed(2) +
+      '_' +
+      (mat.type || 'std');
+
+    mat.customProgramCacheKey = function () {
+      return cacheKey;
+    };
+
+    mat.onBeforeCompile = function (shader) {
+      shader.uniforms.uSssColor = { value: sssCol };
+      shader.uniforms.uSssWrap = { value: wrapAmount };
+      shader.uniforms.uSssRimPower = { value: rPow };
+      shader.uniforms.uSssRimStrength = { value: rimStrength };
+
+      shader.fragmentShader =
+        'uniform vec3 uSssColor;\n' +
+        'uniform float uSssWrap;\n' +
+        'uniform float uSssRimPower;\n' +
+        'uniform float uSssRimStrength;\n' +
+        shader.fragmentShader;
+
+      var physPars = THREE.ShaderChunk && THREE.ShaderChunk.lights_physical_pars_fragment;
+      if (physPars && physPars.indexOf('vec3 irradiance = dotNL * directLight.color;') !== -1) {
+        var patchedPars = physPars.replace(
+          'vec3 irradiance = dotNL * directLight.color;',
+          'vec3 irradiance = dotNL * directLight.color;\n' +
+            '\tfloat wrapNL = saturate( ( dot( geometry.normal, directLight.direction ) + uSssWrap ) / ( 1.0 + uSssWrap ) );\n' +
+            '\tfloat sssBand = max( 0.0, wrapNL - dotNL );\n' +
+            '\treflectedLight.directDiffuse += sssBand * directLight.color * ( uSssColor * 0.68 + material.diffuseColor * 0.42 );'
+        );
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <lights_physical_pars_fragment>',
+          patchedPars
+        );
+      }
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lights_fragment_end>',
+        '#include <lights_fragment_end>\n' +
+          '\t{\n' +
+          '\t\tfloat ndv = saturate( abs( dot( geometry.normal, geometry.viewDir ) ) );\n' +
+          '\t\tfloat rimFactor = pow( 1.0 - ndv, uSssRimPower );\n' +
+          '\t\tvec3 lightEnergy = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + vec3( 0.16 );\n' +
+          '\t\treflectedLight.indirectDiffuse += uSssColor * ( diffuseColor.rgb * 0.62 + vec3( 0.38 ) ) * rimFactor * uSssRimStrength * lightEnergy;\n' +
+          '\t}'
+      );
+    };
+    mat.needsUpdate = true;
+    return mat;
+  }
+
   function createAllMaterials(tex) {
     function stdMat(name, set, opts) {
+      var o = opts || {};
+      var ns = typeof o.nScale === 'number' ? o.nScale : 1.0;
+      delete o.nScale;
       var cfg = Object.assign(
         {
-          map: set.map,
-          bumpMap: set.bumpMap,
-          bumpScale: 0.022,
-          roughnessMap: set.roughnessMap,
+          map: set ? set.map : null,
+          normalMap: set && set.normalMap ? set.normalMap : null,
+          normalScale: new THREE.Vector2(ns, ns),
+          roughnessMap: set ? set.roughnessMap : null,
           roughness: 1.0,
           metalness: 0.0,
-          envMapIntensity: 0.45
+          envMapIntensity: 0.55
         },
-        opts || {}
+        o
       );
       var m = new THREE.MeshStandardMaterial(cfg);
       m.name = name;
@@ -215,17 +281,20 @@
     }
 
     function physMat(name, set, opts) {
+      var o = opts || {};
+      var ns = typeof o.nScale === 'number' ? o.nScale : 1.0;
+      delete o.nScale;
       var cfg = Object.assign(
         {
           map: set ? set.map : null,
-          bumpMap: set ? set.bumpMap : null,
-          bumpScale: 0.018,
+          normalMap: set && set.normalMap ? set.normalMap : null,
+          normalScale: new THREE.Vector2(ns, ns),
           roughnessMap: set ? set.roughnessMap : null,
           roughness: 1.0,
           metalness: 0.0,
           envMapIntensity: 1.0
         },
-        opts || {}
+        o
       );
       var m = new THREE.MeshPhysicalMaterial(cfg);
       m.name = name;
@@ -233,225 +302,245 @@
     }
 
     var mats = {
-      // --- 既存33マテリアル（名前100%維持・質感物理較正） ---
+      // --- 既存マテリアル群（接空間 normalMap ＋ 実物物理パラメータ較正） ---
       MAT_FLOOR_TERRAZZO: stdMat('MAT_FLOOR_TERRAZZO', tex.floorTerrazzo, {
         roughness: 1.0,
-        metalness: 0.04,
-        envMapIntensity: 0.55,
-        bumpScale: 0.030
+        metalness: 0.05,
+        envMapIntensity: 0.65,
+        nScale: 1.15
       }),
       MAT_WOOD_WALNUT: stdMat('MAT_WOOD_WALNUT', tex.woodWalnut, {
         roughness: 1.0,
         metalness: 0.0,
-        envMapIntensity: 0.45,
-        bumpScale: 0.020
+        envMapIntensity: 0.52,
+        nScale: 0.95
       }),
       MAT_WOOD_BAMBOO: stdMat('MAT_WOOD_BAMBOO', tex.woodBamboo, {
         roughness: 1.0,
         metalness: 0.0,
-        envMapIntensity: 0.32,
-        bumpScale: 0.024
+        envMapIntensity: 0.38,
+        nScale: 1.05
       }),
       MAT_WALL_BRICK: stdMat('MAT_WALL_BRICK', tex.wallBrick, {
         roughness: 1.0,
         metalness: 0.0,
-        envMapIntensity: 0.18,
-        bumpScale: 0.042
+        envMapIntensity: 0.24,
+        nScale: 1.35
       }),
       MAT_FABRIC_APRON: stdMat('MAT_FABRIC_APRON', tex.fabricApron, {
         roughness: 1.0,
         metalness: 0.0,
-        envMapIntensity: 0.22,
-        bumpScale: 0.032
+        envMapIntensity: 0.25,
+        nScale: 1.10
       }),
       MAT_FABRIC_TUNIC: stdMat('MAT_FABRIC_TUNIC', tex.fabricTunic, {
         roughness: 1.0,
         metalness: 0.0,
-        envMapIntensity: 0.22,
-        bumpScale: 0.030
+        envMapIntensity: 0.25,
+        nScale: 1.05
       }),
       MAT_FABRIC_MAT: stdMat('MAT_FABRIC_MAT', tex.fabricMat, {
         roughness: 1.0,
         metalness: 0.0,
-        envMapIntensity: 0.22,
-        bumpScale: 0.032
+        envMapIntensity: 0.26,
+        nScale: 1.15
       }),
       MAT_FABRIC_LANTERN: stdMat('MAT_FABRIC_LANTERN', tex.fabricLantern, {
         roughness: 1.0,
         metalness: 0.0,
-        envMapIntensity: 0.25,
-        bumpScale: 0.018,
+        envMapIntensity: 0.28,
+        nScale: 0.85,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: tex.fabricLantern.emissiveMap || tex.fabricLantern.map,
-        emissiveIntensity: 0.95
+        emissiveIntensity: 0.96
       }),
       MAT_METAL_STAINLESS: stdMat('MAT_METAL_STAINLESS', tex.metalStainless, {
         roughness: 1.0,
-        metalness: 0.88,
-        envMapIntensity: 1.22,
-        bumpScale: 0.012
+        metalness: 0.90,
+        envMapIntensity: 1.28,
+        nScale: 0.72
       }),
       MAT_METAL_BRASS: stdMat('MAT_METAL_BRASS', tex.metalBrass, {
         roughness: 1.0,
-        metalness: 0.90,
-        envMapIntensity: 1.25,
-        bumpScale: 0.016
+        metalness: 0.92,
+        envMapIntensity: 1.32,
+        nScale: 0.88
       }),
       MAT_METAL_GOLD_COIN: stdMat('MAT_METAL_GOLD_COIN', tex.metalGoldCoin, {
         roughness: 1.0,
-        metalness: 0.92,
-        envMapIntensity: 1.30,
-        bumpScale: 0.024
+        metalness: 0.95,
+        envMapIntensity: 1.38,
+        nScale: 1.22
       }),
       MAT_METAL_COPPER: stdMat('MAT_METAL_COPPER', tex.metalCopper, {
         roughness: 1.0,
         metalness: 0.88,
-        envMapIntensity: 1.26,
-        bumpScale: 0.036
+        envMapIntensity: 1.32,
+        nScale: 1.45
       }),
       MAT_CERAMIC_MAIN_BOWL: physMat('MAT_CERAMIC_MAIN_BOWL', tex.ceramicMainBowl, {
         roughness: 1.0,
         metalness: 0.02,
-        clearcoat: 0.86,
-        clearcoatRoughness: 0.11,
-        envMapIntensity: 1.15,
-        bumpScale: 0.012
+        clearcoat: 0.90,
+        clearcoatRoughness: 0.09,
+        envMapIntensity: 1.20,
+        nScale: 0.70
       }),
       MAT_CERAMIC_IVORY: physMat('MAT_CERAMIC_IVORY', tex.ceramicIvory, {
         roughness: 1.0,
         metalness: 0.02,
-        clearcoat: 0.86,
-        clearcoatRoughness: 0.11,
-        envMapIntensity: 1.15,
-        bumpScale: 0.012
+        clearcoat: 0.88,
+        clearcoatRoughness: 0.10,
+        envMapIntensity: 1.18,
+        nScale: 0.65
       }),
       MAT_LIQUID_SPICY_SOUP: physMat('MAT_LIQUID_SPICY_SOUP', tex.liquidSpicySoup, {
         roughness: 1.0,
         metalness: 0.04,
-        clearcoat: 0.92,
-        clearcoatRoughness: 0.07,
-        envMapIntensity: 1.30,
-        bumpScale: 0.018,
+        clearcoat: 0.95,
+        clearcoatRoughness: 0.05,
+        envMapIntensity: 1.36,
+        nScale: 0.90,
         transparent: true,
         opacity: 0.96
       }),
       MAT_LIQUID_CHILLED_ICE: physMat('MAT_LIQUID_CHILLED_ICE', tex.liquidChilledIce, {
         roughness: 1.0,
         metalness: 0.0,
-        transmission: 0.38,
+        transmission: 0.48,
         ior: 1.31,
-        clearcoat: 0.95,
-        clearcoatRoughness: 0.10,
-        envMapIntensity: 1.35,
-        bumpScale: 0.028,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.08,
+        envMapIntensity: 1.42,
+        nScale: 1.25,
         transparent: true,
-        opacity: 0.86
+        opacity: 0.88
       }),
       MAT_ORGANIC_LEAF: stdMat('MAT_ORGANIC_LEAF', tex.organicLeaf, {
         roughness: 1.0,
         metalness: 0.0,
-        envMapIntensity: 0.55,
-        bumpScale: 0.024,
+        envMapIntensity: 0.66,
+        nScale: 1.15,
+        vertexColors: true,
         side: THREE.DoubleSide
       }),
       MAT_ORGANIC_STALK: physMat('MAT_ORGANIC_STALK', tex.organicStalk, {
         roughness: 1.0,
         metalness: 0.0,
-        clearcoat: 0.35,
-        clearcoatRoughness: 0.24,
-        envMapIntensity: 0.72,
-        bumpScale: 0.018
+        clearcoat: 0.38,
+        clearcoatRoughness: 0.22,
+        envMapIntensity: 0.78,
+        nScale: 0.95,
+        vertexColors: true
       }),
       MAT_ORGANIC_CABBAGE: stdMat('MAT_ORGANIC_CABBAGE', tex.organicCabbage, {
         roughness: 1.0,
         metalness: 0.0,
-        envMapIntensity: 0.52,
-        bumpScale: 0.032,
+        envMapIntensity: 0.60,
+        nScale: 1.25,
         vertexColors: true,
         side: THREE.DoubleSide
       }),
       MAT_ORGANIC_MUSHROOM: stdMat('MAT_ORGANIC_MUSHROOM', tex.organicMushroom, {
         roughness: 1.0,
         metalness: 0.0,
-        envMapIntensity: 0.38,
-        bumpScale: 0.028
+        envMapIntensity: 0.44,
+        nScale: 1.35,
+        vertexColors: true
       }),
-      MAT_ORGANIC_LOTUS_TOFU: stdMat('MAT_ORGANIC_LOTUS_TOFU', tex.organicLotusTofu, {
+      MAT_ORGANIC_LOTUS_TOFU: physMat('MAT_ORGANIC_LOTUS_TOFU', tex.organicLotusTofu, {
         roughness: 1.0,
         metalness: 0.0,
-        envMapIntensity: 0.55,
-        bumpScale: 0.018
+        clearcoat: 0.38,
+        clearcoatRoughness: 0.22,
+        envMapIntensity: 0.72,
+        nScale: 0.95,
+        vertexColors: true
       }),
       MAT_ORGANIC_NOODLE_GLASS: physMat('MAT_ORGANIC_NOODLE_GLASS', tex.organicNoodleGlass, {
-        roughness: 1.0,
+        roughness: 0.88,
         metalness: 0.0,
+        transmission: 0.56,
+        ior: 1.45,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.08,
-        envMapIntensity: 1.15,
-        bumpScale: 0.016,
+        clearcoatRoughness: 0.06,
+        envMapIntensity: 1.28,
+        nScale: 0.85,
+        vertexColors: true,
         transparent: true,
-        opacity: 0.78
+        opacity: 0.88
       }),
-      MAT_ORGANIC_NOODLE_GOLD: stdMat('MAT_ORGANIC_NOODLE_GOLD', tex.organicNoodleGold, {
+      MAT_ORGANIC_NOODLE_GOLD: physMat('MAT_ORGANIC_NOODLE_GOLD', tex.organicNoodleGold, {
         roughness: 1.0,
         metalness: 0.0,
-        envMapIntensity: 0.56,
-        bumpScale: 0.022
+        clearcoat: 0.52,
+        clearcoatRoughness: 0.20,
+        envMapIntensity: 0.88,
+        nScale: 1.05,
+        vertexColors: true
       }),
       MAT_ORGANIC_MEAT: physMat('MAT_ORGANIC_MEAT', tex.organicMeat, {
         roughness: 1.0,
         metalness: 0.0,
-        clearcoat: 0.45,
-        clearcoatRoughness: 0.22,
-        envMapIntensity: 0.85,
-        bumpScale: 0.022,
+        clearcoat: 0.68,
+        clearcoatRoughness: 0.16,
+        envMapIntensity: 1.05,
+        nScale: 1.18,
+        vertexColors: true,
         side: THREE.DoubleSide
       }),
       MAT_ORGANIC_MEATBALL: physMat('MAT_ORGANIC_MEATBALL', tex.organicMeatball, {
         roughness: 1.0,
         metalness: 0.0,
-        clearcoat: 0.35,
-        clearcoatRoughness: 0.28,
-        envMapIntensity: 0.72,
-        bumpScale: 0.034
+        clearcoat: 0.44,
+        clearcoatRoughness: 0.24,
+        envMapIntensity: 0.82,
+        nScale: 1.40,
+        vertexColors: true
       }),
       MAT_ORGANIC_SHRIMP: physMat('MAT_ORGANIC_SHRIMP', tex.organicShrimp, {
-        roughness: 1.0,
+        roughness: 0.84,
         metalness: 0.0,
-        clearcoat: 0.85,
-        clearcoatRoughness: 0.14,
-        envMapIntensity: 1.05,
-        bumpScale: 0.022
+        transmission: 0.32,
+        ior: 1.38,
+        clearcoat: 0.96,
+        clearcoatRoughness: 0.08,
+        envMapIntensity: 1.24,
+        nScale: 1.05,
+        vertexColors: true
       }),
       MAT_ORGANIC_YUBA: stdMat('MAT_ORGANIC_YUBA', tex.organicYuba, {
         roughness: 1.0,
         metalness: 0.0,
-        envMapIntensity: 0.48,
-        bumpScale: 0.026,
+        envMapIntensity: 0.46,
+        nScale: 1.15,
+        vertexColors: true,
         side: THREE.DoubleSide
       }),
       MAT_PROTAGONIST_SKIN: stdMat('MAT_PROTAGONIST_SKIN', tex.organicSkin, {
         color: new THREE.Color(0xffceb4),
         roughness: 1.0,
         metalness: 0.0,
-        envMapIntensity: 0.36,
-        bumpScale: 0.010
+        envMapIntensity: 0.40,
+        nScale: 0.55
       }),
-      MAT_PROTAGONIST_HAIR: stdMat('MAT_PROTAGONIST_HAIR', tex.woodWalnut, {
-        color: new THREE.Color(0x2a1f24),
-        roughness: 1.0,
+      // 髪・眉・瞳専用（鋳鉄五徳や提灯口金への流用を完全廃止）
+      MAT_PROTAGONIST_HAIR: stdMat('MAT_PROTAGONIST_HAIR', tex.fabricTunic, {
+        color: new THREE.Color(0x281e24),
+        roughness: 0.72,
         metalness: 0.02,
-        envMapIntensity: 0.32,
-        bumpScale: 0.016
+        envMapIntensity: 0.36,
+        nScale: 0.45
       }),
-      MAT_PROTAGONIST_EYE_WHITE: physMat('MAT_PROTAGONIST_EYE_WHITE', tex.liquidChilledIce, {
+      MAT_PROTAGONIST_EYE_WHITE: physMat('MAT_PROTAGONIST_EYE_WHITE', tex.glassClear, {
         color: new THREE.Color(0xf4faff),
-        roughness: 0.14,
-        roughnessMap: null,
-        clearcoat: 0.9,
-        clearcoatRoughness: 0.08,
-        envMapIntensity: 1.0,
-        bumpScale: 0.006
+        map: null,
+        roughness: 0.12,
+        roughnessMap: tex.glassClear.roughnessMap,
+        clearcoat: 0.92,
+        clearcoatRoughness: 0.06,
+        envMapIntensity: 1.05,
+        nScale: 0.20
       })
     };
 
@@ -464,10 +553,12 @@
     skyMat.name = 'MAT_SKY_GRADIENT';
     mats.MAT_SKY_GRADIENT = skyMat;
 
+    // 接触AO：fog: false を徹底し遠景AOデカールのフォグ白浮きを完全防止
     var aoMat = new THREE.MeshBasicMaterial({
       map: tex.contactAOMap,
       transparent: true,
       opacity: 0.88,
+      fog: false,
       depthWrite: false,
       toneMapped: false,
       polygonOffset: true,
@@ -486,33 +577,36 @@
     steamMat.name = 'MAT_STEAM_PUFF';
     mats.MAT_STEAM_PUFF = steamMat;
 
-    // --- 新規追加4マテリアル（34〜37：index.html および末尾コメントと完全一致） ---
     mats.MAT_ORGANIC_TOFU = stdMat('MAT_ORGANIC_TOFU', tex.organicTofu, {
       roughness: 1.0,
       metalness: 0.0,
-      envMapIntensity: 0.34,
-      bumpScale: 0.026
+      envMapIntensity: 0.38,
+      nScale: 1.20,
+      vertexColors: true
     });
 
     mats.MAT_FABRIC_NOREN = stdMat('MAT_FABRIC_NOREN', tex.fabricNoren, {
       roughness: 1.0,
       metalness: 0.0,
-      envMapIntensity: 0.22,
-      bumpScale: 0.032,
+      envMapIntensity: 0.26,
+      nScale: 1.15,
       side: THREE.DoubleSide
     });
 
+    // 防風ガラス：氷ボロノイ模様流用を廃止し専用 glassClear の拭き跡・結露ミストのみ適用
     var glassMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(0xdff3ff),
-      map: tex.liquidChilledIce.map,
-      roughnessMap: tex.metalStainless.roughnessMap,
+      color: new THREE.Color(0xe6f5ff),
+      map: null,
+      normalMap: tex.glassClear.normalMap,
+      normalScale: new THREE.Vector2(0.18, 0.18),
+      roughnessMap: tex.glassClear.roughnessMap,
       transparent: true,
-      opacity: 0.22,
-      roughness: 0.08,
+      opacity: 0.18,
+      roughness: 1.0,
       metalness: 0.0,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.05,
-      envMapIntensity: 1.35,
+      clearcoatRoughness: 0.04,
+      envMapIntensity: 1.40,
       depthWrite: false,
       side: THREE.DoubleSide
     });
@@ -523,6 +617,7 @@
       map: tex.linearAOMap,
       transparent: true,
       opacity: 0.86,
+      fog: false,
       depthWrite: false,
       toneMapped: false,
       polygonOffset: true,
@@ -532,12 +627,137 @@
     linearAoMat.name = 'MAT_LINEAR_AO';
     mats.MAT_LINEAR_AO = linearAoMat;
 
+    // --- v3 新規追加4マテリアル（38〜41：流用根絶＆屋台外側路面用） ---
+    mats.MAT_ALLEY_FLAGSTONE = stdMat('MAT_ALLEY_FLAGSTONE', tex.alleyFlagstone, {
+      roughness: 1.0,
+      metalness: 0.06,
+      envMapIntensity: 0.96,
+      nScale: 1.38
+    });
+
+    mats.MAT_METAL_CAST_IRON = stdMat('MAT_METAL_CAST_IRON', tex.metalCastIron, {
+      roughness: 1.0,
+      metalness: 0.68,
+      envMapIntensity: 0.92,
+      nScale: 1.30
+    });
+
+    mats.MAT_GLASS_AMBER_BOTTLE = physMat('MAT_GLASS_AMBER_BOTTLE', tex.glassClear, {
+      color: new THREE.Color(0x3b1d0e),
+      map: null,
+      roughness: 0.08,
+      roughnessMap: tex.glassClear.roughnessMap,
+      metalness: 0.0,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+      transmission: 0.42,
+      ior: 1.51,
+      transparent: true,
+      opacity: 0.88,
+      envMapIntensity: 1.35,
+      nScale: 0.25
+    });
+
+    mats.MAT_ORGANIC_SHRIMP_TAIL = physMat('MAT_ORGANIC_SHRIMP_TAIL', tex.organicShrimpTail, {
+      roughness: 0.82,
+      metalness: 0.0,
+      transmission: 0.28,
+      ior: 1.38,
+      clearcoat: 0.94,
+      clearcoatRoughness: 0.09,
+      transparent: true,
+      opacity: 0.92,
+      envMapIntensity: 1.18,
+      nScale: 1.25,
+      vertexColors: true,
+      side: THREE.DoubleSide
+    });
+
+    // 有機食材へのサブサーフェス透過（Wrap-Diffuse ＋ 逆光リム透過）適用
+    applyOrganicSubsurfaceShader(mats.MAT_ORGANIC_MEAT, 0xd92b2b, 0.42, 2.30, 0.36);
+    applyOrganicSubsurfaceShader(mats.MAT_ORGANIC_SHRIMP, 0xff6a45, 0.48, 2.20, 0.44);
+    applyOrganicSubsurfaceShader(mats.MAT_ORGANIC_SHRIMP_TAIL, 0xff6a45, 0.48, 2.10, 0.44);
+    applyOrganicSubsurfaceShader(mats.MAT_ORGANIC_NOODLE_GLASS, 0xdff4ff, 0.52, 2.20, 0.42);
+    applyOrganicSubsurfaceShader(mats.MAT_ORGANIC_NOODLE_GOLD, 0xf2a822, 0.34, 2.40, 0.26);
+    applyOrganicSubsurfaceShader(mats.MAT_ORGANIC_LEAF, 0x7cd435, 0.35, 2.40, 0.28);
+    applyOrganicSubsurfaceShader(mats.MAT_ORGANIC_CABBAGE, 0x7cd435, 0.35, 2.40, 0.28);
+    applyOrganicSubsurfaceShader(mats.MAT_ORGANIC_STALK, 0x7cd435, 0.35, 2.45, 0.28);
+    applyOrganicSubsurfaceShader(mats.MAT_ORGANIC_TOFU, 0xf5deb0, 0.30, 2.50, 0.20);
+    applyOrganicSubsurfaceShader(mats.MAT_ORGANIC_LOTUS_TOFU, 0xf5deb0, 0.30, 2.50, 0.20);
+    applyOrganicSubsurfaceShader(mats.MAT_ORGANIC_YUBA, 0xf5deb0, 0.30, 2.50, 0.20);
+    applyOrganicSubsurfaceShader(mats.MAT_ORGANIC_MUSHROOM, 0xc97b42, 0.22, 2.50, 0.16);
+    applyOrganicSubsurfaceShader(mats.MAT_ORGANIC_MEATBALL, 0xc85438, 0.25, 2.40, 0.18);
+
     return mats;
   }
 
   // ============================================================================
-  // 3. 実寸ボックスUV投影・建築パーツ・凹型バット・器ジオメトリビルダー群
+  // 3. 頂点カラーAO・実寸ボックスUV投影・建築＆器ジオメトリビルダー群
   // ============================================================================
+  function fillUniformVertexColor(geo, r, g, b) {
+    var count = geo.attributes.position.count;
+    var cols = new Float32Array(count * 3);
+    for (var i = 0; i < count; i++) {
+      cols[i * 3] = r;
+      cols[i * 3 + 1] = g;
+      cols[i * 3 + 2] = b;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    return geo;
+  }
+
+  /**
+   * 具材ジオメトリへ下部〜内層ほど深まる頂点カラー自己遮蔽（Vertex Color AO）＋バリアント明度揺らぎを焼き込む
+   */
+  function bakeVertexColorAO(geo, minAO, maxAO, radialWeight, variantGain, shadowTintRGB) {
+    geo.computeBoundingBox();
+    var bb = geo.boundingBox;
+    var pos = geo.attributes.position;
+    var existing = geo.attributes.color;
+    var cols = existing ? existing.array : new Float32Array(pos.count * 3);
+
+    var cx = (bb.min.x + bb.max.x) * 0.5;
+    var cz = (bb.min.z + bb.max.z) * 0.5;
+    var spanY = Math.max(0.001, bb.max.y - bb.min.y);
+    var maxR = Math.max(0.001, Math.hypot((bb.max.x - bb.min.x) * 0.5, (bb.max.z - bb.min.z) * 0.5));
+    var rw = typeof radialWeight === 'number' ? radialWeight : 0.32;
+    var gain = typeof variantGain === 'number' ? variantGain : 1.0;
+    var stR = shadowTintRGB ? shadowTintRGB[0] : 1.0;
+    var stG = shadowTintRGB ? shadowTintRGB[1] : 0.96;
+    var stB = shadowTintRGB ? shadowTintRGB[2] : 0.91;
+
+    for (var i = 0; i < pos.count; i++) {
+      var x = pos.getX(i);
+      var y = pos.getY(i);
+      var z = pos.getZ(i);
+      var yNorm = clampVal((y - bb.min.y) / spanY, 0, 1);
+      var rNorm = clampVal(Math.hypot(x - cx, z - cz) / maxR, 0, 1);
+      var occT = clampVal(yNorm * (1.0 - rw) + rNorm * rw, 0, 1);
+      var ao = lerpVal(minAO, maxAO, occT) * gain;
+      var shMix = 1.0 - occT;
+
+      var cr = ao * lerpVal(1.0, stR, shMix * 0.65);
+      var cg = ao * lerpVal(1.0, stG, shMix * 0.65);
+      var cb = ao * lerpVal(1.0, stB, shMix * 0.65);
+
+      if (existing) {
+        cols[i * 3] *= cr;
+        cols[i * 3 + 1] *= cg;
+        cols[i * 3 + 2] *= cb;
+      } else {
+        cols[i * 3] = cr;
+        cols[i * 3 + 1] = cg;
+        cols[i * 3 + 2] = cb;
+      }
+    }
+    if (!existing) {
+      geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    } else {
+      existing.needsUpdate = true;
+    }
+    return geo;
+  }
+
   function createRoundedRectShape(w, h, r) {
     var s = new THREE.Shape();
     var hw = w * 0.5;
@@ -555,9 +775,6 @@
     return s;
   }
 
-  /**
-   * 法線最大成分軸に基づくワールド実寸基準のボックス投影UV（デフォルト 1.0 UV = 1.20m）
-   */
   function applyBoxProjectedUVs(geo, metersPerUVX, metersPerUVY) {
     geo.computeVertexNormals();
     geo.computeBoundingBox();
@@ -577,15 +794,12 @@
       var az = Math.abs(norm.getZ(i));
       var u = 0, v = 0;
       if (ay >= ax && ay >= az) {
-        // 上下面：X長手 × Z奥行
         u = x * scaleX;
         v = z * scaleY;
       } else if (az >= ax) {
-        // 前後面：X長手 × Y高さ
         u = x * scaleX;
         v = y * scaleY;
       } else {
-        // 左右側面：Z奥行 × Y高さ
         u = z * scaleX;
         v = y * scaleY;
       }
@@ -623,9 +837,6 @@
     return geo;
   }
 
-  /**
-   * 複数 BufferGeometry を1つに結合する軽量マージヘルパ（Three.js r128 標準対応）
-   */
   function mergeBufferGeometriesSimple(geos) {
     var totalVerts = 0;
     var hasColor = false;
@@ -678,9 +889,6 @@
     return merged;
   }
 
-  /**
-   * カウンター前面の縦割り竹かまぼこルーバー1本分ジオメトリ（半円筒＋上下端面取り＋竹節凸リング2箇所）
-   */
   function createHalfBambooSlatGeometry(radius, height) {
     var rSegs = 14;
     var ySegs = 28;
@@ -691,7 +899,6 @@
     for (var iy = 0; iy <= ySegs; iy++) {
       var v = iy / ySegs;
       var y = (v - 0.5) * height;
-      // 上下端の面取り絞り + 2箇所の竹節リング隆起（v=0.28, v=0.74）
       var tipBevel = 1.0;
       if (v < 0.04) tipBevel = 0.72 + (v / 0.04) * 0.28;
       else if (v > 0.96) tipBevel = 0.72 + ((1.0 - v) / 0.04) * 0.28;
@@ -702,7 +909,7 @@
 
       for (var ir = 0; ir <= rSegs; ir++) {
         var u = ir / rSegs;
-        var theta = (u - 0.5) * Math.PI; // -pi/2 .. +pi/2 -> Z >= 0 手前向き半円筒
+        var theta = (u - 0.5) * Math.PI;
         var x = Math.sin(theta) * rad;
         var z = Math.cos(theta) * rad;
         positions.push(x, y, z);
@@ -729,23 +936,14 @@
     return geo;
   }
 
-  /**
-   * 5面凹型ガストロノーム・ステンレスバット（外周フランジ幅 0.022m・角R 0.035m・内深さ 0.075m・底面頂点カラーAO 0.55）
-   */
   function createRecessedHotelPanGeometry(outerW, outerD, depth, flangeW, cornerR) {
     var rings = [
-      // Ring 0: 外周下縁
       { w: outerW, d: outerD, y: -0.012, r: cornerR, ao: 0.85 },
-      // Ring 1: 外周上フランジ外縁
       { w: outerW, d: outerD, y: 0.008, r: cornerR, ao: 1.00 },
-      // Ring 2: フランジ内縁（開口上端）
       { w: outerW - flangeW * 2, d: outerD - flangeW * 2, y: 0.010, r: Math.max(0.012, cornerR - flangeW * 0.6), ao: 0.96 },
-      // Ring 3: 内壁中段
-      { w: outerW - flangeW * 2.5, d: outerD - flangeW * 2.5, y: -depth * 0.55, r: Math.max(0.010, cornerR - flangeW * 0.8), ao: 0.72 },
-      // Ring 4: 内底外周アール
-      { w: outerW - flangeW * 3.1, d: outerD - flangeW * 3.1, y: -depth, r: Math.max(0.008, cornerR - flangeW), ao: 0.56 },
-      // Ring 5: 内底中心寄り
-      { w: 0.004, d: 0.004, y: -depth, r: 0.001, ao: 0.54 }
+      { w: outerW - flangeW * 2.5, d: outerD - flangeW * 2.5, y: -depth * 0.55, r: Math.max(0.010, cornerR - flangeW * 0.8), ao: 0.70 },
+      { w: outerW - flangeW * 3.1, d: outerD - flangeW * 3.1, y: -depth, r: Math.max(0.008, cornerR - flangeW), ao: 0.52 },
+      { w: 0.004, d: 0.004, y: -depth, r: 0.001, ao: 0.50 }
     ];
 
     var segsPerCorner = 5;
@@ -776,7 +974,7 @@
         var pt = sampleRoundedPerimeter(rg.w, rg.d, rg.r, pi, ptsPerRing);
         positions.push(pt.x, rg.y, pt.z);
         colors.push(rg.ao, rg.ao, rg.ao);
-        uvs.push((pt.x / outerW) + 0.5, (pt.z / outerD) + 0.5);
+        uvs.push(pt.x / outerW + 0.5, pt.z / outerD + 0.5);
       }
     }
 
@@ -786,7 +984,6 @@
         var b = a + 1;
         var c = a + ptsPerRing;
         var d2 = c + 1;
-        // 外側→内側で上向き法線になる巻順
         indices.push(a, c, b, b, c, d2);
       }
     }
@@ -801,13 +998,92 @@
   }
 
   /**
-   * 回転体による主役お椀ジオメトリ（高台付き・48分割滑らか断面＋内面底の頂点カラーAO 0.66→1.00）
+   * 48×24分割の起伏付き敷き氷ハイトフィールド曲面（バット縁に沿って氷が盛り上がる立体ベッド）
    */
+  function createUndulatingIceBedGeometry(bedW, bedD, panCenters, panW, panD) {
+    var segX = 48;
+    var segZ = 24;
+    var geo = new THREE.PlaneGeometry(bedW, bedD, segX, segZ);
+    geo.rotateX(-Math.PI * 0.5);
+    var pos = geo.attributes.position;
+    var hw = bedW * 0.5;
+    var hd = bedD * 0.5;
+
+    for (var i = 0; i < pos.count; i++) {
+      var x = pos.getX(i);
+      var z = pos.getZ(i);
+      var edgeX = clampVal((hw - Math.abs(x)) / 0.08, 0, 1);
+      var edgeZ = clampVal((hd - Math.abs(z)) / 0.08, 0, 1);
+      var borderSkirt = Math.min(edgeX, edgeZ);
+
+      // 各バット境界に沿った氷の自然な盛り上がりリッジ
+      var ridgeBoost = 0;
+      for (var p = 0; p < panCenters.length; p++) {
+        var dx = Math.abs(x - panCenters[p].x) / (panW * 0.50);
+        var dz = Math.abs(z - panCenters[p].z) / (panD * 0.50);
+        var boxDist = Math.max(dx, dz);
+        // バット縁 (boxDist ≈ 0.92..1.25) で氷が高く寄り添い、内部はバット底へ沈む
+        if (boxDist < 0.85) {
+          ridgeBoost -= (0.85 - boxDist) * 0.042;
+        } else if (boxDist < 1.32) {
+          var collar = 1.0 - Math.abs(boxDist - 1.05) / 0.27;
+          ridgeBoost += Math.max(0, collar) * 0.028;
+        }
+      }
+
+      var crystalWave =
+        0.011 * Math.sin(x * 15.3 + z * 11.7) * Math.cos(z * 19.1 - x * 8.4) +
+        0.006 * Math.sin(x * 33.0 - z * 27.0);
+
+      var y = -0.022 + borderSkirt * (0.046 + ridgeBoost + crystalWave);
+      pos.setY(i, y);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  /**
+   * 結晶劈開面（平面スライス＋非等方ファセット変位）を持つ不規則クラッシュアイス結晶ジオメトリ（素の正十二面体を廃止）
+   */
+  function createCleavedRockIceGeometry(seedOffset) {
+    var geo = new THREE.IcosahedronGeometry(0.036, 1);
+    var planes = [
+      { nx: 0.78, ny: 0.56, nz: 0.28, cut: 0.024 },
+      { nx: -0.64, ny: 0.72, nz: -0.26, cut: 0.025 },
+      { nx: 0.22, ny: -0.86, nz: 0.46, cut: 0.021 },
+      { nx: -0.45, ny: -0.32, nz: 0.83, cut: 0.027 },
+      { nx: 0.52, ny: 0.18, nz: -0.83, cut: 0.026 }
+    ];
+    var pos = geo.attributes.position;
+    for (var i = 0; i < pos.count; i++) {
+      var x = pos.getX(i) * 1.16;
+      var y = pos.getY(i) * 0.82;
+      var z = pos.getZ(i) * 1.06;
+      var crag = 1.0 + 0.14 * Math.sin(x * 85 + y * 71 + seedOffset) * Math.cos(z * 93 - x * 61);
+      x *= crag;
+      y *= crag;
+      z *= crag;
+      for (var p = 0; p < planes.length; p++) {
+        var pl = planes[p];
+        var dot = x * pl.nx + y * pl.ny + z * pl.nz;
+        if (dot > pl.cut) {
+          var excess = dot - pl.cut;
+          x -= pl.nx * excess * 0.86;
+          y -= pl.ny * excess * 0.86;
+          z -= pl.nz * excess * 0.86;
+        }
+      }
+      pos.setXYZ(i, x, y, z);
+    }
+    var flatGeo = geo.toNonIndexed();
+    flatGeo.computeVertexNormals();
+    return flatGeo;
+  }
+
   function createCeramicBowlGroup(mats, isMainBowl, scaleFactor, innerAoMat) {
     var s = scaleFactor || 1.0;
     var group = new THREE.Group();
 
-    // 外面プロファイル（下→上で外向き法線になるよう確認）
     var outerPts = [
       new THREE.Vector2(0.00 * s, 0.00 * s),
       new THREE.Vector2(0.32 * s, 0.00 * s),
@@ -830,14 +1106,13 @@
     var outerGeo = new THREE.LatheGeometry(outerPts, 48);
     var innerGeo = new THREE.LatheGeometry(innerPts, 48);
 
-    // 見込み内面底から口縁にかけて頂点カラーAO（底 0.66 → 口縁 1.00）を付与
     var iPos = innerGeo.attributes.position;
     var iCols = new Float32Array(iPos.count * 3);
     var minY = 0.08 * s;
     var maxY = 0.55 * s;
     for (var i = 0; i < iPos.count; i++) {
       var tY = clampVal((iPos.getY(i) - minY) / Math.max(0.001, maxY - minY), 0, 1);
-      var shade = 0.66 + 0.34 * Math.pow(tY, 0.75);
+      var shade = 0.64 + 0.36 * Math.pow(tY, 0.75);
       iCols[i * 3] = shade;
       iCols[i * 3 + 1] = shade * 0.99;
       iCols[i * 3 + 2] = shade * 0.97;
@@ -856,13 +1131,11 @@
   }
 
   /**
-   * 表面張力メニスカス付き麻辣スープ水面＋薬味浮遊ディテール（輪切り赤唐辛子6・青ネギ輪切り8・白ごま12）
-   * ※文字・記号ゼロの純粋食材ディテールのみ
+   * 表面張力メニスカス付き麻辣スープ水面＋薬味浮遊ディテール（輪切り唐辛子専用果皮マテリアル適用・お椀流用ゼロ）
    */
-  function createMeniscusSoupAssembly(radius, mats, hitUserData) {
+  function createMeniscusSoupAssembly(radius, mats, chiliMat, hitUserData) {
     var root = new THREE.Group();
 
-    // 同心円メッシュ（径8×周48分割、外周が表面張力で 0.012m せり上がる）
     var rSegs = 8;
     var cSegs = 48;
     var positions = [0, 0, 0];
@@ -878,7 +1151,7 @@
         var x = Math.cos(ang) * rad;
         var z = Math.sin(ang) * rad;
         positions.push(x, meniscusY, z);
-        uvs.push(0.5 + (x / (radius * 2)), 0.5 + (z / (radius * 2)));
+        uvs.push(0.5 + x / (radius * 2), 0.5 + z / (radius * 2));
       }
     }
 
@@ -909,21 +1182,21 @@
     if (hitUserData) liquidMesh.userData = Object.assign({}, hitUserData);
     root.add(liquidMesh);
 
-    // 輪切り赤唐辛子（小トーラス 6個）
-    var chiliGeo = new THREE.TorusGeometry(0.024, 0.0075, 8, 16);
+    // 輪切り赤唐辛子（専用果皮艶＆果肉透けマテリアル chiliMat）
+    var chiliGeo = fillUniformVertexColor(new THREE.TorusGeometry(0.024, 0.0075, 8, 16), 1.0, 1.0, 1.0);
     chiliGeo.rotateX(Math.PI * 0.5);
     for (var ch = 0; ch < 6; ch++) {
       var ca = ch * 1.05 + 0.3;
       var cr = radius * (0.28 + (ch % 3) * 0.21);
-      var chili = new THREE.Mesh(chiliGeo, mats.MAT_CERAMIC_MAIN_BOWL);
+      var chili = new THREE.Mesh(chiliGeo, chiliMat);
       chili.position.set(Math.cos(ca) * cr, 0.005, Math.sin(ca) * cr);
       chili.rotation.set(0.08 * Math.sin(ch), ch * 0.7, 0.06 * Math.cos(ch));
       if (hitUserData) chili.userData = Object.assign({}, hitUserData);
       root.add(chili);
     }
 
-    // 刻み青ネギ輪切り（緑の小リング 8個）
-    var scallionGeo = new THREE.TorusGeometry(0.019, 0.0055, 8, 14);
+    // 刻み青ネギ輪切り（vertexColors 属性付与必須）
+    var scallionGeo = fillUniformVertexColor(new THREE.TorusGeometry(0.019, 0.0055, 8, 14), 0.96, 1.0, 0.95);
     scallionGeo.rotateX(Math.PI * 0.5);
     for (var sc = 0; sc < 8; sc++) {
       var sa = sc * 0.79 + 0.65;
@@ -935,8 +1208,8 @@
       root.add(grn);
     }
 
-    // 白ごま粒（極小楕円体 12個）
-    var sesameGeo = new THREE.SphereGeometry(0.0085, 8, 6);
+    // 白ごま粒（vertexColors 属性付与必須）
+    var sesameGeo = fillUniformVertexColor(new THREE.SphereGeometry(0.0085, 8, 6), 1.0, 0.98, 0.92);
     sesameGeo.scale(1.55, 0.55, 0.92);
     for (var ss = 0; ss < 12; ss++) {
       var ssa = ss * 2.39996;
@@ -951,9 +1224,6 @@
     return root;
   }
 
-  /**
-   * 厚み付きパラメトリック曲面サーフェス生成ヘルパ（青梗菜スプーン茎・縮れ葉・カール霜降り肉・蛇腹折り湯葉用）
-   */
   function buildThickParametricSurface(nx, nz, halfThick, evalFn, withVertexColor) {
     var positions = [];
     var uvs = [];
@@ -968,7 +1238,7 @@
         for (var ix = 0; ix <= nx; ix++) {
           var u = ix / nx;
           evalFn(u, v, ptOut);
-          var eps = 0.015;
+          var eps = 0.014;
           var x0 = ptOut.x, y0 = ptOut.y, z0 = ptOut.z;
           var cr = ptOut.r, cg = ptOut.g, cb = ptOut.b;
 
@@ -977,7 +1247,6 @@
           evalFn(u, Math.min(1, v + eps), ptOut);
           var bx = ptOut.x - x0, by = ptOut.y - y0, bz = ptOut.z - z0;
 
-          // 法線 = B × T または T × B
           var nxv = ty * bz - tz * by;
           var nyv = tz * bx - tx * bz;
           var nzv = tx * by - ty * bx;
@@ -985,12 +1254,13 @@
           nxv /= nLen; nyv /= nLen; nzv /= nLen;
 
           var edgeTaper = Math.sin(clampVal(u, 0.04, 0.96) * Math.PI) * Math.sin(clampVal(v, 0.04, 0.96) * Math.PI);
-          var th = halfThick * (0.45 + 0.55 * Math.sqrt(Math.max(0, edgeTaper))) * normalOffsetSign;
+          var th = halfThick * (0.46 + 0.54 * Math.sqrt(Math.max(0, edgeTaper))) * normalOffsetSign;
 
           positions.push(x0 + nxv * th, y0 + nyv * th, z0 + nzv * th);
           uvs.push(u, v);
           if (withVertexColor) {
-            colors.push(cr, cg, cb);
+            var undersideDim = normalOffsetSign < 0 ? 0.93 : 1.0;
+            colors.push(cr * undersideDim, cg * undersideDim, cb * undersideDim);
           }
         }
       }
@@ -1049,7 +1319,7 @@
   }
 
   // ============================================================================
-  // 4. 全11種具材の専用3Dジオメトリファクトリ（各具材3バリアント事前キャッシュ）
+  // 4. 全11種具材の大型化・高密度造形・頂点カラーAOファクトリ（各具材3バリアント事前キャッシュ）
   // ============================================================================
   function createIngredientMeshFactory(mats) {
     var cache = {
@@ -1066,162 +1336,169 @@
       slicedMeat: [],
       meatball: [],
       shrimpBody: [],
-      shrimpFin: null,
+      shrimpFinL: null,
+      shrimpFinR: null,
       shrimpTelson: null,
       yubaSheet: [],
-      yubaBand: null
+      yubaBand: []
     };
 
-    // --- (1) 青梗菜（チンゲンサイ）：瓢箪型スプーン断面茎(10×16)3枚＋主脈リブ隆起フリル葉(12×14) ---
+    var variantGains = [0.94, 1.00, 1.06]; // バリアント間で ±6% の自然な個体色調差
+
+    // --- (1) 青梗菜（全長 ~0.38m、肉厚瓢箪スプーン白茎＋主脈付き翡翠フリル葉＋頂点AO） ---
     (function buildQingcaiVariants() {
       for (var v = 0; v < 3; v++) {
-        var lenS = 0.165 + v * 0.012;
-        var flare = 1.0 + (v - 1) * 0.08;
-        cache.qingcaiStalk.push(
-          buildThickParametricSurface(10, 16, 0.0085, function (u, s, out) {
-            // s: 0(根元) -> 1(葉元)。瓢箪型に根元がぷっくり膨らみ中央でくびれるスプーン曲面
-            var widthProfile = (0.046 * Math.sin(s * Math.PI * 0.85 + 0.35) + 0.022 * Math.exp(-Math.pow((s - 0.22) / 0.18, 2))) * flare;
-            var cupDepth = 0.016 * (1.0 - Math.pow((u - 0.5) * 2, 2)) * (1.0 - s * 0.35);
-            out.x = -0.15 + s * lenS;
-            out.y = -0.015 + Math.sin(s * Math.PI * 0.7) * 0.024 - cupDepth;
-            out.z = (u - 0.5) * 2 * widthProfile;
-          }, false)
-        );
+        var lenS = 0.195 + v * 0.012;
+        var flare = 1.05 + (v - 1) * 0.08;
+        var stalkGeo = buildThickParametricSurface(12, 18, 0.0108, function (u, s, out) {
+          var widthProfile = (0.056 * Math.sin(s * Math.PI * 0.85 + 0.35) + 0.028 * Math.exp(-Math.pow((s - 0.22) / 0.18, 2))) * flare;
+          var cupDepth = 0.021 * (1.0 - Math.pow((u - 0.5) * 2, 2)) * (1.0 - s * 0.32);
+          out.x = -0.185 + s * lenS;
+          out.y = -0.018 + Math.sin(s * Math.PI * 0.72) * 0.028 - cupDepth;
+          out.z = (u - 0.5) * 2 * widthProfile;
+        }, false);
+        bakeVertexColorAO(stalkGeo, 0.58, 1.03, 0.28, variantGains[v], [0.92, 1.0, 0.88]);
+        cache.qingcaiStalk.push(stalkGeo);
 
-        var leafLen = 0.165 + (2 - v) * 0.012;
+        var leafLen = 0.195 + (2 - v) * 0.012;
         var rufflePhase = v * 1.4;
-        cache.qingcaiLeaf.push(
-          buildThickParametricSurface(12, 14, 0.0045, function (u, s, out) {
-            var leafW = 0.095 * Math.sin(Math.pow(s, 0.68) * Math.PI * 0.94 + 0.12);
-            var edgeDist = Math.abs(u - 0.5) * 2;
-            var midrib = Math.exp(-Math.pow(edgeDist / 0.18, 2)) * 0.010 * (1.0 - s * 0.5);
-            var frill = Math.sin(s * Math.PI * 5.0 + rufflePhase + u * 3.0) * 0.013 * Math.pow(edgeDist, 1.4);
-            var curlDown = -Math.pow(s, 1.8) * 0.026;
-            out.x = 0.005 + s * leafLen;
-            out.y = 0.010 + midrib + frill + curlDown + (1.0 - edgeDist) * 0.010;
-            out.z = (u - 0.5) * 2 * leafW;
-          }, false)
-        );
+        var leafGeo = buildThickParametricSurface(14, 16, 0.0052, function (u, s, out) {
+          var leafW = 0.116 * Math.sin(Math.pow(s, 0.68) * Math.PI * 0.94 + 0.12);
+          var edgeDist = Math.abs(u - 0.5) * 2;
+          var midrib = Math.exp(-Math.pow(edgeDist / 0.18, 2)) * 0.013 * (1.0 - s * 0.5);
+          var frill = Math.sin(s * Math.PI * 5.2 + rufflePhase + u * 3.2) * 0.017 * Math.pow(edgeDist, 1.35);
+          var curlDown = -Math.pow(s, 1.8) * 0.030;
+          out.x = 0.005 + s * leafLen;
+          out.y = 0.012 + midrib + frill + curlDown + (1.0 - edgeDist) * 0.012;
+          out.z = (u - 0.5) * 2 * leafW;
+        }, false);
+        bakeVertexColorAO(leafGeo, 0.54, 1.04, 0.34, variantGains[v], [0.78, 0.98, 0.80]);
+        cache.qingcaiLeaf.push(leafGeo);
       }
     })();
 
-    // --- (2) 白菜：反り付き白芯から扇状に広がる3層黄緑縮れ葉（頂点カラー #f7f6eb → #b4de42） ---
+    // --- (2) 白菜（全長 ~0.36m、肉厚白芯〜扇状1.3倍高周波フリル縮れ葉＋頂点AO） ---
     (function buildHakusaiVariants() {
-      for (var v = 0; v < 3; v++) {
-        var totalL = 0.29 + v * 0.018;
-        var ph = v * 1.9;
-        cache.hakusaiSheet.push(
-          buildThickParametricSurface(14, 18, 0.0075, function (u, s, out) {
-            // s=0..0.48: 厚みある白芯、s=0.48..1.0: 扇状に大きく広がる高周波3Dフリル縮れ葉
-            var fanW = lerpVal(0.056, 0.142 + v * 0.01, smoothstepLocal(0.25, 0.95, s));
-            var edge = Math.abs(u - 0.5) * 2;
-            var coreArch = (1.0 - edge * edge) * 0.014 * (1.0 - s * 0.5);
-            var crinkleAmp = smoothstepLocal(0.32, 0.95, s) * (0.010 + 0.018 * edge);
-            var crinkle =
-              Math.sin(s * 21.0 + u * 11.0 + ph) * crinkleAmp +
-              Math.cos(u * 19.0 - s * 14.0 + ph) * crinkleAmp * 0.55;
-
-            out.x = (s - 0.48) * totalL;
-            out.y = coreArch + crinkle + Math.sin(s * Math.PI) * 0.018;
-            out.z = (u - 0.5) * 2 * fanW;
-
-            // 根元純白 (#f7f6eb) -> 葉先鮮黄緑 (#b4de42)
-            var greenT = smoothstepLocal(0.34, 0.88, s + (edge * 0.14));
-            out.r = lerpVal(0.97, 0.71, greenT);
-            out.g = lerpVal(0.96, 0.87, greenT);
-            out.b = lerpVal(0.92, 0.26, greenT);
-          }, true)
-        );
-      }
       function smoothstepLocal(e0, e1, x) {
         var t = clampVal((x - e0) / (e1 - e0), 0, 1);
         return t * t * (3 - 2 * t);
       }
+      for (var v = 0; v < 3; v++) {
+        var totalL = 0.35 + v * 0.016;
+        var ph = v * 1.9;
+        var cabGeo = buildThickParametricSurface(16, 20, 0.0092, function (u, s, out) {
+          var fanW = lerpVal(0.068, 0.172 + v * 0.012, smoothstepLocal(0.24, 0.95, s));
+          var edge = Math.abs(u - 0.5) * 2;
+          var coreArch = (1.0 - edge * edge) * 0.019 * (1.0 - s * 0.48);
+          var crinkleAmp = smoothstepLocal(0.30, 0.95, s) * (0.013 + 0.024 * edge);
+          var crinkle =
+            Math.sin(s * 22.0 + u * 11.5 + ph) * crinkleAmp +
+            Math.cos(u * 19.5 - s * 14.5 + ph) * crinkleAmp * 0.58;
+
+          out.x = (s - 0.48) * totalL;
+          out.y = coreArch + crinkle + Math.sin(s * Math.PI) * 0.022;
+          out.z = (u - 0.5) * 2 * fanW;
+
+          var greenT = smoothstepLocal(0.34, 0.88, s + edge * 0.14);
+          out.r = lerpVal(0.98, 0.70, greenT);
+          out.g = lerpVal(0.97, 0.88, greenT);
+          out.b = lerpVal(0.92, 0.25, greenT);
+        }, true);
+        bakeVertexColorAO(cabGeo, 0.58, 1.04, 0.30, variantGains[v], [0.92, 0.98, 0.84]);
+        cache.hakusaiSheet.push(cabGeo);
+      }
     })();
 
-    // --- (3) 飾り切り椎茸：傘半径 0.175m・高さ 0.11m（36分割＋立体V字溝の十字飾り切り彫り込み）＋裏ひだ＋軸 ---
+    // --- (3) 飾り切り椎茸（傘半径 0.21m・十字飾り切りV字白果肉溝深さ 0.028m ＋ 頂点AO） ---
     (function buildKinokoVariants() {
       var gillPts = [
-        new THREE.Vector2(0.028, 0.032),
-        new THREE.Vector2(0.145, 0.024),
-        new THREE.Vector2(0.148, 0.030),
-        new THREE.Vector2(0.030, 0.044)
+        new THREE.Vector2(0.032, 0.038),
+        new THREE.Vector2(0.174, 0.028),
+        new THREE.Vector2(0.178, 0.036),
+        new THREE.Vector2(0.034, 0.052)
       ];
-      cache.kinokoGills = new THREE.LatheGeometry(gillPts, 32);
+      var gillGeo = new THREE.LatheGeometry(gillPts, 34);
+      bakeVertexColorAO(gillGeo, 0.55, 0.98, 0.45, 1.0, [0.95, 0.90, 0.82]);
+      cache.kinokoGills = gillGeo;
 
       for (var v = 0; v < 3; v++) {
-        var rScale = 0.175 * (0.94 + v * 0.05);
-        var hScale = 0.110 * (0.95 + ((2 - v) * 0.05));
+        var rScale = 0.210 * (0.95 + v * 0.045);
+        var hScale = 0.132 * (0.95 + (2 - v) * 0.045);
         var capPts = [
           new THREE.Vector2(0.000, hScale),
           new THREE.Vector2(rScale * 0.34, hScale * 0.98),
-          new THREE.Vector2(rScale * 0.68, hScale * 0.82),
+          new THREE.Vector2(rScale * 0.68, hScale * 0.83),
           new THREE.Vector2(rScale * 0.93, hScale * 0.50),
           new THREE.Vector2(rScale * 1.00, hScale * 0.24),
           new THREE.Vector2(rScale * 0.90, hScale * 0.10),
-          new THREE.Vector2(rScale * 0.76, hScale * 0.17)
+          new THREE.Vector2(rScale * 0.76, hScale * 0.18)
         ];
-        var capGeo = new THREE.LatheGeometry(capPts, 36);
+        var capGeo = new THREE.LatheGeometry(capPts, 40);
         var pos = capGeo.attributes.position;
         var uv = capGeo.attributes.uv;
-        var rotCut = v * 0.32;
+        var rotCut = v * 0.34;
         var cosR = Math.cos(rotCut), sinR = Math.sin(rotCut);
 
         for (var i = 0; i < pos.count; i++) {
           var px = pos.getX(i);
           var py = pos.getY(i);
           var pz = pos.getZ(i);
-          // 有機的な傘の非対称ゆらぎ
-          var asym = 1.0 + 0.05 * Math.sin(Math.atan2(pz, px) * 3 + v * 1.7);
+          var asym = 1.0 + 0.055 * Math.sin(Math.atan2(pz, px) * 3 + v * 1.7);
           px *= asym;
           pz *= asym;
 
-          // 回転座標系での立体V字断面十字飾り切り（幅 0.036m = 半幅 0.018m, 長さ ±0.105m）
           var rx = px * cosR - pz * sinR;
           var rz = px * sinR + pz * cosR;
-          if (py > hScale * 0.36) {
-            var cutA = (Math.abs(rx) < 0.021 && Math.abs(rz) < 0.105) ? (1.0 - Math.abs(rx) / 0.021) * (1.0 - Math.pow(Math.abs(rz) / 0.105, 3)) : 0;
-            var cutB = (Math.abs(rz) < 0.021 && Math.abs(rx) < 0.105) ? (1.0 - Math.abs(rz) / 0.021) * (1.0 - Math.pow(Math.abs(rx) / 0.105, 3)) : 0;
+          var cutLen = rScale * 0.64;
+          var cutHalfW = rScale * 0.125;
+          if (py > hScale * 0.34) {
+            var cutA = (Math.abs(rx) < cutHalfW && Math.abs(rz) < cutLen)
+              ? (1.0 - Math.abs(rx) / cutHalfW) * (1.0 - Math.pow(Math.abs(rz) / cutLen, 3))
+              : 0;
+            var cutB = (Math.abs(rz) < cutHalfW && Math.abs(rx) < cutLen)
+              ? (1.0 - Math.abs(rz) / cutHalfW) * (1.0 - Math.pow(Math.abs(rx) / cutLen, 3))
+              : 0;
             var groove = Math.max(cutA, cutB);
-            py -= groove * 0.022;
+            py -= groove * 0.028;
           }
           pos.setXYZ(i, px, py, pz);
-          uv.setXY(i, 0.5 + rx / (rScale * 2.05), 0.5 + rz / (rScale * 2.05));
+          uv.setXY(i, 0.5 + rx / (rScale * 2.04), 0.5 + rz / (rScale * 2.04));
         }
         capGeo.computeVertexNormals();
         uv.needsUpdate = true;
+        bakeVertexColorAO(capGeo, 0.56, 1.04, 0.25, variantGains[v], [0.96, 0.88, 0.80]);
         cache.kinokoCap.push(capGeo);
 
-        var bend = (v - 1) * 0.012;
+        var bend = (v - 1) * 0.014;
         var stemPts = [
-          new THREE.Vector2(0.000, -0.052),
-          new THREE.Vector2(0.034, -0.048),
-          new THREE.Vector2(0.040, -0.015),
-          new THREE.Vector2(0.033, 0.034),
-          new THREE.Vector2(0.000, 0.036)
+          new THREE.Vector2(0.000, -0.060),
+          new THREE.Vector2(0.040, -0.056),
+          new THREE.Vector2(0.047, -0.018),
+          new THREE.Vector2(0.039, 0.040),
+          new THREE.Vector2(0.000, 0.042)
         ];
         var stemGeo = new THREE.LatheGeometry(stemPts, 20);
         var sPos = stemGeo.attributes.position;
         for (var k = 0; k < sPos.count; k++) {
           var sy = sPos.getY(k);
-          sPos.setX(k, sPos.getX(k) + bend * (0.04 - sy) * 8.0);
+          sPos.setX(k, sPos.getX(k) + bend * (0.045 - sy) * 7.5);
         }
         stemGeo.computeVertexNormals();
+        bakeVertexColorAO(stemGeo, 0.56, 0.96, 0.20, variantGains[v], [0.95, 0.90, 0.82]);
         cache.kinokoStem.push(stemGeo);
       }
     })();
 
-    // --- (4) レンコン：外径 0.32m（半径 0.16m）× 厚さ 0.046m、外周9節くびれ波形＋中央穴1＋外周楕円穴8〜9個 ---
+    // --- (4) レンコン（外径 0.36m [半径0.18m] × 厚さ 0.052m、9節くびれ＋穴あき＋頂点AO） ---
     (function buildRenkonVariants() {
       for (var v = 0; v < 3; v++) {
         var holeCount = v === 1 ? 8 : 9;
-        var baseR = 0.156 + (v - 1) * 0.006;
+        var baseR = 0.178 + (v - 1) * 0.006;
         var shape = new THREE.Shape();
         var outerSteps = 72;
         for (var s = 0; s <= outerSteps; s++) {
           var a = (s / outerSteps) * Math.PI * 2;
-          // 蓮根特有の浅い9箇所の節くびれ波形
-          var indent = 1.0 - 0.038 * Math.cos(a * holeCount + v * 0.6) + 0.022 * Math.sin(a * 2 + v);
+          var indent = 1.0 - 0.040 * Math.cos(a * holeCount + v * 0.6) + 0.022 * Math.sin(a * 2 + v);
           var rr = baseR * indent;
           var x = Math.cos(a) * rr;
           var y = Math.sin(a) * rr;
@@ -1229,22 +1506,19 @@
           else shape.lineTo(x, y);
         }
 
-        // 中央穴1個（半径 0.024m）
         var cHole = new THREE.Path();
-        cHole.absarc(0, 0, 0.023 + v * 0.001, 0, Math.PI * 2, true);
+        cHole.absarc(0, 0, 0.026 + v * 0.001, 0, Math.PI * 2, true);
         shape.holes.push(cHole);
 
-        // 外周穴 8〜9個（半径 0.022〜0.027m、放射方向へ自然な涙滴〜楕円変形）
         for (var h = 0; h < holeCount; h++) {
           var ha = (h / holeCount) * Math.PI * 2 + v * 0.2;
           var ringDist = baseR * 0.56;
           var cx = Math.cos(ha) * ringDist;
           var cy = Math.sin(ha) * ringDist;
-          var rx = 0.025 + ((h + v) % 3) * 0.002;
-          var ry = 0.019 + (h % 2) * 0.002;
+          var rx = 0.029 + ((h + v) % 3) * 0.0022;
+          var ry = 0.022 + (h % 2) * 0.0022;
           var hPath = new THREE.Path();
           var hSegs = 18;
-          // 時計回り(CW)で穴パスを作成
           for (var hs = hSegs; hs >= 0; hs--) {
             var theta = (hs / hSegs) * Math.PI * 2;
             var lx = Math.cos(theta) * rx;
@@ -1258,11 +1532,11 @@
         }
 
         var geo = new THREE.ExtrudeGeometry(shape, {
-          depth: 0.030,
+          depth: 0.034,
           bevelEnabled: true,
           bevelSegments: 3,
-          bevelSize: 0.008,
-          bevelThickness: 0.008,
+          bevelSize: 0.009,
+          bevelThickness: 0.009,
           curveSegments: 28
         });
         geo.rotateX(-Math.PI * 0.5);
@@ -1270,206 +1544,330 @@
         var bb = geo.boundingBox;
         geo.translate(0, -(bb.min.y + bb.max.y) * 0.5, 0);
 
-        // 切り口上面にテクスチャ中心が一致するよう平面UV正規化
         var gPos = geo.attributes.position;
         var gUv = geo.attributes.uv;
         for (var ui = 0; ui < gPos.count; ui++) {
-          gUv.setXY(ui, 0.5 + gPos.getX(ui) / (baseR * 2.15), 0.5 + gPos.getZ(ui) / (baseR * 2.15));
+          gUv.setXY(ui, 0.5 + gPos.getX(ui) / (baseR * 2.14), 0.5 + gPos.getZ(ui) / (baseR * 2.14));
         }
         gUv.needsUpdate = true;
+        bakeVertexColorAO(geo, 0.62, 1.03, 0.25, variantGains[v], [0.96, 0.91, 0.84]);
         cache.renkon.push(geo);
       }
     })();
 
-    // --- (5) 木綿豆腐：0.22 × 0.145 × 0.20m 面取りブロック＋手切り木綿肌の有機変位(±0.005m) ---
+    // --- (5) 木綿豆腐（0.26 × 0.17 × 0.23m、崩し木綿断面の凹凸強化＋頂点AO） ---
     (function buildTofuVariants() {
       for (var v = 0; v < 3; v++) {
         var geo = createBeveledSlabGeometry(
-          0.22 * (0.96 + v * 0.04),
-          0.145 * (0.95 + ((2 - v) * 0.04)),
-          0.20 * (0.96 + ((v * 2) % 3) * 0.03),
-          0.028,
-          0.020,
-          0.24,
-          0.24
+          0.26 * (0.96 + v * 0.04),
+          0.17 * (0.95 + (2 - v) * 0.04),
+          0.23 * (0.96 + ((v * 2) % 3) * 0.03),
+          0.032,
+          0.022,
+          0.28,
+          0.28
         );
         var pos = geo.attributes.position;
         for (var i = 0; i < pos.count; i++) {
           var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
           var disp =
-            0.0045 * Math.sin(x * 38 + y * 29 + v * 2.1) * Math.cos(z * 35 - y * 24 + v) +
-            0.0020 * Math.sin(z * 64 + x * 52);
-          pos.setXYZ(i, x + disp, y + disp * 0.8, z - disp);
+            0.0068 * Math.sin(x * 34 + y * 27 + v * 2.1) * Math.cos(z * 32 - y * 22 + v) +
+            0.0032 * Math.sin(z * 62 + x * 48);
+          pos.setXYZ(i, x + disp, y + disp * 0.85, z - disp);
         }
         geo.computeVertexNormals();
+        bakeVertexColorAO(geo, 0.58, 1.03, 0.30, variantGains[v], [0.97, 0.93, 0.84]);
         cache.tofu.push(geo);
       }
     })();
 
-    // --- (6) 春雨：8の字・U字折り畳み半透明ストランド 7〜8本束（管半径 0.011m, 64×8分割, 0.30×0.22×0.13m） ---
-    // --- (7) 中華ちぢれ麺：12〜15周期3Dちぢれ波ストランド 8〜9本束（管半径 0.017m, 72×10分割, 0.32×0.25×0.15m） ---
+    // --- (6) 半透明春雨（18〜22本極細艶ストランドの8の字絞り束 0.37×0.27×0.15m ＋ 氷青コア頂点AO 0.68→1.02） ---
+    // --- (7) 黄金ちぢれ中華麺（18〜20本高密度ちぢれ折り畳み麺玉 0.38×0.30×0.17m ＋ 琥珀コア頂点AO 0.48→1.04） ---
     (function buildNoodleNestVariants() {
       for (var v = 0; v < 3; v++) {
+        // 春雨：18, 20, 22本、管半径 0.0074m、中央が軽く絞られた8の字春雨束シルエット
         var glassParts = [];
-        var glassStrands = 7 + (v % 2); // 7〜8本
+        var glassStrands = 18 + v * 2;
         for (var s = 0; s < glassStrands; s++) {
           var pts = [];
-          var pSteps = 26;
+          var pSteps = 28;
           var phase = (s / glassStrands) * Math.PI * 2 + v * 0.8;
-          var layerY = -0.038 + (s / (glassStrands - 1)) * 0.078;
-          for (var p = 0; p <= pSteps; p++) {
+          var sFrac = s / (glassStrands - 1);
+          var layerY = -0.058 + sFrac * 0.118;
+          var spreadZ = (sFrac - 0.5) * 0.085;
+          var rotA = (s % 5 - 2) * 0.19 + (v - 1) * 0.14;
+          for (var p = 0; p < pSteps; p++) {
             var t = (p / pSteps) * Math.PI * 2;
-            // 8の字レムニスケート＋U字折り畳み軌道
-            var rx = 0.128 * Math.cos(t + phase * 0.35) + 0.022 * Math.sin(t * 2 + s);
-            var rz = 0.088 * Math.sin(t * 2 + phase * 0.5) * 0.72 + 0.034 * Math.sin(t + phase);
-            var ry = layerY + Math.sin(t * 3 + s * 1.3) * 0.022;
-            var rotA = s * 0.42 + v * 0.5;
-            pts.push(new THREE.Vector3(
-              rx * Math.cos(rotA) - rz * Math.sin(rotA),
-              ry,
-              rx * Math.sin(rotA) + rz * Math.cos(rotA)
-            ));
+            var rx = (0.168 - (s % 4) * 0.011) * Math.cos(t + phase * 0.25) + 0.016 * Math.sin(t * 3 + s);
+            var waist = 0.52 + 0.48 * Math.pow(Math.cos(t + phase * 0.25), 2);
+            var rz = ((0.112 - (s % 3) * 0.010) * Math.sin(t * 2 + phase * 0.35) + spreadZ) * waist;
+            var ry = layerY + Math.sin(t * 3 + s * 1.1) * 0.024;
+            pts.push(
+              new THREE.Vector3(
+                rx * Math.cos(rotA) - rz * Math.sin(rotA),
+                ry,
+                rx * Math.sin(rotA) + rz * Math.cos(rotA)
+              )
+            );
           }
           var curve = new THREE.CatmullRomCurve3(pts, true);
-          glassParts.push(new THREE.TubeGeometry(curve, 64, 0.011, 8, true));
+          glassParts.push(new THREE.TubeGeometry(curve, 60, 0.0074, 8, true));
         }
-        cache.harusame.push(mergeBufferGeometriesSimple(glassParts));
+        var mergedGlass = mergeBufferGeometriesSimple(glassParts);
+        mergedGlass.computeBoundingBox();
+        var gbb = mergedGlass.boundingBox;
+        var gPos = mergedGlass.attributes.position;
+        var gCols = new Float32Array(gPos.count * 3);
+        var gMaxR = Math.max(0.01, Math.hypot((gbb.max.x - gbb.min.x) * 0.5, (gbb.max.z - gbb.min.z) * 0.5));
+        var gSpanY = Math.max(0.01, gbb.max.y - gbb.min.y);
+        for (var gi = 0; gi < gPos.count; gi++) {
+          var grNorm = clampVal(Math.hypot(gPos.getX(gi), gPos.getZ(gi)) / gMaxR, 0, 1);
+          var gyNorm = clampVal((gPos.getY(gi) - gbb.min.y) / gSpanY, 0, 1);
+          var gAo = clampVal(0.68 + 0.20 * grNorm + 0.16 * gyNorm, 0.68, 1.02) * variantGains[v];
+          var coreFade = 1.0 - grNorm;
+          gCols[gi * 3] = gAo * (1.0 - coreFade * 0.09);
+          gCols[gi * 3 + 1] = gAo * (1.0 - coreFade * 0.03);
+          gCols[gi * 3 + 2] = gAo * (1.0 + coreFade * 0.04);
+        }
+        mergedGlass.setAttribute('color', new THREE.BufferAttribute(gCols, 3));
+        cache.harusame.push(mergedGlass);
 
+        // 黄金ちぢれ中華麺：18〜20本、管半径 0.0118m、13〜16周期の3Dちぢれ波（振幅0.016m）、外寸 0.38×0.30×0.17m
         var goldParts = [];
-        var goldStrands = 8 + (v % 2); // 8〜9本
+        var goldStrands = 18 + v; // 18, 19, 20本
         for (var gs = 0; gs < goldStrands; gs++) {
           var gPts = [];
-          var gSteps = 44; // 12〜15周期の3Dちぢれ波を滑らかにサンプル
-          var crimps = 12 + ((gs + v) % 4); // 12〜15周期
+          var gSteps = 48;
+          var crimps = 13 + ((gs + v) % 4); // 13〜16周期
           var gPhase = (gs / goldStrands) * Math.PI * 2 + v * 1.1;
-          var gLayerY = -0.045 + (gs / (goldStrands - 1)) * 0.092;
-          var yaw = gs * 0.68 + v * 0.4;
+          var gsFrac = gs / (goldStrands - 1);
+          var gLayerY = -0.064 + gsFrac * 0.130;
+          var shellScale = 0.64 + 0.36 * Math.sin(gsFrac * Math.PI * 0.85 + 0.2);
+          var yaw = gs * 0.82 + v * 0.45;
           for (var gp = 0; gp < gSteps; gp++) {
             var gt = (gp / gSteps) * Math.PI * 2;
-            var baseRx = (0.126 - (gs % 3) * 0.016) * Math.cos(gt) + 0.014 * Math.cos(gt * crimps + gPhase);
-            var baseRz = (0.098 - ((gs + 1) % 3) * 0.014) * Math.sin(gt) + 0.014 * Math.sin(gt * crimps + gPhase);
-            var baseRy = gLayerY + Math.sin(gt * 2 + gPhase) * 0.024 + Math.cos(gt * crimps) * 0.009;
-            gPts.push(new THREE.Vector3(
-              baseRx * Math.cos(yaw) - baseRz * Math.sin(yaw),
-              baseRy,
-              baseRx * Math.sin(yaw) + baseRz * Math.cos(yaw)
-            ));
+            var foldWave = 0.022 * Math.sin(gt * 3 + gs);
+            var baseRx = (0.168 * shellScale - (gs % 3) * 0.012) * Math.cos(gt) + 0.016 * Math.cos(gt * crimps + gPhase) + foldWave;
+            var baseRz = (0.132 * shellScale - ((gs + 1) % 3) * 0.010) * Math.sin(gt) + 0.016 * Math.sin(gt * crimps + gPhase);
+            var baseRy = gLayerY + Math.sin(gt * 2 + gPhase) * 0.026 + Math.cos(gt * crimps + gs) * 0.012;
+            gPts.push(
+              new THREE.Vector3(
+                baseRx * Math.cos(yaw) - baseRz * Math.sin(yaw),
+                baseRy,
+                baseRx * Math.sin(yaw) + baseRz * Math.cos(yaw)
+              )
+            );
           }
           var gCurve = new THREE.CatmullRomCurve3(gPts, true);
-          goldParts.push(new THREE.TubeGeometry(gCurve, 72, 0.017, 10, true));
+          goldParts.push(new THREE.TubeGeometry(gCurve, 68, 0.0118, 8, true));
         }
-        cache.chukamen.push(mergeBufferGeometriesSimple(goldParts));
+        var mergedGold = mergeBufferGeometriesSimple(goldParts);
+        mergedGold.computeBoundingBox();
+        var mbb = mergedGold.boundingBox;
+        var mPos = mergedGold.attributes.position;
+        var mCols = new Float32Array(mPos.count * 3);
+        var mMaxR = Math.max(0.01, Math.hypot((mbb.max.x - mbb.min.x) * 0.5, (mbb.max.z - mbb.min.z) * 0.5));
+        var mSpanY = Math.max(0.01, mbb.max.y - mbb.min.y);
+        for (var mi = 0; mi < mPos.count; mi++) {
+          var rNorm = clampVal(Math.hypot(mPos.getX(mi), mPos.getZ(mi)) / mMaxR, 0, 1);
+          var yNorm = clampVal((mPos.getY(mi) - mbb.min.y) / mSpanY, 0, 1);
+          // 仕様式: ao = clamp(0.48 + 0.34 * rNorm + 0.24 * yNorm, 0.48, 1.04)
+          var ao = clampVal(0.48 + 0.34 * rNorm + 0.24 * yNorm, 0.48, 1.04) * variantGains[v];
+          var innerWarm = 1.0 - clampVal(rNorm * 0.6 + yNorm * 0.4, 0, 1);
+          mCols[mi * 3] = ao;
+          mCols[mi * 3 + 1] = ao * (1.0 - innerWarm * 0.10);
+          mCols[mi * 3 + 2] = ao * (1.0 - innerWarm * 0.22);
+        }
+        mergedGold.setAttribute('color', new THREE.BufferAttribute(mCols, 3));
+        cache.chukamen.push(mergedGold);
       }
     })();
 
-    // --- (8) 霜降り薄切り肉：C字〜ゆるい筒状にカールしつつ波打つ3Dカール肉スライス(32×12分割, 長さ0.32m, カール半径0.055m) ---
+    // --- (8) 霜降り薄切り肉（大判しゃぶしゃぶロール 38×16分割・長さ0.39〜0.43m・1.35回転スパイラル径0.135〜0.155m・脂身フリル波＋内巻きAO） ---
     (function buildCurledMeatVariants() {
       for (var v = 0; v < 3; v++) {
-        var curlR = 0.052 + v * 0.004;
+        var sliceLen = 0.39 + v * 0.02;
+        var outerCurlR = 0.068 + v * 0.005; // カール径 0.136〜0.156m
         var ph = v * 1.5;
-        cache.slicedMeat.push(
-          buildThickParametricSurface(32, 12, 0.0042, function (u, s, out) {
-            // u: 長手方向 (0.32m), s: 断面カール方向 (C字〜ゆるい筒状 215°〜250°)
-            var xBase = (u - 0.5) * 0.32;
-            var curlSpan = Math.PI * (1.22 + 0.12 * Math.sin(u * Math.PI + ph));
-            var theta = (s - 0.5) * curlSpan + Math.sin(u * Math.PI * 2.2 + ph) * 0.35;
-            var localR = curlR * (0.86 + 0.22 * Math.sin(u * Math.PI)) + Math.sin(u * 22.0 + s * 9.0 + ph) * 0.0055;
-            var ribbonWaveY = Math.sin(u * Math.PI * 2.6 + ph) * 0.022;
-            var ribbonWaveZ = Math.cos(u * Math.PI * 1.8 + ph) * 0.018;
+        var meatGeo = buildThickParametricSurface(38, 16, 0.0052, function (u, s, out) {
+          // u: 長手方向 (0.39〜0.43m), s: 1.35回転スパイラルロール (内巻き r=0.52*R -> 外巻き r=1.06*R)
+          var xBase = (u - 0.5) * sliceLen;
+          var spiralTurns = Math.PI * 2.0 * (1.30 + 0.08 * Math.sin(u * Math.PI + ph));
+          var theta = (s - 0.35) * spiralTurns + Math.sin(u * Math.PI * 2.0 + ph) * 0.28;
+          var spiralR = outerCurlR * lerpVal(0.48, 1.04, s) * (0.88 + 0.18 * Math.sin(u * Math.PI));
+          // 脂身リボン縁 (s > 0.72) のフリル波（振幅 0.012m）
+          var edgeFrill = s > 0.65 ? Math.pow((s - 0.65) / 0.35, 1.3) * 0.012 * Math.sin(u * 26.0 + ph) : 0;
+          var localR = spiralR + edgeFrill + Math.sin(u * 18.0 + s * 8.0 + ph) * 0.004;
+          var archY = Math.sin(u * Math.PI) * 0.018 + Math.sin(u * Math.PI * 2.4 + ph) * 0.014;
+          var swayZ = Math.cos(u * Math.PI * 1.7 + ph) * 0.018;
 
-            out.x = xBase;
-            out.y = Math.cos(theta) * localR - curlR * 0.35 + ribbonWaveY;
-            out.z = Math.sin(theta) * localR + ribbonWaveZ;
-          }, false)
-        );
+          out.x = xBase + edgeFrill * 0.6;
+          out.y = Math.cos(theta) * localR - outerCurlR * 0.22 + archY;
+          out.z = Math.sin(theta) * localR + swayZ;
+
+          // 内巻き部分ほど深いミオグロビン陰影 AO (0.56 -> 1.02)
+          var wrapAo = lerpVal(0.56, 1.02, clampVal(s * 0.78 + Math.sin(u * Math.PI) * 0.22, 0, 1)) * variantGains[v];
+          var innerTint = 1.0 - s;
+          out.r = wrapAo;
+          out.g = wrapAo * (1.0 - innerTint * 0.12);
+          out.b = wrapAo * (1.0 - innerTint * 0.10);
+        }, true);
+        cache.slicedMeat.push(meatGeo);
       }
     })();
 
-    // --- (9) 手ごね肉団子：SphereGeometry(0.135, 32, 24) + 3オクターブ3Dノイズ変位（振幅 ±9%） ---
+    // --- (9) 粗挽き手ごね肉団子（半径 0.162m、粗挽き凹凸強化＋立体刻み青ネギ粒＋頂点AO） ---
     (function buildMeatballVariants() {
+      var scallionBitGeo = fillUniformVertexColor(new THREE.BoxGeometry(0.026, 0.012, 0.020), 0.36, 0.92, 0.32);
       for (var v = 0; v < 3; v++) {
-        var geo = new THREE.SphereGeometry(0.135, 32, 24);
+        var geo = new THREE.SphereGeometry(0.162, 34, 26);
         var pos = geo.attributes.position;
         var seedOff = v * 9.7;
         for (var i = 0; i < pos.count; i++) {
           var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-          var oct1 = Math.sin(x * 19 + y * 17 + seedOff) * Math.cos(z * 21 - x * 15 + seedOff);
-          var oct2 = Math.sin(z * 39 - y * 33 + seedOff * 1.7) * 0.5;
-          var oct3 = Math.cos(x * 71 + z * 67 - seedOff) * 0.25;
-          var disp = 1.0 + 0.09 * ((oct1 + oct2 + oct3) / 1.75);
+          var oct1 = Math.sin(x * 18 + y * 16 + seedOff) * Math.cos(z * 20 - x * 14 + seedOff);
+          var oct2 = Math.sin(z * 36 - y * 31 + seedOff * 1.7) * 0.55;
+          var oct3 = Math.cos(x * 68 + z * 64 - seedOff) * 0.28;
+          var disp = 1.0 + 0.115 * ((oct1 + oct2 + oct3) / 1.83);
           pos.setXYZ(i, x * disp, y * disp * 0.93, z * disp);
         }
         geo.computeVertexNormals();
-        cache.meatball.push(geo);
+        bakeVertexColorAO(geo, 0.54, 1.04, 0.28, variantGains[v], [0.95, 0.84, 0.76]);
+
+        // 表面に埋め込まれた立体刻みネギ粒5個をマージ
+        var parts = [geo];
+        for (var sb = 0; sb < 5; sb++) {
+          var bit = scallionBitGeo.clone();
+          var phi = 0.55 + sb * 0.38 + v * 0.2;
+          var th = sb * 2.25 + v * 1.1;
+          var rr = 0.154;
+          bit.rotateY(th);
+          bit.rotateX(phi);
+          bit.translate(
+            Math.sin(phi) * Math.cos(th) * rr,
+            Math.cos(phi) * rr * 0.92,
+            Math.sin(phi) * Math.sin(th) * rr
+          );
+          parts.push(bit);
+        }
+        cache.meatball.push(mergeBufferGeometriesSimple(parts));
       }
     })();
 
-    // --- (10) むきエビ：C字カーブ(36×16分割, 頭0.056m→尾0.022m強テーパー)＋6節腹節リング＋背わた溝＋二股立体尾扇 ---
+    // --- (10) むき海老（現行比1.38倍：弧半径0.145〜0.155m、頭径0.076→尾0.028m強テーパー、腹節6段深溝0.145＋5条扇状透け尾扇） ---
     (function buildShrimpVariants() {
-      var finShape = createRoundedRectShape(0.068, 0.032, 0.015);
-      var finGeo = new THREE.ExtrudeGeometry(finShape, {
-        depth: 0.005,
-        bevelEnabled: true,
-        bevelSegments: 2,
-        bevelSize: 0.003,
-        bevelThickness: 0.003,
-        curveSegments: 10
-      });
-      finGeo.rotateX(-Math.PI * 0.5);
-      cache.shrimpFin = finGeo;
+      // 5本の放射鰭条（きじょう）リブを持つ扇形二股尾扇曲面（各枚 0.092 × 0.046 × 0.006m, 12×8分割）
+      function buildRibbedTailFanLobe(sideSign) {
+        var lobe = buildThickParametricSurface(12, 8, 0.0030, function (u, s, out) {
+          // u: 0(根元) -> 1(先端 0.092m), s: 0..1(扇幅 0.046m)
+          var fanW = lerpVal(0.014, 0.046, Math.pow(u, 0.72));
+          var tipRound = Math.sin(clampVal(s, 0.03, 0.97) * Math.PI) * 0.014 * u;
+          var fiveRibs = Math.sin(s * Math.PI * 5.0);
+          var ribArch = fiveRibs * fiveRibs * 0.0032 * (0.35 + 0.65 * u);
+          var cupLift = Math.pow(u, 1.4) * 0.010;
 
-      var telsonGeo = new THREE.ConeGeometry(0.009, 0.042, 8);
-      telsonGeo.rotateZ(Math.PI * 0.5);
+          out.x = u * 0.082 + tipRound;
+          out.y = ribArch + cupLift + (s - 0.5) * sideSign * 0.006 * u;
+          out.z = sideSign * (0.005 + s * fanW + u * 0.016);
+
+          var ao = lerpVal(0.76, 1.04, u);
+          out.r = ao;
+          out.g = ao * lerpVal(0.95, 0.88, u);
+          out.b = ao * lerpVal(0.94, 0.86, u);
+        }, true);
+        return lobe;
+      }
+      cache.shrimpFinL = buildRibbedTailFanLobe(1);
+      cache.shrimpFinR = buildRibbedTailFanLobe(-1);
+
+      var telsonGeo = new THREE.ConeGeometry(0.012, 0.052, 10);
+      telsonGeo.rotateZ(-Math.PI * 0.5);
+      bakeVertexColorAO(telsonGeo, 0.72, 1.02, 0.3, 1.0, [1.0, 0.85, 0.82]);
       cache.shrimpTelson = telsonGeo;
 
       for (var v = 0; v < 3; v++) {
-        var curlTotal = Math.PI * (1.26 + v * 0.10);
-        var arcR = 0.108 + (1 - v) * 0.006;
+        var curlTotal = Math.PI * (1.28 + v * 0.07); // 1.28π 〜 1.42π
+        var arcR = 0.145 + (2 - v) * 0.005; // 0.145 〜 0.155m
         var curvePts = [];
-        for (var s = 0; s <= 18; s++) {
-          var st = s / 18;
+        for (var s = 0; s <= 20; s++) {
+          var st = s / 20;
           var ang = st * curlTotal;
-          var r = arcR * (1.0 - st * 0.34);
-          curvePts.push(new THREE.Vector3(
-            Math.cos(ang) * r,
-            Math.sin(st * Math.PI) * 0.018,
-            Math.sin(ang) * r
-          ));
+          var r = arcR * (1.0 - st * 0.36);
+          curvePts.push(
+            new THREE.Vector3(
+              Math.cos(ang) * r,
+              Math.sin(st * Math.PI) * 0.024,
+              Math.sin(ang) * r
+            )
+          );
         }
         var curve = new THREE.CatmullRomCurve3(curvePts, false);
-        var bodyGeo = new THREE.TubeGeometry(curve, 36, 0.056, 16, false);
+        var bodyGeo = new THREE.TubeGeometry(curve, 44, 0.076, 20, false);
         var sPos = bodyGeo.attributes.position;
         var sUv = bodyGeo.attributes.uv;
+        var sCols = new Float32Array(sPos.count * 3);
 
         for (var k = 0; k < sPos.count; k++) {
           var u = clampVal(sUv.getX(k), 0, 1);
           var center = curve.getPointAt(u);
+          var tangent = curve.getTangentAt(u);
           var dx = sPos.getX(k) - center.x;
           var dy = sPos.getY(k) - center.y;
           var dz = sPos.getZ(k) - center.z;
 
-          // 頭側半径 0.056m -> 尾側 0.022m の強テーパー + 頭端・尾端の丸め
-          var headRound = u < 0.07 ? Math.sin((u / 0.07) * Math.PI * 0.5) : 1.0;
-          var taper = ((0.056 * (1.0 - u) + 0.022 * u) / 0.056) * (0.35 + 0.65 * headRound);
-
-          // 6節のぷっくりした腹節リング膨らみ
-          var segBulge = 1.0 + 0.085 * Math.abs(Math.sin(u * Math.PI * 6.0));
-
-          // 背側（カーブ外周方向）の浅い背わた溝
+          // 背側単位ベクトル（カーブ外周方向）と側面軸（tangent × dorsal）を構築して解剖学UV vを厳密一致させる
           var outLen = Math.hypot(center.x, center.z) || 1.0;
           var ox = center.x / outLen, oz = center.z / outLen;
-          var vLen = Math.hypot(dx, dy, dz) || 1.0;
-          var dorsalDot = (dx * ox + dz * oz) / vLen;
-          var dorsalGroove = dorsalDot > 0.62 ? (1.0 - 0.14 * Math.pow((dorsalDot - 0.62) / 0.38, 2)) : 1.0;
+          // 接線直交化
+          var tDotO = ox * tangent.x + oz * tangent.z;
+          var dox = ox - tangent.x * tDotO;
+          var doy = -tangent.y * tDotO;
+          var doz = oz - tangent.z * tDotO;
+          var dLen = Math.hypot(dox, doy, doz) || 1.0;
+          dox /= dLen; doy /= dLen; doz /= dLen;
 
-          var scaleF = taper * segBulge * dorsalGroove;
+          var sx = tangent.y * doz - tangent.z * doy;
+          var sy = tangent.z * dox - tangent.x * doz;
+          var sz = tangent.x * doy - tangent.y * dox;
+
+          var vLen = Math.hypot(dx, dy, dz) || 1.0;
+          var dorsalDot = clampVal((dx * dox + dy * doy + dz * doz) / vLen, -1, 1);
+          var sideDot = clampVal((dx * sx + dy * sy + dz * sz) / vLen, -1, 1);
+
+          // v=0,1 が背側 (dorsalDot=+1)、v=0.5 が腹側 (dorsalDot=-1)
+          var anatomicalAng = Math.atan2(sideDot, dorsalDot);
+          var vAnat = anatomicalAng / (Math.PI * 2);
+          if (vAnat < 0) vAnat += 1.0;
+          sUv.setXY(k, u, vAnat);
+
+          // 頭側半径 0.076m -> 尾側 0.028m の肉厚強テーパー + 頭端・尾端丸め
+          var headRound = u < 0.075 ? Math.sin((u / 0.075) * Math.PI * 0.5) : 1.0;
+          var taper = ((0.076 * (1.0 - u) + 0.028 * u) / 0.076) * (0.36 + 0.64 * headRound);
+
+          // 6節の深い腹節くびれ溝（深さ 0.145）
+          var segWave = Math.abs(Math.sin(u * Math.PI * 6.0));
+          var segBulge = 1.0 - 0.145 * (1.0 - segWave) + 0.045 * segWave;
+
+          // 背わた溝（深さ 0.16）および腹側のわずかな凹み
+          var dorsalGroove = dorsalDot > 0.60 ? (1.0 - 0.16 * Math.pow((dorsalDot - 0.60) / 0.40, 2)) : 1.0;
+          var ventralConcave = dorsalDot < -0.62 ? (1.0 - 0.07 * Math.pow((-dorsalDot - 0.62) / 0.38, 2)) : 1.0;
+
+          var scaleF = taper * segBulge * dorsalGroove * ventralConcave;
           sPos.setXYZ(
             k,
             center.x + dx * scaleF,
-            center.y + dy * scaleF * 1.06,
+            center.y + dy * scaleF * 1.08,
             center.z + dz * scaleF
           );
+
+          // 腹節くびれ溝底と腹面下部に頂点カラーAO (0.68 -> 1.03) を焼き込み弾力を強調
+          var grooveAo = lerpVal(0.68, 1.03, clampVal(segWave * 0.62 + (sideDot * 0.5 + 0.5) * 0.22 + (dorsalDot * 0.5 + 0.5) * 0.16, 0, 1)) * variantGains[v];
+          sCols[k * 3] = grooveAo;
+          sCols[k * 3 + 1] = grooveAo * lerpVal(0.90, 1.0, segWave);
+          sCols[k * 3 + 2] = grooveAo * lerpVal(0.88, 1.0, segWave);
         }
+        sUv.needsUpdate = true;
+        bodyGeo.setAttribute('color', new THREE.BufferAttribute(sCols, 3));
         bodyGeo.computeVertexNormals();
 
         var tailEnd = curve.getPointAt(1.0);
@@ -1479,30 +1877,30 @@
       }
     })();
 
-    // --- (11) 折り湯葉：3段アコーディオン蛇腹折り畳み形状(38×10分割 S字多層シート 0.27×0.17×0.11m)＋中央湯葉帯 ---
+    // --- (11) 折り湯葉（0.32 × 0.20 × 0.13m、4段アコーディオン蛇腹折り畳み＋中央湯葉帯＋頂点AO） ---
     (function buildYubaVariants() {
-      cache.yubaBand = createBeveledSlabGeometry(0.048, 0.112, 0.178, 0.016, 0.008, 0.3, 0.3);
-
       for (var v = 0; v < 3; v++) {
-        var w = 0.265 + (v - 1) * 0.012;
-        var d = 0.168 + ((2 - v) * 0.008);
-        var h = 0.095 + v * 0.006;
-        cache.yubaSheet.push(
-          buildThickParametricSurface(38, 10, 0.0048, function (u, s, out) {
-            // 3段S字アコーディオン折り返し（t = u * 3 段）
-            var folds = 3.0;
-            var phaseT = u * folds * Math.PI;
-            // 各段で前後に大きく往復しつつ上へ積層する蛇腹断面
-            var waistPinch = 1.0 - 0.18 * Math.exp(-Math.pow((Math.cos(phaseT)) / 0.45, 2));
-            var xFold = Math.cos(phaseT) * (w * 0.46) * (0.90 + 0.10 * Math.sin(s * Math.PI));
-            var yFold = (u - 0.5) * h + Math.sin(phaseT * 2) * 0.007;
-            var zFold = (s - 0.5) * d * waistPinch + Math.sin(u * 16 + v) * 0.006;
+        var bandGeo = createBeveledSlabGeometry(0.056, 0.134, 0.212, 0.018, 0.009, 0.34, 0.34);
+        bakeVertexColorAO(bandGeo, 0.60, 1.02, 0.25, variantGains[v], [0.97, 0.91, 0.80]);
+        cache.yubaBand.push(bandGeo);
 
-            out.x = xFold;
-            out.y = yFold;
-            out.z = zFold;
-          }, false)
-        );
+        var w = 0.318 + (v - 1) * 0.012;
+        var d = 0.200 + (2 - v) * 0.008;
+        var h = 0.124 + v * 0.006;
+        var yubaGeo = buildThickParametricSurface(44, 12, 0.0052, function (u, s, out) {
+          var folds = 4.0; // 4段アコーディオンひだ
+          var phaseT = u * folds * Math.PI;
+          var waistPinch = 1.0 - 0.19 * Math.exp(-Math.pow(Math.cos(phaseT) / 0.45, 2));
+          var xFold = Math.cos(phaseT) * (w * 0.47) * (0.90 + 0.10 * Math.sin(s * Math.PI));
+          var yFold = (u - 0.5) * h + Math.sin(phaseT * 2) * 0.007;
+          var zFold = (s - 0.5) * d * waistPinch + Math.sin(u * 18 + v) * 0.007;
+
+          out.x = xFold;
+          out.y = yFold;
+          out.z = zFold;
+        }, false);
+        bakeVertexColorAO(yubaGeo, 0.56, 1.03, 0.28, variantGains[v], [0.97, 0.90, 0.78]);
+        cache.yubaSheet.push(yubaGeo);
       }
     })();
 
@@ -1513,7 +1911,6 @@
       var g = new THREE.Group();
 
       if (id === 'qingcai') {
-        // 瓢箪型スプーン白緑茎3枚抱き合わせ＋主脈付き濃緑フリル葉3枚
         for (var i = 0; i < 3; i++) {
           var sub = new THREE.Group();
           var vi = (v + i) % 3;
@@ -1527,15 +1924,14 @@
           var spreadAng = (i - 1) * 0.44 + (v - 1) * 0.06;
           sub.rotation.y = spreadAng;
           sub.rotation.x = (i - 1) * 0.10;
-          sub.rotation.z = (i === 1 ? 0.09 : -0.04);
-          sub.position.set(i === 1 ? -0.012 : 0, i === 1 ? 0.014 : 0, (i - 1) * 0.024);
+          sub.rotation.z = i === 1 ? 0.09 : -0.04;
+          sub.position.set(i === 1 ? -0.014 : 0, i === 1 ? 0.016 : 0, (i - 1) * 0.028);
           g.add(sub);
         }
       } else if (id === 'hakusai') {
-        // 3層重ねの反り付き白芯〜扇状黄緑縮れ葉
         for (var hc = 0; hc < 3; hc++) {
           var sheet = new THREE.Mesh(cache.hakusaiSheet[(v + hc) % 3], mats.MAT_ORGANIC_CABBAGE);
-          sheet.position.set(hc * 0.008 - 0.01, hc * 0.019 - 0.016, (hc - 1) * 0.014);
+          sheet.position.set(hc * 0.010 - 0.012, hc * 0.022 - 0.018, (hc - 1) * 0.016);
           sheet.rotation.set((hc - 1) * 0.07, (hc - 1) * 0.18 + (v - 1) * 0.06, hc * 0.05);
           sheet.scale.setScalar(1.0 - hc * 0.07);
           sheet.castShadow = true;
@@ -1573,12 +1969,14 @@
         goldNest.receiveShadow = true;
         g.add(goldNest);
       } else if (id === 'sliced_meat') {
+        // 2〜3枚の太巻き霜降りロール肉が斜めに抱き合う大ぶり塊（外寸約 0.42 × 0.26 × 0.16m）
         var sliceCount = v === 1 ? 2 : 3;
         for (var sm = 0; sm < sliceCount; sm++) {
           var mSlice = new THREE.Mesh(cache.slicedMeat[(v + sm) % 3], mats.MAT_ORGANIC_MEAT);
-          mSlice.position.set((sm - 1) * 0.018, sm * 0.024 - 0.015, (sm - 0.8) * 0.028);
-          mSlice.rotation.set(sm * 0.14 - 0.08, (sm - 1) * 0.34 + (v - 1) * 0.1, sm * 0.07);
-          mSlice.scale.setScalar(1.0 - sm * 0.06);
+          var cOff = sm - (sliceCount - 1) * 0.5;
+          mSlice.position.set(cOff * 0.024, sm * 0.028 - 0.014, cOff * 0.056);
+          mSlice.rotation.set(sm * 0.16 - 0.08, cOff * 0.28 + (v - 1) * 0.08, sm * 0.08);
+          mSlice.scale.setScalar(1.0 - sm * 0.05);
           mSlice.castShadow = true;
           mSlice.receiveShadow = true;
           g.add(mSlice);
@@ -1596,33 +1994,29 @@
         sb.receiveShadow = true;
         g.add(sb);
 
-        // 尾端の鮮やかな二股立体尾扇＋中央尾突起
+        // 尾端の5条放射鰭条リブ付き透け尾扇（専用 MAT_ORGANIC_SHRIMP_TAIL・肉流用ゼロ）
         var tailInfo = sGeo.userData;
         var tailGroup = new THREE.Group();
         tailGroup.position.copy(tailInfo.tailEnd);
         tailGroup.rotation.y = tailInfo.tailYaw;
 
-        var finL = new THREE.Mesh(cache.shrimpFin, mats.MAT_ORGANIC_MEAT);
-        finL.position.set(0.024, 0.002, 0.015);
-        finL.rotation.y = -0.38;
-        finL.rotation.x = 0.15;
+        var finL = new THREE.Mesh(cache.shrimpFinL, mats.MAT_ORGANIC_SHRIMP_TAIL);
+        finL.position.set(-0.004, 0.001, 0.002);
         finL.castShadow = true;
 
-        var finR = new THREE.Mesh(cache.shrimpFin, mats.MAT_ORGANIC_MEAT);
-        finR.position.set(0.024, 0.002, -0.015);
-        finR.rotation.y = 0.38;
-        finR.rotation.x = -0.15;
+        var finR = new THREE.Mesh(cache.shrimpFinR, mats.MAT_ORGANIC_SHRIMP_TAIL);
+        finR.position.set(-0.004, 0.001, -0.002);
         finR.castShadow = true;
 
-        var telson = new THREE.Mesh(cache.shrimpTelson, mats.MAT_ORGANIC_MEAT);
+        var telson = new THREE.Mesh(cache.shrimpTelson, mats.MAT_ORGANIC_SHRIMP_TAIL);
         telson.position.set(0.022, 0.004, 0);
 
         tailGroup.add(finL, finR, telson);
         g.add(tailGroup);
       } else if (id === 'yuba') {
         var ySheet = new THREE.Mesh(cache.yubaSheet[v], mats.MAT_ORGANIC_YUBA);
-        var yBand = new THREE.Mesh(cache.yubaBand, mats.MAT_ORGANIC_YUBA);
-        yBand.scale.set(0.95, 0.92, 0.92);
+        var yBand = new THREE.Mesh(cache.yubaBand[v], mats.MAT_ORGANIC_YUBA);
+        yBand.scale.set(0.95, 0.93, 0.93);
         ySheet.castShadow = true;
         ySheet.receiveShadow = true;
         yBand.castShadow = true;
@@ -1637,14 +2031,13 @@
   }
 
   // ============================================================================
-  // 5. 主人公3Dキャラクターリグ（首・耳・鼻・前髪房・胸当てストラップ・カフス袖＆親指付き手）
+  // 5. 主人公3Dキャラクターリグ
   // ============================================================================
   function createProtagonistRig(mats) {
     var root = new THREE.Group();
     var bodyPivot = new THREE.Group();
     root.add(bodyPivot);
 
-    // 胴体（紺色シャツ、回転体）
     var torsoPts = [
       new THREE.Vector2(0.00, 0.00),
       new THREE.Vector2(0.36, 0.00),
@@ -1658,7 +2051,6 @@
     torsoMesh.receiveShadow = true;
     bodyPivot.add(torsoMesh);
 
-    // 首メッシュ（LatheGeometry 20分割）
     var neckPts = [
       new THREE.Vector2(0.00, 0.82),
       new THREE.Vector2(0.115, 0.82),
@@ -1671,12 +2063,9 @@
     neckMesh.receiveShadow = true;
     bodyPivot.add(neckMesh);
 
-    // エプロン下胴巻き＋胸当てビブ＋首掛けストラップ＋後ろ腰結び紐
     var apronSkirtGeo = new THREE.CylinderGeometry(0.348, 0.395, 0.56, 28, 1, false, -Math.PI * 0.42, Math.PI * 0.84);
     var apronSkirt = new THREE.Mesh(apronSkirtGeo, mats.MAT_FABRIC_APRON);
     apronSkirt.position.y = 0.29;
-    apronSkirt.rotation.y = -Math.PI * 0.5; // +Z 前面へ向ける（Three.js Cylinder theta=0 は +Z なので補正）
-    apronSkirt.rotation.y = 0;
     apronSkirt.castShadow = true;
     apronSkirt.receiveShadow = true;
     bodyPivot.add(apronSkirt);
@@ -1716,7 +2105,6 @@
     tieR.rotation.z = -0.32;
     bodyPivot.add(tieL, tieR);
 
-    // 頭部ピボット
     var headPivot = new THREE.Group();
     headPivot.position.set(0, 1.14, 0);
     bodyPivot.add(headPivot);
@@ -1728,7 +2116,6 @@
     headMesh.receiveShadow = true;
     headPivot.add(headMesh);
 
-    // 左右の丸耳＋立体的な小鼻
     var earGeo = new THREE.SphereGeometry(0.062, 16, 14);
     earGeo.scale(0.55, 1.05, 0.82);
     var leftEar = new THREE.Mesh(earGeo, mats.MAT_PROTAGONIST_SKIN);
@@ -1745,7 +2132,6 @@
     noseMesh.castShadow = true;
     headPivot.add(leftEar, rightEar, noseMesh);
 
-    // 髪ドーム＋額にかかる立体前髪房（4房のテーパー曲面）＋後頭部の丸み束
     var hairGeo = new THREE.SphereGeometry(0.304, 32, 24, 0, Math.PI * 2, 0, Math.PI * 0.64);
     var hairMesh = new THREE.Mesh(hairGeo, mats.MAT_PROTAGONIST_HAIR);
     hairMesh.rotation.x = -0.24;
@@ -1789,7 +2175,6 @@
       headPivot.add(bangMesh);
     }
 
-    // 目・瞳・眉
     var eyeWhiteGeo = new THREE.SphereGeometry(0.056, 20, 16);
     eyeWhiteGeo.scale(1.0, 1.15, 0.55);
     var pupilGeo = new THREE.SphereGeometry(0.030, 16, 14);
@@ -1813,7 +2198,6 @@
 
     headPivot.add(leftEye, rightEye, leftPupil, rightPupil, leftBrow, rightBrow);
 
-    // 口
     var mouthCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.075, 0.02, 0),
       new THREE.Vector3(0.0, -0.028, 0.01),
@@ -1823,7 +2207,6 @@
     mouthMesh.position.set(0, -0.092, 0.266);
     headPivot.add(mouthMesh);
 
-    // 冷や汗粒メッシュ（最大7粒）
     var sweatDrops = [];
     var sweatPts = [
       new THREE.Vector2(0.00, -0.028),
@@ -1849,14 +2232,13 @@
       sweatDrops.push({ mesh: drop, basePos: sweatAnchors[sw].slice(), phase: sw * 0.9 });
     }
 
-    // 袖の膨らみと折り返しカフス付き腕（LatheGeometry 20分割）＋親指が分かれたミトン型立体手メッシュ
     var sleevePts = [
       new THREE.Vector2(0.000, -0.33),
       new THREE.Vector2(0.068, -0.33),
-      new THREE.Vector2(0.074, -0.30), // 折り返しカフス下段
-      new THREE.Vector2(0.074, -0.255), // 折り返しカフス上段
-      new THREE.Vector2(0.064, -0.245), // カフスくびれ
-      new THREE.Vector2(0.084, -0.15), // 袖の自然な膨らみ
+      new THREE.Vector2(0.074, -0.30),
+      new THREE.Vector2(0.074, -0.255),
+      new THREE.Vector2(0.064, -0.245),
+      new THREE.Vector2(0.084, -0.15),
       new THREE.Vector2(0.078, -0.02),
       new THREE.Vector2(0.000, 0.01)
     ];
@@ -1983,18 +2365,31 @@
   }
 
   // ============================================================================
-  // 6. メイン3Dシーン構築・5側面刷新・インタラクション・レンダリングループ
+  // 6. 視覚構図補正カメラフレーミング表（stateTable.js 無改変のまま全画面比率で右端切れ解消）
+  // ============================================================================
+  var VISUAL_CAMERA_FRAMING = {
+    STAGE_1_VEG: { posX: -1.18, posY: 2.66, posZ: 5.18, lookX: -1.02, lookY: 0.92, lookZ: -0.06, fov: 45 },
+    STAGE_2_MEAT_NOODLE: { posX: 0.22, posY: 2.70, posZ: 5.15, lookX: 0.20, lookY: 0.96, lookZ: -0.04, fov: 45 },
+    STAGE_3_CHECKOUT: { posX: 2.15, posY: 2.60, posZ: 5.05, lookX: 2.38, lookY: 1.04, lookZ: 0.08, fov: 44 },
+    STATE_END_MODEST_RELIEF: { posX: 2.08, posY: 2.48, posZ: 4.78, lookX: 2.32, lookY: 0.98, lookZ: 0.12, fov: 43 },
+    STATE_END_MID_SHIVER: { posX: 2.12, posY: 2.58, posZ: 4.98, lookX: 2.36, lookY: 1.06, lookZ: 0.10, fov: 44 },
+    STATE_END_EXTREME_TREMOR: { posX: 1.98, posY: 2.78, posZ: 5.42, lookX: 2.22, lookY: 1.15, lookZ: 0.08, fov: 45 },
+    STATE_FAIL_OVERLOAD_COLLAPSE: { posX: 0.22, posY: 2.60, posZ: 4.65, lookX: 0.16, lookY: 0.72, lookZ: 0.35, fov: 44 }
+  };
+
+  // ============================================================================
+  // 7. メイン3Dシーン構築・夜市外周ウィング・インタラクション・レンダリングループ
   // ============================================================================
   function initApp() {
     var container = document.getElementById('game-root');
     if (!container) return;
 
     var scene = new THREE.Scene();
-    // 近景(0〜5.5m)は一切霞ませず遠景(5.5〜21.0m)のみ夜の空気へ溶け込ませる線形フォグ
-    scene.fog = new THREE.Fog(0x090c18, 5.5, 21.0);
+    // 0〜12.5m の屋台本体・左右夜市ウィング・客席は一切霞ませず、12.5〜36.0m の遠景屋台列のみ夜の空気遠近へ溶け込ませる
+    scene.fog = new THREE.Fog(0x141b30, 12.5, 36.0);
 
-    var camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 70);
-    camera.position.set(-2.05, 2.55, 4.55);
+    var initAspect = window.innerWidth / Math.max(1, window.innerHeight);
+    var camera = new THREE.PerspectiveCamera(45, initAspect, 0.1, 75);
 
     var renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     renderer.setSize(window.innerWidth, window.innerHeight);
@@ -2007,13 +2402,12 @@
       renderer.outputEncoding = THREE.sRGBEncoding;
     }
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.02;
+    renderer.toneMappingExposure = 1.08;
     container.appendChild(renderer.domElement);
 
-    // テクスチャ＆マテリアル生成
+    var tCold0 = performance.now();
     var texSets = TX.createAllTextureSets();
 
-    // 屋台IBL環境マップ（PMREMGenerator -> scene.environment）
     var pmremGenerator = new THREE.PMREMGenerator(renderer);
     if (pmremGenerator.compileEquirectangularShader) {
       pmremGenerator.compileEquirectangularShader();
@@ -2023,10 +2417,11 @@
     renderer.setRenderTarget(null);
     pmremGenerator.dispose();
     texSets.stallEnvEquirect.dispose();
+    var coldStartMs = performance.now() - tCold0;
 
     var mats = createAllMaterials(texSets);
 
-    // 頂点カラーAO対応の専用クローンマテリアル（InstancedMeshと非共有にし r128 シェーダ競合を防止）
+    // InstancedMesh / 頂点カラーAO対応クローンマテリアル群（シェーダ #ifdef USE_INSTANCING 競合を完全回避）
     var bowlInnerAoMat = mats.MAT_CERAMIC_IVORY.clone();
     bowlInnerAoMat.vertexColors = true;
     bowlInnerAoMat.name = 'MAT_CERAMIC_IVORY_INNER_AO';
@@ -2039,38 +2434,58 @@
     var bambooLouverInstMat = mats.MAT_WOOD_BAMBOO.clone();
     bambooLouverInstMat.name = 'MAT_WOOD_BAMBOO_LOUVER_INST';
 
+    var chiliSliceMat = mats.MAT_ORGANIC_SHRIMP_TAIL.clone();
+    chiliSliceMat.color = new THREE.Color(0xc82214);
+    chiliSliceMat.opacity = 0.98;
+    chiliSliceMat.transmission = 0.16;
+    chiliSliceMat.name = 'MAT_ORGANIC_CHILI_SLICE';
+    applyOrganicSubsurfaceShader(chiliSliceMat, 0xff3b1f, 0.42, 2.2, 0.36);
+
+    var panInnerAoMat = mats.MAT_CONTACT_AO.clone();
+    panInnerAoMat.opacity = 0.62;
+    panInnerAoMat.fog = false;
+    panInnerAoMat.toneMapped = false;
+    panInnerAoMat.name = 'MAT_PAN_INNER_AO';
+
     var buildIngredientMesh = createIngredientMeshFactory(mats);
     var dummy = new THREE.Object3D();
 
-    // 1. 夜空ドーム
-    var skyDome = new THREE.Mesh(new THREE.SphereGeometry(46, 32, 24), mats.MAT_SKY_GRADIENT);
+    // 1. 夜空ドーム（天頂は深い群青 #060a16 を維持しつつ、遠景屋台列の背後に夜市の温かな宵色ほの明かりが覗く）
+    var skyDome = new THREE.Mesh(new THREE.SphereGeometry(48, 32, 24), mats.MAT_SKY_GRADIENT);
+    skyDome.scale.set(1.0, 0.36, 1.0);
+    skyDome.position.y = 2.2;
     scene.add(skyDome);
 
-    // 2. 光源再設計（明暗の幅 5%〜95%、斜め逆光寄りキーライト、第2シャドウ付き暖色スポット、距離制限フィル）
-    var hemiLight = new THREE.HemisphereLight(0xb8c8e8, 0x120c10, 0.22);
+    // 2. 光源設計（暗部 5%〜12% の締まりを維持しながら、画面左右端と屋台外周の黒潰れを解消）
+    var hemiLight = new THREE.HemisphereLight(0xc6d8f6, 0x2c201c, 0.38);
     scene.add(hemiLight);
 
-    var keyLight = new THREE.DirectionalLight(0xffdfb8, 1.68);
-    keyLight.position.set(-2.6, 5.9, 2.2);
-    keyLight.target.position.set(0.25, 0.0, 0.15);
+    var keyLight = new THREE.DirectionalLight(0xffe2be, 1.62);
+    keyLight.position.set(-2.4, 6.1, 2.5);
+    keyLight.target.position.set(0.15, 0.0, 0.10);
     scene.add(keyLight.target);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.width = 2048;
     keyLight.shadow.mapSize.height = 2048;
     keyLight.shadow.camera.near = 0.8;
-    keyLight.shadow.camera.far = 14.5;
-    keyLight.shadow.camera.left = -4.8;
-    keyLight.shadow.camera.right = 5.2;
-    keyLight.shadow.camera.top = 3.5;
-    keyLight.shadow.camera.bottom = -2.6;
-    keyLight.shadow.bias = -0.00015;
+    keyLight.shadow.camera.far = 15.5;
+    keyLight.shadow.camera.left = -6.0;
+    keyLight.shadow.camera.right = 6.2;
+    keyLight.shadow.camera.top = 4.0;
+    keyLight.shadow.camera.bottom = -3.0;
+    keyLight.shadow.bias = -0.00008;
     if ('normalBias' in keyLight.shadow) {
-      keyLight.shadow.normalBias = 0.016;
+      keyLight.shadow.normalBias = 0.0045; // ピーターパン影浮き解消
     }
     scene.add(keyLight);
 
+    // 夜空月光リムライト（背面斜め上から屋台外郭・垂木・隣屋台の庇・銅鍋の輪郭を夜空から分離）
+    var skyRimLight = new THREE.DirectionalLight(0x7aa4e8, 0.44);
+    skyRimLight.position.set(4.8, 6.5, -6.0);
+    scene.add(skyRimLight);
+
     // 会計・厨房側を照らす第2シャドウ付き暖色スポットライト
-    var checkoutWarmSpot = new THREE.SpotLight(0xff9c44, 1.38, 11.0, 0.68, 0.65, 1.5);
+    var checkoutWarmSpot = new THREE.SpotLight(0xff9c44, 1.36, 12.0, 0.70, 0.65, 1.45);
     checkoutWarmSpot.position.set(2.35, 3.45, 1.25);
     checkoutWarmSpot.target.position.set(2.30, 0.05, 0.20);
     scene.add(checkoutWarmSpot.target);
@@ -2078,41 +2493,88 @@
     checkoutWarmSpot.shadow.mapSize.width = 1024;
     checkoutWarmSpot.shadow.mapSize.height = 1024;
     checkoutWarmSpot.shadow.camera.near = 0.5;
-    checkoutWarmSpot.shadow.camera.far = 8.5;
-    checkoutWarmSpot.shadow.bias = -0.0002;
+    checkoutWarmSpot.shadow.camera.far = 9.0;
+    checkoutWarmSpot.shadow.bias = -0.00012;
+    if ('normalBias' in checkoutWarmSpot.shadow) {
+      checkoutWarmSpot.shadow.normalBias = 0.005;
+    }
     scene.add(checkoutWarmSpot);
 
-    // 局所フィルライト（冷蔵ショーケース Stage 1 / Stage 2 各2.5m限定）
-    var coolCaseLight1 = new THREE.PointLight(0xc8ebff, 0.52, 2.5, 2);
-    coolCaseLight1.position.set(-2.15, 0.92, -0.25);
+    // 屋台外側左右の夜市提灯プールライト2基（画面左右端・石畳・木箱・隣屋台・竹籠を温かく照らす）
+    var leftExteriorWarmLight = new THREE.PointLight(0xffa44e, 1.15, 13.5, 1.4);
+    leftExteriorWarmLight.position.set(-5.65, 2.35, -1.65);
+    scene.add(leftExteriorWarmLight);
+
+    var rightExteriorWarmLight = new THREE.PointLight(0xff9e46, 1.12, 13.5, 1.4);
+    rightExteriorWarmLight.position.set(5.75, 2.35, -1.65);
+    scene.add(rightExteriorWarmLight);
+
+    // 冷蔵ショーケース冷光ハイライト（距離・減衰改善）
+    var coolCaseLight1 = new THREE.PointLight(0xc8ebff, 0.66, 3.6, 1.5);
+    coolCaseLight1.position.set(-2.15, 0.94, -0.25);
     scene.add(coolCaseLight1);
 
-    var coolCaseLight2 = new THREE.PointLight(0xc8ebff, 0.52, 2.5, 2);
-    coolCaseLight2.position.set(0.15, 0.92, -0.25);
+    var coolCaseLight2 = new THREE.PointLight(0xc8ebff, 0.66, 3.6, 1.5);
+    coolCaseLight2.position.set(0.14, 0.94, -0.25);
     scene.add(coolCaseLight2);
 
-    // 銅鍋コンロ下の赤熱炭火グロウ
-    var stoveEmberLight = new THREE.PointLight(0xff4d1a, 0.65, 1.6, 2);
-    stoveEmberLight.position.set(0.96, -0.22, -1.42);
+    // 銅鍋コンロ下の赤熱炭火グロウ（鍋の新座標 (0.66, -1.46) に同期）
+    var stoveEmberLight = new THREE.PointLight(0xff4d1a, 0.68, 1.7, 1.8);
+    stoveEmberLight.position.set(0.66, -0.22, -1.46);
     scene.add(stoveEmberLight);
 
-    // 客席遠景の柔らかな提灯バウンス灯（近景暗部を潰さない遠距離配置）
-    var alleyLanternGlow = new THREE.PointLight(0xff9438, 0.62, 7.5, 2);
-    alleyLanternGlow.position.set(-0.6, 2.05, -5.0);
+    // 路地奥客席の提灯バウンス灯
+    var alleyLanternGlow = new THREE.PointLight(0xff9438, 0.96, 15.0, 1.4);
+    alleyLanternGlow.position.set(-0.3, 2.35, -5.2);
     scene.add(alleyLanternGlow);
 
     // 非言語ナビゲーション用誘導ライト
-    var affordanceGlowLight = new THREE.PointLight(0xffcb6b, 0.72, 2.6, 2);
+    var affordanceGlowLight = new THREE.PointLight(0xffcb6b, 0.72, 2.8, 1.8);
     affordanceGlowLight.position.set(0.15, 1.55, 0.72);
     scene.add(affordanceGlowLight);
 
-    // 3. 地面（1024×1024 テラゾー石材スラブ床）
-    var floorGeo = new THREE.PlaneGeometry(34, 28, 1, 1);
-    floorGeo.rotateX(-Math.PI * 0.5);
-    var floorMesh = new THREE.Mesh(floorGeo, mats.MAT_FLOOR_TERRAZZO);
-    floorMesh.position.y = -0.95;
-    floorMesh.receiveShadow = true;
-    scene.add(floorMesh);
+    // ========================================================================
+    // 3. 地面2層分離：屋台内テラゾー土間スラブ（縁石付き y_top=-0.90）＋外周の濡れた夜市石畳通り（y=-0.96）
+    // ========================================================================
+    var stallFloorY = -0.90;
+    var alleyFloorY = -0.96;
+
+    var alleyStreetGeo = new THREE.PlaneGeometry(42, 34, 1, 1);
+    alleyStreetGeo.rotateX(-Math.PI * 0.5);
+    var alleyStreetMesh = new THREE.Mesh(alleyStreetGeo, mats.MAT_ALLEY_FLAGSTONE);
+    alleyStreetMesh.position.set(0.10, alleyFloorY, -4.20);
+    alleyStreetMesh.receiveShadow = true;
+    scene.add(alleyStreetMesh);
+
+    var stallTerrazzoSlab = new THREE.Mesh(
+      createBeveledSlabGeometry(10.5, 0.06, 4.6, 0.10, 0.016, 3.2, 2.3),
+      mats.MAT_FLOOR_TERRAZZO
+    );
+    stallTerrazzoSlab.position.set(0.10, -0.93, -0.65);
+    stallTerrazzoSlab.receiveShadow = true;
+    scene.add(stallTerrazzoSlab);
+
+    // 土間外周の面取り御影石縁石（curb）
+    var curbGraniteMat = mats.MAT_FLOOR_TERRAZZO.clone();
+    curbGraniteMat.color = new THREE.Color(0xc8c4be);
+    curbGraniteMat.name = 'MAT_GRANITE_CURB';
+
+    var curbFBGeo = createBeveledSlabGeometry(10.66, 0.072, 0.14, 0.03, 0.014, 2.4, 0.6);
+    var curbFront = new THREE.Mesh(curbFBGeo, curbGraniteMat);
+    curbFront.position.set(0.10, -0.924, 1.66);
+    curbFront.receiveShadow = true;
+    var curbBack = new THREE.Mesh(curbFBGeo, curbGraniteMat);
+    curbBack.position.set(0.10, -0.924, -2.96);
+    curbBack.receiveShadow = true;
+
+    var curbLRGeo = createBeveledSlabGeometry(0.14, 0.072, 4.50, 0.03, 0.014, 0.6, 2.4);
+    var curbLeft = new THREE.Mesh(curbLRGeo, curbGraniteMat);
+    curbLeft.position.set(-5.16, -0.924, -0.65);
+    curbLeft.receiveShadow = true;
+    var curbRight = new THREE.Mesh(curbLRGeo, curbGraniteMat);
+    curbRight.position.set(5.36, -0.924, -0.65);
+    curbRight.receiveShadow = true;
+    scene.add(curbFront, curbBack, curbLeft, curbRight);
 
     var staticAORecords = [];
     function queueStaticAO(x, y, z, rx, rz) {
@@ -2120,12 +2582,10 @@
     }
 
     // ========================================================================
-    // 3-A. カウンター本体の建築的ディテール構築（無垢一枚板天板＋腰壁＋30本縦割り竹ルーバー＋横框＋石巾木）
-    //      天板上面高さ counterTopY = 0.03 を完全維持
+    // 3-A. カウンター本体（天板上面 counterTopY = 0.03 完全維持）
     // ========================================================================
     var counterTopY = 0.03;
 
-    // 1) 無垢一枚板天板（幅 8.92m × 厚さ 0.085m × 奥行 2.16m、中心 (0.15, -0.0125, 0.22)、上面 y=+0.030）
     var counterSlabTop = new THREE.Mesh(
       createBeveledSlabGeometry(8.92, 0.085, 2.16, 0.06, 0.020, 2.20, 1.15),
       mats.MAT_WOOD_WALNUT
@@ -2135,52 +2595,52 @@
     counterSlabTop.receiveShadow = true;
     scene.add(counterSlabTop);
 
-    // 2) 腰壁コア（幅 8.72m × 高さ 0.80m × 奥行 1.96m、中心 (0.15, -0.455, 0.13)）
     var darkFrameWoodMat = mats.MAT_WOOD_WALNUT.clone();
     darkFrameWoodMat.color = new THREE.Color(0x6e5444);
     darkFrameWoodMat.name = 'MAT_WOOD_WALNUT_DARK_FRAME';
 
     var counterApronCore = new THREE.Mesh(
-      createBeveledSlabGeometry(8.72, 0.80, 1.96, 0.04, 0.018, 1.80, 1.20),
+      createBeveledSlabGeometry(8.72, 0.78, 1.96, 0.04, 0.018, 1.80, 1.20),
       darkFrameWoodMat
     );
-    counterApronCore.position.set(0.15, -0.455, 0.13);
+    counterApronCore.position.set(0.15, -0.445, 0.13);
     counterApronCore.castShadow = true;
     counterApronCore.receiveShadow = true;
     scene.add(counterApronCore);
 
-    // 3) 前面の縦割り竹かまぼこルーバー列（30本 InstancedMesh、全インスタンス setColorAt で ±9% 揺らぎ）
     var bambooSlatCount = 30;
-    var bambooSlatGeo = createHalfBambooSlatGeometry(0.048, 0.74);
+    var bambooSlatGeo = createHalfBambooSlatGeometry(0.048, 0.72);
     var bambooLouvers = new THREE.InstancedMesh(bambooSlatGeo, bambooLouverInstMat, bambooSlatCount);
     bambooLouvers.castShadow = true;
     bambooLouvers.receiveShadow = true;
     var tmpSlatColor = new THREE.Color();
 
     for (var bl = 0; bl < bambooSlatCount; bl++) {
-      var lx = -4.10 + bl * ((4.40 - (-4.10)) / (bambooSlatCount - 1));
+      var lx = -4.10 + bl * ((4.40 - -4.10) / (bambooSlatCount - 1));
       var seedA = Math.sin(bl * 12.9898) * 43758.5453;
       var fracA = seedA - Math.floor(seedA);
       var seedB = Math.sin(bl * 78.233 + 1.7) * 29431.135;
       var fracB = seedB - Math.floor(seedB);
 
-      dummy.position.set(lx, -0.45 + (fracB - 0.5) * 0.012, 1.115);
-      dummy.rotation.set(0, (fracA - 0.5) * 0.10, (bl % 2 === 0 ? 0 : Math.PI));
+      dummy.position.set(lx, -0.44 + (fracB - 0.5) * 0.012, 1.115);
+      dummy.rotation.set(0, (fracA - 0.5) * 0.10, bl % 2 === 0 ? 0 : Math.PI);
       dummy.scale.set(1.0 + (fracB - 0.5) * 0.06, 1.0, 1.0);
       dummy.updateMatrix();
       bambooLouvers.setMatrixAt(bl, dummy.matrix);
 
-      // ±9% の明度・黄味揺らぎ（必ず全30インスタンスに setColorAt を実行）
       var lum = 0.91 + fracA * 0.18;
       var warm = (fracB - 0.5) * 0.08;
-      tmpSlatColor.setRGB(clampVal(lum + warm, 0.78, 1.12), clampVal(lum, 0.78, 1.10), clampVal(lum - warm * 1.1, 0.72, 1.08));
+      tmpSlatColor.setRGB(
+        clampVal(lum + warm, 0.78, 1.12),
+        clampVal(lum, 0.78, 1.10),
+        clampVal(lum - warm * 1.1, 0.72, 1.08)
+      );
       bambooLouvers.setColorAt(bl, tmpSlatColor);
     }
     bambooLouvers.instanceMatrix.needsUpdate = true;
     if (bambooLouvers.instanceColor) bambooLouvers.instanceColor.needsUpdate = true;
     scene.add(bambooLouvers);
 
-    // 4) 上下の横框（かまち）2本＋足元石巾木
     var kamachiGeo = createBeveledSlabGeometry(8.78, 0.055, 0.075, 0.016, 0.010, 1.80, 0.80);
     var topKamachi = new THREE.Mesh(kamachiGeo, darkFrameWoodMat);
     topKamachi.position.set(0.15, -0.08, 1.125);
@@ -2188,70 +2648,67 @@
     topKamachi.receiveShadow = true;
 
     var botKamachi = new THREE.Mesh(kamachiGeo, darkFrameWoodMat);
-    botKamachi.position.set(0.15, -0.82, 1.125);
+    botKamachi.position.set(0.15, -0.79, 1.125);
     botKamachi.castShadow = true;
     botKamachi.receiveShadow = true;
     scene.add(topKamachi, botKamachi);
 
     var stonePlinth = new THREE.Mesh(
-      createBeveledSlabGeometry(8.80, 0.11, 2.02, 0.03, 0.014, 1.60, 1.60),
+      createBeveledSlabGeometry(8.80, 0.10, 2.02, 0.03, 0.014, 1.60, 1.60),
       mats.MAT_FLOOR_TERRAZZO
     );
-    stonePlinth.position.set(0.15, -0.895, 0.16);
+    stonePlinth.position.set(0.15, -0.85, 0.16);
     stonePlinth.castShadow = true;
     stonePlinth.receiveShadow = true;
     scene.add(stonePlinth);
-    queueStaticAO(0.15, -0.946, 0.18, 4.55, 1.18);
+    queueStaticAO(0.15, stallFloorY + 0.004, 0.18, 4.55, 1.18);
 
-    // カウンター天板オーバーハング直下の帯状AOストリップ（天板の重みと接地感）
-    var overhangAoGeo = new THREE.PlaneGeometry(8.76, 0.19);
+    // カウンター天板直下の帯状AOストリップ（引き締まった暗部を担保）
+    var overhangAoGeo = new THREE.PlaneGeometry(8.76, 0.21);
     var overhangAoStrip = new THREE.Mesh(overhangAoGeo, mats.MAT_LINEAR_AO);
-    overhangAoStrip.position.set(0.15, -0.145, 1.166);
+    overhangAoStrip.position.set(0.15, -0.15, 1.166);
     scene.add(overhangAoStrip);
 
     // ========================================================================
-    // 3-B. 半開放屋台＋奥の客席＋夜市路地の3層空間（旧 backWallLeft 7.2×4.6m を撤去）
+    // 3-B. 半開放屋台＋左右夜市路地ウィング＋奥の客席＋向かい屋台5棟の3層空間
     // ========================================================================
-    // 1) 中景：低い手塗り漆喰腰壁（x = -5.2 〜 +5.2, 高さ 1.78m [y = -0.95 〜 +0.83], z = -2.35）＋濃色木笠木
     var lowPlasterWall = new THREE.Mesh(
-      createBeveledSlabGeometry(10.4, 1.78, 0.28, 0.03, 0.018, 10.4, 1.78),
+      createBeveledSlabGeometry(10.1, 1.74, 0.28, 0.03, 0.018, 10.1, 1.74),
       mats.MAT_WALL_BRICK
     );
-    lowPlasterWall.position.set(0.0, -0.06, -2.35);
+    lowPlasterWall.position.set(0.05, -0.03, -2.35);
     lowPlasterWall.castShadow = true;
     lowPlasterWall.receiveShadow = true;
     scene.add(lowPlasterWall);
 
     var wallCopingBoard = new THREE.Mesh(
-      createBeveledSlabGeometry(10.52, 0.06, 0.35, 0.02, 0.012, 2.2, 0.8),
+      createBeveledSlabGeometry(10.24, 0.06, 0.35, 0.02, 0.012, 2.2, 0.8),
       mats.MAT_WOOD_WALNUT
     );
-    wallCopingBoard.position.set(0.0, 0.855, -2.35);
+    wallCopingBoard.position.set(0.05, 0.855, -2.35);
     wallCopingBoard.castShadow = true;
     wallCopingBoard.receiveShadow = true;
     scene.add(wallCopingBoard);
-    queueStaticAO(0.0, -0.946, -2.35, 5.25, 0.32);
+    queueStaticAO(0.05, stallFloorY + 0.004, -2.35, 5.12, 0.32);
 
-    // 腰壁から天井梁へ立ち上がる太い木柱（x = -4.85, -1.55, +1.75, +4.95）＋柱脚石礎盤
     var stallPillarXs = [-4.85, -1.55, 1.75, 4.95];
-    var stallPillarGeo = createBeveledSlabGeometry(0.28, 3.65, 0.28, 0.03, 0.016, 0.8, 1.8);
+    var stallPillarGeo = createBeveledSlabGeometry(0.28, 3.60, 0.28, 0.03, 0.016, 0.8, 1.8);
     var plinthBaseGeo = createBeveledSlabGeometry(0.40, 0.16, 0.40, 0.03, 0.015, 0.8, 0.8);
     for (var spx = 0; spx < stallPillarXs.length; spx++) {
       var pxVal = stallPillarXs[spx];
       var pMesh = new THREE.Mesh(stallPillarGeo, darkFrameWoodMat);
-      pMesh.position.set(pxVal, 0.88, -2.35);
+      pMesh.position.set(pxVal, 0.90, -2.35);
       pMesh.castShadow = true;
       pMesh.receiveShadow = true;
       var pStone = new THREE.Mesh(plinthBaseGeo, mats.MAT_FLOOR_TERRAZZO);
-      pStone.position.set(pxVal, -0.87, -2.35);
+      pStone.position.set(pxVal, -0.82, -2.35);
       pStone.receiveShadow = true;
       scene.add(pMesh, pStone);
-      queueStaticAO(pxVal, -0.945, -2.35, 0.36, 0.36);
+      queueStaticAO(pxVal, stallFloorY + 0.005, -2.35, 0.36, 0.36);
     }
 
-    // 奥天井梁（y = 2.65, z = -2.35）と垂木（たるき）列
     var backMainBeam = new THREE.Mesh(
-      createBeveledSlabGeometry(10.8, 0.24, 0.32, 0.03, 0.016, 2.4, 0.8),
+      createBeveledSlabGeometry(10.6, 0.24, 0.32, 0.03, 0.016, 2.4, 0.8),
       darkFrameWoodMat
     );
     backMainBeam.position.set(0.05, 2.65, -2.35);
@@ -2266,9 +2723,9 @@
       scene.add(rafter);
     }
 
-    // 左端スパン（x = -4.85 〜 -3.45, z = -2.22）のみ木製格子パネル＋2段調理木棚＋小鉢・ラー油甕・黒酢瓶・竹ざる
+    // 左端調理木棚（小鉢スタックの自然なズレ＆黒酢瓶に琥珀ガラス MAT_GLASS_AMBER_BOTTLE 適用）
     var prepShelfGroup = new THREE.Group();
-    prepShelfGroup.position.set(-4.15, 0, -2.20);
+    prepShelfGroup.position.set(-4.12, 0, -2.20);
     scene.add(prepShelfGroup);
 
     var latticeSlatGeo = createBeveledSlabGeometry(0.045, 1.68, 0.035, 0.008, 0.006, 0.4, 1.2);
@@ -2288,11 +2745,13 @@
     shelfUpper.receiveShadow = true;
     prepShelfGroup.add(shelfLower, shelfUpper);
 
-    // 棚上プロップ（文字・記号ゼロ）：予備小鉢スタック3組、陶器ラー油甕2個、黒酢ガラス瓶3本、竹ざる2枚
     for (var bst = 0; bst < 3; bst++) {
       for (var bi2 = 0; bi2 < 3; bi2++) {
         var miniBowl = createCeramicBowlGroup(mats, bst === 1, 0.19, bowlInnerAoMat);
-        miniBowl.position.set(-0.44 + bst * 0.22, 1.24 + bi2 * 0.042, 0.06);
+        var jxB = Math.sin(bst * 5.1 + bi2 * 2.7) * 0.007;
+        var jzB = Math.cos(bst * 3.3 + bi2 * 4.1) * 0.007;
+        miniBowl.position.set(-0.44 + bst * 0.22 + jxB, 1.24 + bi2 * 0.042, 0.06 + jzB);
+        miniBowl.rotation.y = bst * 1.1 + bi2 * 0.85;
         prepShelfGroup.add(miniBowl);
       }
     }
@@ -2308,7 +2767,8 @@
     var jarGeo = new THREE.LatheGeometry(jarPts, 24);
     for (var jr = 0; jr < 2; jr++) {
       var chiliJar = new THREE.Mesh(jarGeo, mats.MAT_CERAMIC_MAIN_BOWL);
-      chiliJar.position.set(0.20 + jr * 0.26, 1.24, 0.05);
+      chiliJar.position.set(0.20 + jr * 0.26, 1.24, 0.05 + (jr - 0.5) * 0.015);
+      chiliJar.rotation.y = jr * 1.7 + 0.4;
       chiliJar.castShadow = true;
       prepShelfGroup.add(chiliJar);
     }
@@ -2317,15 +2777,22 @@
       new THREE.Vector2(0.042, 0.00),
       new THREE.Vector2(0.046, 0.15),
       new THREE.Vector2(0.020, 0.21),
-      new THREE.Vector2(0.022, 0.27),
+      new THREE.Vector2(0.022, 0.26),
+      new THREE.Vector2(0.018, 0.275),
       new THREE.Vector2(0.00, 0.275)
     ];
-    var bottleGeo = new THREE.LatheGeometry(bottlePts, 18);
+    var bottleGeo = new THREE.LatheGeometry(bottlePts, 20);
+    var corkGeo = new THREE.CylinderGeometry(0.015, 0.013, 0.026, 12);
     for (var bt = 0; bt < 3; bt++) {
-      var bottle = new THREE.Mesh(bottleGeo, darkFrameWoodMat);
-      bottle.position.set(-0.44 + bt * 0.14, 1.74, 0.06);
+      var bottle = new THREE.Mesh(bottleGeo, mats.MAT_GLASS_AMBER_BOTTLE);
+      var bxPos = -0.44 + bt * 0.145 + Math.sin(bt * 2.3) * 0.008;
+      var bzPos = 0.06 + Math.cos(bt * 3.1) * 0.012;
+      bottle.position.set(bxPos, 1.74, bzPos);
+      bottle.rotation.y = bt * 1.3;
       bottle.castShadow = true;
-      prepShelfGroup.add(bottle);
+      var cork = new THREE.Mesh(corkGeo, mats.MAT_WOOD_BAMBOO);
+      cork.position.set(bxPos, 2.02, bzPos);
+      prepShelfGroup.add(bottle, cork);
     }
     var colanderPts = [
       new THREE.Vector2(0.00, 0.00),
@@ -2343,31 +2810,44 @@
       prepShelfGroup.add(zaru);
     }
 
-    // 2) 中景上部：軒先木梁と竹竿＋「屋台のれん（6連割れ藍染め麻暖簾）」（z = -0.95, 下端 y=1.86〜上端 y=2.46）
+    // 軒先木梁・フロント端柱・6連割れ藍染めのれん
     var frontEaveBeam = new THREE.Mesh(
-      createBeveledSlabGeometry(9.6, 0.18, 0.22, 0.025, 0.014, 2.2, 0.6),
+      createBeveledSlabGeometry(10.0, 0.18, 0.22, 0.025, 0.014, 2.2, 0.6),
       darkFrameWoodMat
     );
-    frontEaveBeam.position.set(0.10, 2.58, -0.95);
+    frontEaveBeam.position.set(0.05, 2.58, -0.95);
     frontEaveBeam.castShadow = true;
     scene.add(frontEaveBeam);
 
-    var norenBambooRodGeo = new THREE.CylinderGeometry(0.030, 0.030, 8.6, 16);
+    // 左右軒先を支えるサイド隅柱（x = -4.85, +4.95, z = -0.95）
+    var frontCornerPostGeo = createBeveledSlabGeometry(0.20, 3.52, 0.20, 0.025, 0.014, 0.6, 1.8);
+    var leftFrontPost = new THREE.Mesh(frontCornerPostGeo, darkFrameWoodMat);
+    leftFrontPost.position.set(-4.85, 0.86, -0.95);
+    leftFrontPost.castShadow = true;
+    leftFrontPost.receiveShadow = true;
+    var rightFrontPost = new THREE.Mesh(frontCornerPostGeo, darkFrameWoodMat);
+    rightFrontPost.position.set(4.95, 0.86, -0.95);
+    rightFrontPost.castShadow = true;
+    rightFrontPost.receiveShadow = true;
+    scene.add(leftFrontPost, rightFrontPost);
+    queueStaticAO(-4.85, stallFloorY + 0.005, -0.95, 0.28, 0.28);
+    queueStaticAO(4.95, stallFloorY + 0.005, -0.95, 0.28, 0.28);
+
+    var norenBambooRodGeo = new THREE.CylinderGeometry(0.030, 0.030, 8.8, 16);
     norenBambooRodGeo.rotateZ(Math.PI * 0.5);
     var norenBambooRod = new THREE.Mesh(norenBambooRodGeo, mats.MAT_WOOD_BAMBOO);
-    norenBambooRod.position.set(-0.20, 2.47, -0.95);
+    norenBambooRod.position.set(-0.15, 2.47, -0.95);
     norenBambooRod.castShadow = true;
     scene.add(norenBambooRod);
 
-    // 10×12分割の緩やかな反りドレープ曲面（上端 y=0 をピボットにして丈 0.60m 下がる）
     function createDrapedNorenPanelGeometry(w, h) {
       var geo = new THREE.PlaneGeometry(w, h, 10, 12);
-      geo.translate(0, -h * 0.5, 0); // 上端 y=0 が竹竿ピボット
+      geo.translate(0, -h * 0.5, 0);
       var pos = geo.attributes.position;
       for (var i = 0; i < pos.count; i++) {
         var x = pos.getX(i);
-        var y = pos.getY(i); // 0 .. -h
-        var dropT = -y / h; // 0(上) .. 1(裾)
+        var y = pos.getY(i);
+        var dropT = -y / h;
         var bellyZ = Math.sin(dropT * Math.PI) * 0.028 + Math.cos((x / w) * Math.PI * 2.0) * 0.012 * dropT;
         pos.setZ(i, bellyZ);
       }
@@ -2377,7 +2857,6 @@
 
     var norenPanelGeo = createDrapedNorenPanelGeometry(0.65, 0.60);
     var norenPivots = [];
-    // x = -3.40 〜 +0.85 にかけて 6枚（幅0.65m, 隙間0.06m => ピッチ0.71m, 中心 -3.075 〜 +0.475）
     for (var nr = 0; nr < 6; nr++) {
       var npiv = new THREE.Group();
       npiv.position.set(-3.075 + nr * 0.71, 2.46, -0.95);
@@ -2389,7 +2868,330 @@
       norenPivots.push({ group: npiv, phase: nr * 0.95 });
     }
 
-    // 3) 中景〜遠景：画面内に確実に収まる吊り提灯群（全16灯：シェード＋上下黒塗り口金リング＋吊り紐＋朱赤房飾り）
+    // ========================================================================
+    // 3-B2. 屋台外側左右ウィングの夜市路地ディテール（すべてレイキャスト対象外）
+    // ========================================================================
+    var warmCounterGlowMat = new THREE.MeshBasicMaterial({ color: 0xffba68 });
+    var bulbGlassGlowMat = new THREE.MeshBasicMaterial({ color: 0xffe29a, fog: false });
+
+    // (1) 屋台左脇の木製サイド格子袖壁 (x = -4.90, z = -1.65)
+    var leftWingScreen = new THREE.Group();
+    leftWingScreen.position.set(-4.90, 0, -1.65);
+    var wingRailGeo = createBeveledSlabGeometry(0.06, 0.07, 1.32, 0.012, 0.008, 0.4, 1.3);
+    var wingRailBot = new THREE.Mesh(wingRailGeo, darkFrameWoodMat);
+    wingRailBot.position.y = 0.02;
+    var wingRailMid = new THREE.Mesh(wingRailGeo, darkFrameWoodMat);
+    wingRailMid.position.y = 0.86;
+    var wingRailTop = new THREE.Mesh(wingRailGeo, darkFrameWoodMat);
+    wingRailTop.position.y = 1.92;
+    leftWingScreen.add(wingRailBot, wingRailMid, wingRailTop);
+
+    var wingBarGeo = createBeveledSlabGeometry(0.036, 1.88, 0.042, 0.008, 0.006, 0.3, 1.4);
+    for (var wb = 0; wb < 7; wb++) {
+      var wBar = new THREE.Mesh(wingBarGeo, mats.MAT_WOOD_BAMBOO);
+      wBar.position.set(0, 0.97, -0.54 + wb * 0.18);
+      wBar.castShadow = true;
+      leftWingScreen.add(wBar);
+    }
+    scene.add(leftWingScreen);
+
+    // (2) 左足元の木製通い箱（飲料木箱3個・2段角度ずらし積み x = -5.42, z = -1.35）
+    function createSlattedWoodenCrateGeometry() {
+      var parts = [];
+      var postG = createBeveledSlabGeometry(0.045, 0.30, 0.045, 0.008, 0.005, 0.4, 0.4);
+      for (var sx = -1; sx <= 1; sx += 2) {
+        for (var sz = -1; sz <= 1; sz += 2) {
+          var cp = postG.clone();
+          cp.translate(sx * 0.21, 0.15, sz * 0.155);
+          parts.push(cp);
+        }
+      }
+      var botG = createBeveledSlabGeometry(0.45, 0.026, 0.34, 0.01, 0.005, 0.5, 0.5);
+      botG.translate(0, 0.016, 0);
+      parts.push(botG);
+
+      var slatLong = createBeveledSlabGeometry(0.47, 0.068, 0.024, 0.008, 0.004, 0.6, 0.3);
+      var slatShort = createBeveledSlabGeometry(0.024, 0.068, 0.36, 0.008, 0.004, 0.3, 0.5);
+      for (var tier = 0; tier < 3; tier++) {
+        var ty = 0.065 + tier * 0.095;
+        var fS = slatLong.clone(); fS.translate(0, ty, 0.165);
+        var bS = slatLong.clone(); bS.translate(0, ty, -0.165);
+        var lS = slatShort.clone(); lS.translate(-0.225, ty, 0);
+        var rS = slatShort.clone(); rS.translate(0.225, ty, 0);
+        parts.push(fS, bS, lS, rS);
+      }
+      return mergeBufferGeometriesSimple(parts);
+    }
+    var woodenCrateGeo = createSlattedWoodenCrateGeometry();
+    var crateSpecs = [
+      { x: -5.45, y: alleyFloorY, z: -1.28, ry: 0.18 },
+      { x: -5.52, y: alleyFloorY, z: -1.70, ry: -0.24 },
+      { x: -5.47, y: alleyFloorY + 0.30, z: -1.46, ry: 0.42 }
+    ];
+    for (var crI = 0; crI < crateSpecs.length; crI++) {
+      var cs = crateSpecs[crI];
+      var crateM = new THREE.Mesh(woodenCrateGeo, mats.MAT_WOOD_WALNUT);
+      crateM.position.set(cs.x, cs.y, cs.z);
+      crateM.rotation.y = cs.ry;
+      crateM.castShadow = true;
+      crateM.receiveShadow = true;
+      scene.add(crateM);
+    }
+    queueStaticAO(-5.48, alleyFloorY + 0.004, -1.48, 0.55, 0.58);
+
+    // (3) 大ぶりの施釉水甕（LatheGeometry, x = -5.55, z = -2.18）
+    var waterJarPts = [
+      new THREE.Vector2(0.00, 0.00),
+      new THREE.Vector2(0.19, 0.00),
+      new THREE.Vector2(0.29, 0.24),
+      new THREE.Vector2(0.31, 0.46),
+      new THREE.Vector2(0.24, 0.62),
+      new THREE.Vector2(0.27, 0.67),
+      new THREE.Vector2(0.25, 0.69),
+      new THREE.Vector2(0.20, 0.64),
+      new THREE.Vector2(0.00, 0.62)
+    ];
+    var bigWaterJar = new THREE.Mesh(new THREE.LatheGeometry(waterJarPts, 28), mats.MAT_CERAMIC_MAIN_BOWL);
+    bigWaterJar.position.set(-5.55, alleyFloorY, -2.18);
+    bigWaterJar.castShadow = true;
+    bigWaterJar.receiveShadow = true;
+    scene.add(bigWaterJar);
+    queueStaticAO(-5.55, alleyFloorY + 0.004, -2.18, 0.36, 0.36);
+
+    // (4) 竹鉢植えの緑葉（x = -5.22, z = -0.58）
+    var bambooPlanterGroup = new THREE.Group();
+    bambooPlanterGroup.position.set(-5.22, alleyFloorY, -0.58);
+    var planterPotPts = [
+      new THREE.Vector2(0.00, 0.00),
+      new THREE.Vector2(0.17, 0.00),
+      new THREE.Vector2(0.23, 0.34),
+      new THREE.Vector2(0.25, 0.38),
+      new THREE.Vector2(0.21, 0.38),
+      new THREE.Vector2(0.00, 0.33)
+    ];
+    var planterPot = new THREE.Mesh(new THREE.LatheGeometry(planterPotPts, 22), mats.MAT_CERAMIC_IVORY);
+    planterPot.castShadow = true;
+    planterPot.receiveShadow = true;
+    bambooPlanterGroup.add(planterPot);
+
+    var plantLeafGeo = buildThickParametricSurface(6, 4, 0.003, function (u, v, out) {
+      var wL = 0.032 * Math.sin(u * Math.PI);
+      out.x = u * 0.24;
+      out.y = Math.sin(u * Math.PI * 0.75) * 0.045 - u * u * 0.06;
+      out.z = (v - 0.5) * 2 * wL;
+    }, false);
+    bakeVertexColorAO(plantLeafGeo, 0.65, 1.04, 0.3, 1.0, [0.8, 1.0, 0.8]);
+
+    for (var bcI = 0; bcI < 3; bcI++) {
+      var culmH = 1.05 + bcI * 0.22;
+      var culmMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.021, culmH, 10), mats.MAT_WOOD_BAMBOO);
+      culmMesh.position.set((bcI - 1) * 0.06, 0.34 + culmH * 0.5, (bcI % 2 - 0.5) * 0.05);
+      culmMesh.rotation.z = (bcI - 1) * 0.07;
+      culmMesh.castShadow = true;
+      bambooPlanterGroup.add(culmMesh);
+
+      for (var lfI = 0; lfI < 5; lfI++) {
+        var lfMesh = new THREE.Mesh(plantLeafGeo, mats.MAT_ORGANIC_LEAF);
+        lfMesh.position.set((bcI - 1) * 0.07, 0.72 + lfI * 0.16 + bcI * 0.08, 0);
+        lfMesh.rotation.y = bcI * 2.1 + lfI * 1.25;
+        lfMesh.rotation.z = 0.22 - (lfI % 2) * 0.15;
+        lfMesh.castShadow = true;
+        bambooPlanterGroup.add(lfMesh);
+      }
+    }
+    scene.add(bambooPlanterGroup);
+    queueStaticAO(-5.22, alleyFloorY + 0.004, -0.58, 0.30, 0.30);
+
+    // 竹編み蒸籠（せいろ）の段差タガ＆編み胴くびれ回転体ジオメトリ（素の円柱を廃止、厨房＆左隣点心屋台で共用）
+    function createWovenSeiroTierGeometry(radius, height) {
+      var pts = [
+        new THREE.Vector2(radius * 0.92, 0.000),
+        new THREE.Vector2(radius * 1.02, 0.004),
+        new THREE.Vector2(radius * 1.02, 0.022), // 下段竹皮タガ
+        new THREE.Vector2(radius * 0.985, 0.026),
+        new THREE.Vector2(radius * 0.978, height * 0.50), // 編み胴の微細なくびれ
+        new THREE.Vector2(radius * 0.985, height - 0.026),
+        new THREE.Vector2(radius * 1.025, height - 0.022), // 上段竹皮タガ
+        new THREE.Vector2(radius * 1.025, height),
+        new THREE.Vector2(radius * 0.93, height),
+        new THREE.Vector2(radius * 0.93, 0.014),
+        new THREE.Vector2(0.00, 0.014)
+      ];
+      return new THREE.LatheGeometry(pts, 36);
+    }
+
+    // (5) 左隣の点心・茶屋台（x = -7.35, z = -3.10）
+    var leftNeighborStall = new THREE.Group();
+    leftNeighborStall.position.set(-7.35, alleyFloorY, -3.10);
+    var lnCounter = new THREE.Mesh(
+      createBeveledSlabGeometry(2.55, 0.90, 1.18, 0.05, 0.02, 1.6, 1.0),
+      mats.MAT_WOOD_WALNUT
+    );
+    lnCounter.position.y = 0.45;
+    lnCounter.castShadow = true;
+    lnCounter.receiveShadow = true;
+    leftNeighborStall.add(lnCounter);
+
+    var lnPostGeo = createBeveledSlabGeometry(0.16, 2.86, 0.16, 0.02, 0.012, 0.6, 1.6);
+    for (var lnp = -1; lnp <= 1; lnp += 2) {
+      var lnPost = new THREE.Mesh(lnPostGeo, darkFrameWoodMat);
+      lnPost.position.set(lnp * 1.16, 1.43, 0.44);
+      lnPost.castShadow = true;
+      leftNeighborStall.add(lnPost);
+    }
+    var lnAwning = new THREE.Mesh(
+      createBeveledSlabGeometry(2.86, 0.08, 1.72, 0.03, 0.015, 1.8, 1.2),
+      mats.MAT_FABRIC_NOREN
+    );
+    lnAwning.position.set(0, 2.78, 0.22);
+    lnAwning.rotation.x = 0.25;
+    lnAwning.castShadow = true;
+    leftNeighborStall.add(lnAwning);
+
+    var lnGlowBoard = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 0.62), warmCounterGlowMat);
+    lnGlowBoard.position.set(0, 1.38, -0.36);
+    leftNeighborStall.add(lnGlowBoard);
+
+    // 点心屋台の大蒸籠2段
+    var bigSeiroTierGeo = createWovenSeiroTierGeometry(0.28, 0.12);
+    for (var bsr = 0; bsr < 2; bsr++) {
+      var bTier = new THREE.Mesh(bigSeiroTierGeo, mats.MAT_WOOD_BAMBOO);
+      bTier.position.set(0.38, 0.90 + bsr * 0.118, 0.10);
+      bTier.rotation.y = bsr * 0.7;
+      leftNeighborStall.add(bTier);
+    }
+    var teapotJar = new THREE.Mesh(jarGeo, mats.MAT_CERAMIC_IVORY);
+    teapotJar.position.set(-0.48, 0.90, 0.14);
+    leftNeighborStall.add(teapotJar);
+    scene.add(leftNeighborStall);
+    queueStaticAO(-7.35, alleyFloorY + 0.004, -3.10, 1.45, 0.76);
+
+    // (6) 右脇の竹編み丸籠スタック3個＆予備丸椅子2脚（x = +5.42, z = -1.45）
+    var basketPts = [
+      new THREE.Vector2(0.00, 0.00),
+      new THREE.Vector2(0.18, 0.00),
+      new THREE.Vector2(0.26, 0.12),
+      new THREE.Vector2(0.29, 0.26),
+      new THREE.Vector2(0.31, 0.28),
+      new THREE.Vector2(0.27, 0.28),
+      new THREE.Vector2(0.24, 0.13),
+      new THREE.Vector2(0.16, 0.02),
+      new THREE.Vector2(0.00, 0.02)
+    ];
+    var wovenBasketGeo = new THREE.LatheGeometry(basketPts, 26);
+    for (var bk = 0; bk < 3; bk++) {
+      var bsk = new THREE.Mesh(wovenBasketGeo, mats.MAT_WOOD_BAMBOO);
+      bsk.position.set(5.40 + (bk % 2) * 0.03, alleyFloorY + bk * 0.15, -1.28 + (bk - 1) * 0.02);
+      bsk.rotation.set(bk === 2 ? 0.12 : 0.02, bk * 1.1, bk === 2 ? -0.09 : 0);
+      bsk.castShadow = true;
+      bsk.receiveShadow = true;
+      scene.add(bsk);
+    }
+    queueStaticAO(5.41, alleyFloorY + 0.004, -1.28, 0.38, 0.38);
+
+    // (7) 右隣の串焼き・麺屋台（x = +7.55, z = -3.25）
+    var rightNeighborStall = new THREE.Group();
+    rightNeighborStall.position.set(7.55, alleyFloorY, -3.25);
+    var rnCounter = new THREE.Mesh(
+      createBeveledSlabGeometry(2.60, 0.90, 1.18, 0.05, 0.02, 1.6, 1.0),
+      darkFrameWoodMat
+    );
+    rnCounter.position.y = 0.45;
+    rnCounter.castShadow = true;
+    rnCounter.receiveShadow = true;
+    rightNeighborStall.add(rnCounter);
+
+    for (var rnp = -1; rnp <= 1; rnp += 2) {
+      var rnPost = new THREE.Mesh(lnPostGeo, darkFrameWoodMat);
+      rnPost.position.set(rnp * 1.18, 1.43, 0.44);
+      rnPost.castShadow = true;
+      rightNeighborStall.add(rnPost);
+    }
+    var rnAwning = new THREE.Mesh(
+      createBeveledSlabGeometry(2.90, 0.08, 1.72, 0.03, 0.015, 1.8, 1.2),
+      mats.MAT_FABRIC_APRON
+    );
+    rnAwning.position.set(0, 2.78, 0.22);
+    rnAwning.rotation.x = 0.25;
+    rightNeighborStall.add(rnAwning);
+
+    var rnGlowBoard = new THREE.Mesh(new THREE.PlaneGeometry(2.15, 0.60), warmCounterGlowMat);
+    rnGlowBoard.position.set(0, 1.36, -0.36);
+    rightNeighborStall.add(rnGlowBoard);
+
+    var rnBrazier = new THREE.Mesh(createBeveledSlabGeometry(0.88, 0.22, 0.44, 0.03, 0.012, 0.8, 0.5), mats.MAT_METAL_CAST_IRON);
+    rnBrazier.position.set(-0.35, 1.01, 0.12);
+    rightNeighborStall.add(rnBrazier);
+    scene.add(rightNeighborStall);
+    queueStaticAO(7.55, alleyFloorY + 0.004, -3.25, 1.48, 0.76);
+
+    // (8) 左右路地の鋳鉄外灯柱＋カテナリー懸垂線の夜市電球ガーランドコード（左右各6灯）
+    var lampPolePts = [
+      new THREE.Vector2(0.00, 0.00),
+      new THREE.Vector2(0.18, 0.00),
+      new THREE.Vector2(0.16, 0.12),
+      new THREE.Vector2(0.10, 0.24),
+      new THREE.Vector2(0.075, 0.75),
+      new THREE.Vector2(0.095, 0.80),
+      new THREE.Vector2(0.056, 0.86),
+      new THREE.Vector2(0.044, 3.62),
+      new THREE.Vector2(0.082, 3.68),
+      new THREE.Vector2(0.030, 3.76),
+      new THREE.Vector2(0.00, 3.80)
+    ];
+    var castIronPoleGeo = new THREE.LatheGeometry(lampPolePts, 20);
+    var bulbPts = [
+      new THREE.Vector2(0.00, -0.055),
+      new THREE.Vector2(0.030, -0.042),
+      new THREE.Vector2(0.038, -0.012),
+      new THREE.Vector2(0.022, 0.024),
+      new THREE.Vector2(0.016, 0.042),
+      new THREE.Vector2(0.00, 0.044)
+    ];
+    var bulbGlassGeo = new THREE.LatheGeometry(bulbPts, 14);
+    var bulbSocketGeo = new THREE.CylinderGeometry(0.017, 0.020, 0.034, 10);
+
+    function buildExteriorGarlandWing(poleX, poleZ, anchorX, anchorY, anchorZ) {
+      var poleMesh = new THREE.Mesh(castIronPoleGeo, mats.MAT_METAL_CAST_IRON);
+      poleMesh.position.set(poleX, alleyFloorY, poleZ);
+      poleMesh.castShadow = true;
+      scene.add(poleMesh);
+      queueStaticAO(poleX, alleyFloorY + 0.004, poleZ, 0.26, 0.26);
+
+      var poleTopY = alleyFloorY + 3.61; // ~2.65
+      var cPts = [];
+      for (var cs2 = 0; cs2 <= 12; cs2++) {
+        var t = cs2 / 12;
+        var sag = Math.sin(t * Math.PI) * 0.34;
+        cPts.push(
+          new THREE.Vector3(
+            lerpVal(anchorX, poleX, t),
+            lerpVal(anchorY, poleTopY, t) - sag,
+            lerpVal(anchorZ, poleZ, t)
+          )
+        );
+      }
+      var catCurve = new THREE.CatmullRomCurve3(cPts, false);
+      var cordMesh = new THREE.Mesh(new THREE.TubeGeometry(catCurve, 24, 0.011, 8, false), mats.MAT_METAL_CAST_IRON);
+      scene.add(cordMesh);
+
+      for (var bIdx = 1; bIdx <= 6; bIdx++) {
+        var bt2 = bIdx / 7;
+        var bPos = catCurve.getPointAt(bt2);
+        var sock = new THREE.Mesh(bulbSocketGeo, mats.MAT_METAL_CAST_IRON);
+        sock.position.set(bPos.x, bPos.y - 0.018, bPos.z);
+        var bulb = new THREE.Mesh(bulbGlassGeo, bulbGlassGlowMat);
+        bulb.position.set(bPos.x, bPos.y - 0.056, bPos.z);
+        scene.add(sock, bulb);
+      }
+    }
+
+    buildExteriorGarlandWing(-7.85, -1.55, -4.85, 2.52, -0.95);
+    buildExteriorGarlandWing(8.05, -1.55, 4.95, 2.52, -0.95);
+
+    // ========================================================================
+    // 3-B3. 吊り提灯22灯（朱赤 #ff5832・琥珀金 #ffb042・茜橙 #ff7838 の3色揺らぎ、口金は鋳鉄）
+    // ========================================================================
     var lanternShadePts = [
       new THREE.Vector2(0.00, -0.22),
       new THREE.Vector2(0.13, -0.20),
@@ -2400,7 +3202,6 @@
     ];
     var lanternShadeGeo = new THREE.LatheGeometry(lanternShadePts, 28);
 
-    // 上下口金＋吊り紐を1ジオメトリ化
     var capTopGeo = new THREE.CylinderGeometry(0.095, 0.115, 0.042, 20);
     capTopGeo.translate(0, 0.225, 0);
     var capBotGeo = new THREE.CylinderGeometry(0.110, 0.090, 0.042, 20);
@@ -2409,20 +3210,25 @@
     cordGeo.translate(0, 0.44, 0);
     var lanternHardwareGeo = mergeBufferGeometriesSimple([capTopGeo, capBotGeo, cordGeo]);
 
-    // 下端から揺れる朱赤の房飾り（タッセル結び球＋円錐房）
     var knotBeadGeo = new THREE.SphereGeometry(0.026, 12, 10);
     knotBeadGeo.translate(0, -0.265, 0);
     var tasselConeGeo = new THREE.ConeGeometry(0.034, 0.14, 14);
     tasselConeGeo.translate(0, -0.35, 0);
     var lanternTasselGeo = mergeBufferGeometriesSimple([knotBeadGeo, tasselConeGeo]);
 
-    // 軒先4灯（z=-0.86, y=2.06〜2.12：開始画面 NDC y ≈ +0.67 に確実に映る）＋中遠景12灯＝計16灯
     var lanternCoords = [
       // 軒先4灯
       [-3.45, 2.08, -0.86],
       [-0.92, 2.12, -0.86],
       [1.05, 2.10, -0.86],
       [3.05, 2.06, -0.86],
+      // 左右外ウィング各3灯（計6灯追加）
+      [-5.35, 2.08, -1.12],
+      [-6.55, 2.14, -2.40],
+      [-7.20, 2.18, -4.45],
+      [5.45, 2.08, -1.12],
+      [6.75, 2.14, -2.50],
+      [7.35, 2.18, -4.55],
       // 厨房軒裏・客席上・夜市路地奥12灯
       [-2.35, 2.15, -2.30],
       [0.40, 2.18, -2.30],
@@ -2438,19 +3244,46 @@
       [1.40, 2.26, -9.65]
     ];
 
-    var lanternShadeInst = new THREE.InstancedMesh(lanternShadeGeo, mats.MAT_FABRIC_LANTERN.clone(), lanternCoords.length);
-    var lanternCapInst = new THREE.InstancedMesh(lanternHardwareGeo, mats.MAT_PROTAGONIST_HAIR.clone(), lanternCoords.length);
+    var lanternShadeInstMat = mats.MAT_FABRIC_LANTERN.clone();
+    lanternShadeInstMat.name = 'MAT_FABRIC_LANTERN_INST';
+    lanternShadeInstMat.customProgramCacheKey = function () {
+      return 'malatang_lantern_inst_tint';
+    };
+    lanternShadeInstMat.onBeforeCompile = function (shader) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\n#ifdef USE_COLOR\n\ttotalEmissiveRadiance *= vColor;\n#endif'
+      );
+    };
+
+    var lanternShadeInst = new THREE.InstancedMesh(lanternShadeGeo, lanternShadeInstMat, lanternCoords.length);
+    var lanternCapInst = new THREE.InstancedMesh(lanternHardwareGeo, mats.MAT_METAL_CAST_IRON.clone(), lanternCoords.length);
     var lanternTasselInst = new THREE.InstancedMesh(lanternTasselGeo, mats.MAT_FABRIC_APRON.clone(), lanternCoords.length);
+
+    var lanternPalette = [
+      new THREE.Color(0xff5832), // 朱赤
+      new THREE.Color(0xffb042), // 琥珀金
+      new THREE.Color(0xff7838)  // 茜橙
+    ];
+    var tmpLanternCol = new THREE.Color();
+    for (var lci = 0; lci < lanternCoords.length; lci++) {
+      var baseCol = lanternPalette[(lci * 2 + (lci > 4 ? 1 : 0)) % 3];
+      var brightJitter = 0.94 + ((lci * 37) % 13) * 0.01;
+      tmpLanternCol.copy(baseCol).multiplyScalar(brightJitter);
+      lanternShadeInst.setColorAt(lci, tmpLanternCol);
+    }
+    if (lanternShadeInst.instanceColor) lanternShadeInst.instanceColor.needsUpdate = true;
 
     function updateLanternInstances(timeSec) {
       for (var li = 0; li < lanternCoords.length; li++) {
         var lc = lanternCoords[li];
-        var sc = li < 4 ? 0.96 : li < 11 ? 0.84 : 0.74;
+        var baseSc = li < 4 ? 0.96 : li < 10 ? 0.88 : li < 17 ? 0.84 : 0.75;
+        var scJitter = 1.0 + ((li % 3) - 1) * 0.05;
         var swayZ = Math.sin(timeSec * 1.45 + li * 0.8) * 0.032;
         var swayX = Math.cos(timeSec * 1.15 + li * 1.1) * 0.020;
         dummy.position.set(lc[0], lc[1], lc[2]);
         dummy.rotation.set(swayX, li * 0.55, swayZ);
-        dummy.scale.setScalar(sc);
+        dummy.scale.setScalar(baseSc * scJitter);
         dummy.updateMatrix();
         lanternShadeInst.setMatrixAt(li, dummy.matrix);
         lanternCapInst.setMatrixAt(li, dummy.matrix);
@@ -2463,7 +3296,9 @@
     updateLanternInstances(0);
     scene.add(lanternShadeInst, lanternCapInst, lanternTasselInst);
 
-    // 4) 遠景：開始画面正面奥にも見える客席エリア（4卓・4本脚＋丸貫リング付き丸椅子16脚・卓上白磁小鉢＆箸立て）
+    // ========================================================================
+    // 3-B4. 路地客席エリア（4卓・丸椅子16脚＋予備2脚・肉厚竹筒＋竹箸6本入り箸立て）＆向かい屋台5棟
+    // ========================================================================
     var bgTableCoords = [
       [-2.45, -4.75],
       [-0.25, -5.75],
@@ -2471,7 +3306,6 @@
       [4.55, -6.70]
     ];
 
-    // 丸テーブル一体ジオメトリ（床 y=-0.95 基準：十字脚台座＋旋盤挽き脚柱＋面取り丸天板 半径0.66m 高さ0.73m => 天板 y=-0.22）
     var tblFootA = createBeveledSlabGeometry(0.76, 0.06, 0.11, 0.02, 0.012, 0.8, 0.8);
     tblFootA.translate(0, 0.03, 0);
     var tblFootB = createBeveledSlabGeometry(0.11, 0.06, 0.76, 0.02, 0.012, 0.8, 0.8);
@@ -2497,31 +3331,59 @@
     var tblTopGeo = new THREE.LatheGeometry(tblTopPts, 32);
     var fullTableGeo = mergeBufferGeometriesSimple([tblFootA, tblFootB, tblColGeo, tblTopGeo]);
 
+    // 肉厚口縁を持つ中空竹筒 LatheGeometry(20) ＋ 角度・高さをばらけさせたテーパー竹箸6本（素の空14角柱を完全排除）
+    var holderCupPts = [
+      new THREE.Vector2(0.000, 0.000),
+      new THREE.Vector2(0.044, 0.000),
+      new THREE.Vector2(0.047, 0.042), // 竹節膨らみ
+      new THREE.Vector2(0.045, 0.126),
+      new THREE.Vector2(0.046, 0.134),
+      new THREE.Vector2(0.038, 0.134),
+      new THREE.Vector2(0.036, 0.018),
+      new THREE.Vector2(0.000, 0.018)
+    ];
+    var holderParts = [new THREE.LatheGeometry(holderCupPts, 20)];
+    var tableStickGeo = new THREE.CylinderGeometry(0.0052, 0.0032, 0.215, 8);
+    for (var hcS = 0; hcS < 6; hcS++) {
+      var stClone = tableStickGeo.clone();
+      var sAng = (hcS / 6) * Math.PI * 2 + 0.35;
+      var sTilt = 0.13 + (hcS % 3) * 0.045;
+      stClone.rotateZ(sTilt);
+      stClone.rotateY(sAng);
+      stClone.translate(
+        Math.cos(sAng) * 0.014,
+        0.125 + (hcS % 2) * 0.010,
+        Math.sin(sAng) * 0.014
+      );
+      holderParts.push(stClone);
+    }
+    var fullChopstickHolderGeo = mergeBufferGeometriesSimple(holderParts);
+
     for (var tb = 0; tb < bgTableCoords.length; tb++) {
       var txp = bgTableCoords[tb][0];
       var tzp = bgTableCoords[tb][1];
       var tblMesh = new THREE.Mesh(fullTableGeo, mats.MAT_WOOD_WALNUT);
-      tblMesh.position.set(txp, -0.95, tzp);
+      tblMesh.position.set(txp, alleyFloorY, tzp);
       tblMesh.castShadow = true;
       tblMesh.receiveShadow = true;
       scene.add(tblMesh);
-      queueStaticAO(txp, -0.946, tzp, 0.68, 0.68);
+      queueStaticAO(txp, alleyFloorY + 0.004, tzp, 0.68, 0.68);
 
-      // 卓上の白磁小鉢2〜3個＋竹製箸立て筒（人の気配と夜市屋台の密度）
       var bowlCountOnTbl = 2 + (tb % 2);
       for (var tbi = 0; tbi < bowlCountOnTbl; tbi++) {
         var bAng = tbi * 2.1 + tb * 0.8;
         var guestBowl = createCeramicBowlGroup(mats, tbi === 0, 0.21, bowlInnerAoMat);
-        guestBowl.position.set(txp + Math.cos(bAng) * 0.32, -0.205, tzp + Math.sin(bAng) * 0.32);
+        guestBowl.position.set(txp + Math.cos(bAng) * 0.32, alleyFloorY + 0.745, tzp + Math.sin(bAng) * 0.32);
+        guestBowl.rotation.y = bAng;
         scene.add(guestBowl);
       }
-      var holderCup = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.042, 0.13, 14), mats.MAT_WOOD_BAMBOO);
-      holderCup.position.set(txp + 0.04, -0.14, tzp - 0.05);
+      var holderCup = new THREE.Mesh(fullChopstickHolderGeo, mats.MAT_WOOD_BAMBOO);
+      holderCup.position.set(txp + 0.04, alleyFloorY + 0.745, tzp - 0.05);
+      holderCup.rotation.y = tb * 1.2;
       holderCup.castShadow = true;
       scene.add(holderCup);
     }
 
-    // 浮遊バグ完全解消：床 y=-0.95 に確実に接地する4本ハの字テーパー木脚＋中段丸貫リング＋面取り丸座面（全16脚）
     var stoolSeatPts = [
       new THREE.Vector2(0.00, 0.445),
       new THREE.Vector2(0.175, 0.445),
@@ -2535,7 +3397,6 @@
     var legFrameParts = [];
     for (var sl = 0; sl < 4; sl++) {
       var la = (sl / 4) * Math.PI * 2 + Math.PI * 0.25;
-      // 座面裏 (r=0.11, y=0.455) -> 床接地 (r=0.185, y=0.00) のハの字テーパー木脚（上径0.028m -> 下径0.019m）
       var legLen = 0.462;
       var legCyl = new THREE.CylinderGeometry(0.028, 0.019, legLen, 10);
       var splayTilt = 0.165;
@@ -2550,7 +3411,8 @@
     legFrameParts.push(stretcherRing);
     var stoolWoodFrameGeo = mergeBufferGeometriesSimple(legFrameParts);
 
-    var totalStools = bgTableCoords.length * 4; // 16脚
+    // 客席16脚＋屋台右外脇の予備丸椅子2脚＝計18脚
+    var totalStools = bgTableCoords.length * 4 + 2;
     var stoolSeatsInst = new THREE.InstancedMesh(stoolSeatLathe, mats.MAT_FABRIC_APRON.clone(), totalStools);
     var stoolLegsInst = new THREE.InstancedMesh(stoolWoodFrameGeo, mats.MAT_WOOD_BAMBOO.clone(), totalStools);
     stoolSeatsInst.castShadow = true;
@@ -2561,36 +3423,50 @@
     var stIdx = 0;
     for (var tb2 = 0; tb2 < bgTableCoords.length; tb2++) {
       for (var sc = 0; sc < 4; sc++) {
-        // 角度や引き具合を少しずつばらけさせて自然な人の気配を出す
         var jitterAng = Math.sin(tb2 * 3.7 + sc * 2.3) * 0.16;
         var pullDist = 0.88 + Math.cos(tb2 * 5.1 + sc * 1.9) * 0.09;
         var angS = (sc / 4) * Math.PI * 2 + 0.38 + jitterAng;
         var sx = bgTableCoords[tb2][0] + Math.cos(angS) * pullDist;
         var sz = bgTableCoords[tb2][1] + Math.sin(angS) * pullDist;
-        dummy.position.set(sx, -0.95, sz);
+        dummy.position.set(sx, alleyFloorY, sz);
         dummy.rotation.set(0, -angS + jitterAng * 0.8, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         stoolSeatsInst.setMatrixAt(stIdx, dummy.matrix);
         stoolLegsInst.setMatrixAt(stIdx, dummy.matrix);
         stIdx++;
-        queueStaticAO(sx, -0.946, sz, 0.25, 0.25);
+        queueStaticAO(sx, alleyFloorY + 0.004, sz, 0.25, 0.25);
       }
     }
+    // 屋台右外脇の予備丸椅子2脚（x = +5.48, z = -1.92）
+    for (var exS = 0; exS < 2; exS++) {
+      dummy.position.set(5.48 + exS * 0.04, alleyFloorY + exS * 0.49, -1.92 + exS * 0.03);
+      dummy.rotation.set(0, 0.35 + exS * 0.65, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      stoolSeatsInst.setMatrixAt(stIdx, dummy.matrix);
+      stoolLegsInst.setMatrixAt(stIdx, dummy.matrix);
+      stIdx++;
+    }
+    queueStaticAO(5.49, alleyFloorY + 0.004, -1.91, 0.28, 0.28);
+
     stoolSeatsInst.instanceMatrix.needsUpdate = true;
     stoolLegsInst.instanceMatrix.needsUpdate = true;
     scene.add(stoolSeatsInst, stoolLegsInst);
 
-    // 遠景（z = -9.5 〜 -13.5）：夜市の向かい側屋台の傾斜庇シルエット3棟と街路柱（無地の虚空を完全排除）
+    // 遠景：向かい側屋台列 5棟（x = -7.6, -3.8, +0.3, +4.4, +8.1）＋軒下の淡いアンバー内照カウンター面
     var farStallSpecs = [
-      { x: -4.2, z: -10.8, w: 3.4 },
-      { x: 0.2, z: -11.8, w: 3.8 },
-      { x: 4.8, z: -11.2, w: 3.5 }
+      { x: -7.6, z: -11.4, w: 3.3 },
+      { x: -3.8, z: -10.9, w: 3.4 },
+      { x: 0.3, z: -12.0, w: 3.8 },
+      { x: 4.4, z: -11.1, w: 3.5 },
+      { x: 8.1, z: -11.7, w: 3.3 }
     ];
+    var farWarmGlowMat = new THREE.MeshBasicMaterial({ color: 0xffb664 });
     for (var fs = 0; fs < farStallSpecs.length; fs++) {
       var fsp = farStallSpecs[fs];
       var fGroup = new THREE.Group();
-      fGroup.position.set(fsp.x, -0.95, fsp.z);
+      fGroup.position.set(fsp.x, alleyFloorY, fsp.z);
 
       var fCounter = new THREE.Mesh(
         createBeveledSlabGeometry(fsp.w, 0.92, 1.1, 0.04, 0.02, 1.8, 1.0),
@@ -2606,45 +3482,57 @@
 
       var fAwning = new THREE.Mesh(
         createBeveledSlabGeometry(fsp.w + 0.5, 0.09, 1.65, 0.03, 0.015, 1.8, 1.2),
-        mats.MAT_FABRIC_NOREN
+        fs % 2 === 0 ? mats.MAT_FABRIC_NOREN : mats.MAT_FABRIC_APRON
       );
       fAwning.position.set(0, 2.82, 0.20);
       fAwning.rotation.x = 0.26;
 
-      fGroup.add(fCounter, fPostL, fPostR, fAwning);
+      var fInnerGlow = new THREE.Mesh(new THREE.PlaneGeometry(fsp.w * 0.80, 0.72), farWarmGlowMat);
+      fInnerGlow.position.set(0, 1.42, -0.25);
+
+      fGroup.add(fCounter, fPostL, fPostR, fAwning, fInnerGlow);
       scene.add(fGroup);
     }
 
     // ========================================================================
-    // 3-C. 厨房中景：専用コンロ台＋槌目銅製寸胴鍋（構図修正 x=0.96, z=-1.42）＋竹蒸籠2段重ね＋薬味小壺
+    // 3-C. 厨房中景（構図最適化：コンロ台 x=0.24、銅鍋＆鋳鉄五徳 x=0.66,z=-1.46、竹蒸籠 x=-0.28,z=-1.50）
     // ========================================================================
-    // 1) 一段低い石天板＋鋳鉄五徳付き厨房コンロ台（中心 (0.52, -0.49, -1.45), 幅 1.95 × 高さ 0.92 × 奥行 0.98）
     var stoveCabinet = new THREE.Mesh(
-      createBeveledSlabGeometry(1.95, 0.84, 0.96, 0.04, 0.02, 1.95, 0.96),
+      createBeveledSlabGeometry(1.96, 0.82, 0.96, 0.04, 0.02, 1.96, 0.96),
       mats.MAT_WALL_BRICK
     );
-    stoveCabinet.position.set(0.52, -0.53, -1.45);
+    stoveCabinet.position.set(0.24, -0.50, -1.48);
     stoveCabinet.castShadow = true;
     stoveCabinet.receiveShadow = true;
 
     var stoveStoneTop = new THREE.Mesh(
-      createBeveledSlabGeometry(2.02, 0.08, 1.02, 0.035, 0.016, 1.4, 1.0),
+      createBeveledSlabGeometry(2.04, 0.08, 1.02, 0.035, 0.016, 1.4, 1.0),
       mats.MAT_FLOOR_TERRAZZO
     );
-    stoveStoneTop.position.set(0.52, -0.07, -1.45);
+    stoveStoneTop.position.set(0.24, -0.07, -1.48);
     stoveStoneTop.castShadow = true;
     stoveStoneTop.receiveShadow = true;
     scene.add(stoveCabinet, stoveStoneTop);
-    queueStaticAO(0.52, -0.946, -1.45, 1.08, 0.58);
+    queueStaticAO(0.24, stallFloorY + 0.004, -1.48, 1.08, 0.58);
 
-    // 鋳鉄五徳リング（銅鍋下）
-    var trivetRingGeo = new THREE.TorusGeometry(0.36, 0.022, 10, 28);
+    // 鋳鉄五徳（専用砂型鋳鉄マテリアル MAT_METAL_CAST_IRON 適用、リング＋4本爪）
+    var trivetParts = [];
+    var trivetRingGeo = new THREE.TorusGeometry(0.35, 0.022, 10, 28);
     trivetRingGeo.rotateX(Math.PI * 0.5);
-    var trivetRing = new THREE.Mesh(trivetRingGeo, mats.MAT_PROTAGONIST_HAIR);
-    trivetRing.position.set(0.96, -0.01, -1.42);
-    scene.add(trivetRing);
+    trivetParts.push(trivetRingGeo);
+    for (var tv = 0; tv < 4; tv++) {
+      var tvAng = (tv / 4) * Math.PI * 2 + 0.4;
+      var claw = createBeveledSlabGeometry(0.11, 0.032, 0.036, 0.008, 0.005, 0.3, 0.3);
+      claw.rotateY(-tvAng);
+      claw.translate(Math.cos(tvAng) * 0.33, 0.010, Math.sin(tvAng) * 0.33);
+      trivetParts.push(claw);
+    }
+    var trivetMesh = new THREE.Mesh(mergeBufferGeometriesSimple(trivetParts), mats.MAT_METAL_CAST_IRON);
+    trivetMesh.position.set(0.66, -0.01, -1.46);
+    trivetMesh.castShadow = true;
+    scene.add(trivetMesh);
 
-    // 2) 槌目銅製寸胴鍋（位置 (0.96, -0.02, -1.42)：4:3/iPad/16:9 すべてで右端切れせず両取っ手まで構図内に収まる）
+    // 槌目銅製寸胴鍋（位置 (0.66, -0.02, -1.46)：両取っ手 X範囲 0.17〜1.15 で4:3/iPadでも余裕の収まり）
     var cauldronPts = [
       new THREE.Vector2(0.00, 0.00),
       new THREE.Vector2(0.35, 0.00),
@@ -2655,14 +3543,13 @@
       new THREE.Vector2(0.38, 0.475)
     ];
     var cauldronGroup = new THREE.Group();
-    cauldronGroup.position.set(0.96, -0.02, -1.42);
+    cauldronGroup.position.set(0.66, -0.02, -1.46);
 
     var cauldronMesh = new THREE.Mesh(new THREE.LatheGeometry(cauldronPts, 44), mats.MAT_METAL_COPPER);
     cauldronMesh.castShadow = true;
     cauldronMesh.receiveShadow = true;
     cauldronGroup.add(cauldronMesh);
 
-    // 左右の真鍮リベット留め丸環取っ手（最大X範囲 0.96 ± 0.49 => x = 0.47 〜 1.45）
     var bracketGeo = createBeveledSlabGeometry(0.036, 0.09, 0.11, 0.01, 0.006, 0.3, 0.3);
     var ringHandleGeo = new THREE.TorusGeometry(0.062, 0.013, 10, 22);
     for (var hs = -1; hs <= 1; hs += 2) {
@@ -2677,12 +3564,10 @@
       cauldronGroup.add(brk, hRing);
     }
 
-    // 銅鍋内のメニスカス＆薬味入り麻辣湯スープ面
-    var cauldronSoupGroup = createMeniscusSoupAssembly(0.39, mats, null);
+    var cauldronSoupGroup = createMeniscusSoupAssembly(0.39, mats, chiliSliceMat, null);
     cauldronSoupGroup.position.y = 0.42;
     cauldronGroup.add(cauldronSoupGroup);
 
-    // 鍋縁に掛かるステンレス大お玉（半球皿＋湾曲フック柄）
     var ladleGroup = new THREE.Group();
     var ladleCupGeo = new THREE.SphereGeometry(0.075, 20, 14, 0, Math.PI * 2, Math.PI * 0.48, Math.PI * 0.52);
     var ladleCup = new THREE.Mesh(ladleCupGeo, mats.MAT_METAL_STAINLESS);
@@ -2699,42 +3584,45 @@
     cauldronGroup.add(ladleGroup);
 
     scene.add(cauldronGroup);
-    queueStaticAO(0.96, -0.025, -1.42, 0.48, 0.48);
+    queueStaticAO(0.66, -0.025, -1.46, 0.48, 0.48);
 
-    // 3) 鍋の左隣（x = -0.05, z = -1.48）：竹編み蒸籠（せいろ）2段重ね（半径0.24m＋ドーム蓋）＋薬味小壺2個
+    // 竹編み蒸籠2段（段差竹皮タガ付き LatheGeometry(36)、位置 (-0.28, -0.03, -1.50)）
     var seiroGroup = new THREE.Group();
-    seiroGroup.position.set(-0.05, -0.03, -1.48);
+    seiroGroup.position.set(-0.28, -0.03, -1.50);
+    var seiroTierLatheGeo = createWovenSeiroTierGeometry(0.238, 0.112);
     for (var sr = 0; sr < 2; sr++) {
-      var tierY = sr * 0.115;
-      var bodyCyl = new THREE.Mesh(new THREE.CylinderGeometry(0.238, 0.238, 0.105, 28), mats.MAT_WOOD_BAMBOO);
-      bodyCyl.position.y = tierY + 0.055;
-      bodyCyl.castShadow = true;
-      bodyCyl.receiveShadow = true;
-      var rimBand = new THREE.Mesh(new THREE.TorusGeometry(0.240, 0.011, 8, 28).rotateX(Math.PI * 0.5), darkFrameWoodMat);
-      rimBand.position.y = tierY + 0.105;
-      seiroGroup.add(bodyCyl, rimBand);
+      var tierY = sr * 0.112;
+      var seiroTier = new THREE.Mesh(seiroTierLatheGeo, mats.MAT_WOOD_BAMBOO);
+      seiroTier.position.y = tierY;
+      seiroTier.rotation.y = sr * 0.85 + 0.2;
+      seiroTier.castShadow = true;
+      seiroTier.receiveShadow = true;
+      var rimBand = new THREE.Mesh(new THREE.TorusGeometry(0.242, 0.009, 8, 32).rotateX(Math.PI * 0.5), darkFrameWoodMat);
+      rimBand.position.y = tierY + 0.104;
+      seiroGroup.add(seiroTier, rimBand);
     }
     var lidPts = [
-      new THREE.Vector2(0.00, 0.285),
-      new THREE.Vector2(0.14, 0.275),
-      new THREE.Vector2(0.242, 0.235),
-      new THREE.Vector2(0.242, 0.215),
-      new THREE.Vector2(0.00, 0.215)
+      new THREE.Vector2(0.00, 0.292),
+      new THREE.Vector2(0.14, 0.280),
+      new THREE.Vector2(0.244, 0.238),
+      new THREE.Vector2(0.244, 0.218),
+      new THREE.Vector2(0.00, 0.218)
     ];
-    var seiroLid = new THREE.Mesh(new THREE.LatheGeometry(lidPts, 28), mats.MAT_WOOD_BAMBOO);
+    var seiroLid = new THREE.Mesh(new THREE.LatheGeometry(lidPts, 36), mats.MAT_WOOD_BAMBOO);
     seiroLid.castShadow = true;
     seiroLid.receiveShadow = true;
-    var lidHandle = new THREE.Mesh(new THREE.TorusGeometry(0.035, 0.009, 8, 16), mats.MAT_WOOD_BAMBOO);
-    lidHandle.position.y = 0.292;
+    var lidHandle = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.009, 8, 16), mats.MAT_WOOD_BAMBOO);
+    lidHandle.position.y = 0.298;
     seiroGroup.add(seiroLid, lidHandle);
     scene.add(seiroGroup);
-    queueStaticAO(-0.05, -0.026, -1.48, 0.28, 0.28);
+    queueStaticAO(-0.28, -0.026, -1.50, 0.28, 0.28);
 
-    // コンロ台手前左端の薬味小壺2個
+    // 薬味小壺2個（(-0.56, -0.03, -1.18)・(-0.40, -0.03, -1.18)）
     for (var spj = 0; spj < 2; spj++) {
       var spicePot = new THREE.Mesh(jarGeo, spj === 0 ? mats.MAT_CERAMIC_IVORY : mats.MAT_CERAMIC_MAIN_BOWL);
       spicePot.scale.setScalar(0.68);
-      spicePot.position.set(-0.34 + spj * 0.16, -0.03, -1.16);
+      spicePot.position.set(-0.56 + spj * 0.16, -0.03, -1.18);
+      spicePot.rotation.y = spj * 1.4;
       spicePot.castShadow = true;
       spicePot.receiveShadow = true;
       scene.add(spicePot);
@@ -2742,107 +3630,135 @@
 
     // ========================================================================
     // 4. カウンター上の各ステーション構築
-    //    左端：空ボウル置き場（リセット）
-    //    第1段階：野菜・きのこ冷蔵ケース（凹型バット5個＋クリア防風ガラスフード＋具材7〜9個山盛り）
-    //    第2段階：麺・肉・団子冷蔵ケース（凹型バット6個＋クリア防風ガラスフード＋具材7〜9個山盛り）
-    //    第3段階：レジ台の段付き蛇腹支柱秤・コイントレイ・ベルマウス型真鍮ホッパー＆湾曲コイン樋
     // ========================================================================
     var resetStackGroup = new THREE.Group();
-    resetStackGroup.position.set(-3.55, counterTopY, 0.55);
+    resetStackGroup.position.set(-3.36, counterTopY, 0.42);
     var resetMatMesh = new THREE.Mesh(
-      createBeveledSlabGeometry(0.95, 0.025, 0.95, 0.08, 0.01, 0.95, 0.95),
+      createBeveledSlabGeometry(0.92, 0.025, 0.90, 0.08, 0.01, 0.92, 0.90),
       mats.MAT_FABRIC_MAT
     );
     resetMatMesh.receiveShadow = true;
     resetStackGroup.add(resetMatMesh);
 
+    // 人の手で積まれた自然な水平ズレ (±0.008m) とランダムY回転を持つ空ボウルスタック
     var spareBowls = [];
     for (var sb = 0; sb < 4; sb++) {
       var bClone = createCeramicBowlGroup(mats, false, 0.56, bowlInnerAoMat);
-      bClone.position.y = 0.02 + sb * 0.115;
+      var jxS = Math.sin(sb * 2.9 + 0.7) * 0.008;
+      var jzS = Math.cos(sb * 3.7 + 1.1) * 0.008;
+      bClone.position.set(jxS, 0.02 + sb * 0.115, jzS);
+      bClone.rotation.y = sb * 1.25 + 0.35;
+      bClone.rotation.z = (sb % 2 - 0.5) * 0.018;
       resetStackGroup.add(bClone);
       spareBowls.push(bClone);
     }
     scene.add(resetStackGroup);
-    queueStaticAO(-3.55, counterTopY + 0.004, 0.55, 0.56, 0.56);
+    queueStaticAO(-3.36, counterTopY + 0.004, 0.42, 0.55, 0.54);
 
     var interactivePans = [];
     var stageTransferTargets = [];
 
-    function populatePanIngredients(panGroup, id, panW, stageNumber) {
-      // 具材ごとに最も見栄え・判別性の高い山盛りドーム配置（7〜9個、3バリアント＋3軸回転＋スケール 0.98〜1.18）
-      var count = (id === 'renkon' || id === 'sliced_meat' || id === 'shrimp') ? 9 : (id === 'meatball' || id === 'kinoko') ? 8 : 7;
+    /**
+     * バット開口の約80〜86%を満たす大ぶり山盛り陳列（5〜6個、瓦状・ドーム状配置＋バット内接触AO）
+     */
+    function populatePanIngredients(panGroup, id, panW, panD, stageNumber) {
+      // バット内接触影AOデカール（具材が氷とバットに深く沈み込んで見える接地陰影）
+      var inPanAoMesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(panW * 0.82, panD * 0.78).rotateX(-Math.PI * 0.5),
+        panInnerAoMat
+      );
+      inPanAoMesh.position.y = 0.012;
+      inPanAoMesh.userData = { hitKind: 'INGREDIENT_PAN', ingredientId: id, stage: stageNumber };
+      panGroup.add(inPanAoMesh);
+
+      var isSixCount =
+        id === 'renkon' || id === 'shrimp' || id === 'sliced_meat' || id === 'meatball' || id === 'kinoko';
+      var count = isSixCount ? 6 : 5;
+
+      // 5個配置スロット（4隅瓦重ね＋中央冠ドーム）と 6個配置スロット（前後2列×3個の豊かな瓦状山盛り）
+      var slots5 = [
+        [-0.145, 0.032, -0.088],
+        [0.148, 0.035, -0.084],
+        [-0.142, 0.040, 0.092],
+        [0.146, 0.044, 0.088],
+        [0.005, 0.104, 0.008]
+      ];
+      var slots6 = [
+        [-0.175, 0.032, -0.096],
+        [0.004, 0.042, -0.102],
+        [0.178, 0.034, -0.092],
+        [-0.162, 0.056, 0.094],
+        [0.012, 0.098, 0.046],
+        [0.168, 0.058, 0.090]
+      ];
+
+      var widthRatio = panW / 0.65;
 
       for (var k = 0; k < count; k++) {
         var variantIdx = (k * 2 + id.length) % 3;
         var ing = buildIngredientMesh(id, variantIdx);
-        var isUpper = k >= Math.ceil(count * 0.56);
-        var ringCount = isUpper ? (count - Math.ceil(count * 0.56)) : Math.ceil(count * 0.56);
-        var idxInLayer = isUpper ? (k - Math.ceil(count * 0.56)) : k;
+        var baseSlot = isSixCount ? slots6[k] : slots5[k];
 
         var seed1 = Math.sin((k + 1) * 19.37 + id.charCodeAt(0)) * 15731.7;
         var j1 = seed1 - Math.floor(seed1) - 0.5;
         var seed2 = Math.cos((k + 2) * 31.13 + id.charCodeAt(1)) * 24593.3;
         var j2 = seed2 - Math.floor(seed2) - 0.5;
 
-        var sx = 0, sy = 0, sz = 0;
-        var rx = 0, ry = 0, rz = 0;
-        var sc = 1.02 + (j1 + 0.5) * 0.16; // 1.02 〜 1.18
+        var sx = baseSlot[0] * widthRatio + j1 * 0.022;
+        var sy = baseSlot[1] + Math.abs(j2) * 0.016;
+        var sz = baseSlot[2] + j2 * 0.018;
+        var rx = 0.18 + j1 * 0.24;
+        var ry = k * 1.08 + j2 * 0.45;
+        var rz = j2 * 0.22;
+        var sc = 1.14 + ((k + id.length) % 3) * 0.06 + (j1 + 0.5) * 0.04; // 1.14 〜 1.30
 
         if (id === 'renkon') {
-          // 水平に寝かせず 25°〜40° 斜めに立て掛けて瓦状に重ね、正面カメラから穴がくっきり見える配置
-          var rCol = k % 3;
-          var rRow = Math.floor(k / 3);
-          sx = (rCol - 1) * (panW * 0.25) + j1 * 0.03;
-          sz = (rRow - 1) * 0.088 + j2 * 0.02;
-          sy = 0.042 + rRow * 0.024 + (rCol === 1 ? 0.015 : 0);
-          rx = 0.52 + j1 * 0.18; // 約30°〜35°手前へ起こす
-          ry = j2 * 0.45;
-          rz = (rCol - 1) * 0.18 + k * 0.35;
-          sc = 0.98 + (k % 3) * 0.06;
-        } else if (id === 'tofu') {
-          var angT = (idxInLayer / Math.max(1, ringCount)) * Math.PI * 2 + (isUpper ? 0.65 : 0.15);
-          var radT = isUpper ? 0.055 : 0.095;
-          sx = Math.cos(angT) * radT * (panW / 0.62) + j1 * 0.025;
-          sz = Math.sin(angT) * 0.082 + j2 * 0.02;
-          sy = (isUpper ? 0.105 : 0.028) + Math.abs(j1) * 0.018;
-          rx = j1 * 0.28 + (isUpper ? 0.18 : 0.05);
-          ry = angT * 0.7 + j2 * 0.8;
-          rz = j2 * 0.25;
-          sc = 0.98 + (k % 3) * 0.05;
+          // 斜め 28°〜38° に立て掛けて瓦状に重ね、穴と肉厚断面を正面カメラへ見せる
+          rx = 0.56 + j1 * 0.16;
+          ry = (k % 3 - 1) * 0.28 + j2 * 0.30;
+          rz = (k % 3 - 1) * 0.16 + k * 0.25;
+          sy = 0.052 + Math.floor(k / 3) * 0.028 + (k === 4 ? 0.024 : 0);
+          sc = 1.14 + (k % 3) * 0.05;
+        } else if (id === 'sliced_meat') {
+          // 太巻き霜降りロールの渦断面とサシが正面〜斜め上へ美しく並ぶ瓦盛り
+          rx = 0.26 + j1 * 0.18;
+          ry = (k % 2 === 0 ? 0.32 : -0.28) + j2 * 0.35;
+          rz = (k % 3 - 1) * 0.14;
+          sy = baseSlot[1] + 0.016;
+          sc = 1.14 + (k % 3) * 0.05;
+        } else if (id === 'shrimp') {
+          // 大ぶりC字むき海老の珊瑚朱と透け尾扇が立体的に絡み合う山盛り
+          rx = 0.34 + j1 * 0.22;
+          ry = k * 1.12 + 0.4;
+          rz = 0.16 + j2 * 0.26;
+          sy = baseSlot[1] + 0.018;
+          sc = 1.18 + (k % 3) * 0.06;
+        } else if (id === 'chukamen' || id === 'harusame') {
+          // 大ぶり高密度麺玉・春雨束がバット開口いっぱいに重なる盛り付け
+          sx = baseSlot[0] * 0.88 * widthRatio + j1 * 0.018;
+          sz = baseSlot[2] * 0.90 + j2 * 0.016;
+          sy = baseSlot[1] + 0.014;
+          rx = 0.16 + j1 * 0.18;
+          ry = k * 1.25;
+          rz = j2 * 0.16;
+          sc = 1.14 + (k % 3) * 0.04;
         } else if (id === 'qingcai' || id === 'hakusai') {
-          // 葉先と白い茎の対比が美しく見える放射ドーム盛り
-          var angV = (idxInLayer / Math.max(1, ringCount)) * Math.PI * 2 + (isUpper ? 0.5 : 0.2);
-          var radV = isUpper ? 0.05 : 0.09;
-          sx = Math.cos(angV) * radV * (panW / 0.62) + j1 * 0.02;
-          sz = Math.sin(angV) * 0.075 + j2 * 0.02;
-          sy = (isUpper ? 0.088 : 0.032) + (idxInLayer % 2) * 0.016;
-          rx = 0.22 + j1 * 0.20;
-          ry = angV + 0.6 + j2 * 0.4;
-          rz = -0.18 + j2 * 0.22;
-          sc = 1.04 + (k % 3) * 0.06;
+          sx = baseSlot[0] * 0.92 * widthRatio + j1 * 0.018;
+          sy = baseSlot[1] + 0.014;
+          rx = 0.24 + j1 * 0.18;
+          ry = k * 1.18 + 0.5;
+          rz = -0.15 + j2 * 0.20;
+          sc = 1.15 + (k % 3) * 0.05;
         } else if (id === 'kinoko') {
-          // 立体十字飾り切りの傘が正面カメラへ向く山盛りドーム
-          var angM = (idxInLayer / Math.max(1, ringCount)) * Math.PI * 2 + (isUpper ? 0.8 : 0.1);
-          var radM = isUpper ? 0.052 : 0.102;
-          sx = Math.cos(angM) * radM * (panW / 0.62) + j1 * 0.02;
-          sz = Math.sin(angM) * 0.082 + j2 * 0.02;
-          sy = (isUpper ? 0.092 : 0.026) + (k === count - 1 ? 0.028 : 0);
-          rx = 0.24 + Math.sin(angM) * 0.22;
-          ry = k * 1.15;
-          rz = -Math.cos(angM) * 0.22;
-          sc = 0.98 + (k % 3) * 0.06;
-        } else {
-          // 春雨・中華麺・カール霜降り肉・肉団子・むきエビ・蛇腹湯葉の豊かな2段ドーム盛り
-          var angG = (idxInLayer / Math.max(1, ringCount)) * Math.PI * 2 + (isUpper ? 0.72 : 0.25);
-          var radG = isUpper ? (ringCount <= 1 ? 0.0 : 0.055) : 0.098;
-          sx = Math.cos(angG) * radG * (panW / 0.62) + j1 * 0.024;
-          sz = Math.sin(angG) * (isUpper ? 0.055 : 0.086) + j2 * 0.022;
-          sy = (isUpper ? 0.096 : 0.032) + (idxInLayer % 2) * 0.016;
-          rx = 0.18 + j1 * 0.32;
-          ry = angG + k * 0.85;
-          rz = j2 * 0.28;
-          sc = (id === 'harusame' || id === 'chukamen') ? (0.98 + (k % 3) * 0.05) : (1.02 + (k % 3) * 0.06);
+          // 十字飾り切りが正面カメラへはっきり見える角度
+          rx = 0.28 + j1 * 0.16;
+          ry = k * 1.05;
+          rz = (k % 3 - 1) * 0.16;
+          sy = baseSlot[1] + 0.008;
+          sc = 1.14 + (k % 3) * 0.05;
+        } else if (id === 'meatball') {
+          sy = baseSlot[1] + 0.022;
+          sc = 1.16 + (k % 3) * 0.05;
         }
 
         ing.position.set(sx, sy, sz);
@@ -2857,13 +3773,14 @@
       }
     }
 
+    var iceScatterSpecs = [];
+
     function buildChilledCase(centerX, width, stageNumber, itemIds) {
       var caseGroup = new THREE.Group();
       caseGroup.position.set(centerX, counterTopY, -0.32);
 
-      // ステンレス傾斜ケース外枠（凹みベッド構造）
       var frameBase = new THREE.Mesh(
-        createBeveledSlabGeometry(width, 0.22, 1.04, 0.05, 0.022, 1.2, 1.0),
+        createBeveledSlabGeometry(width, 0.22, 1.08, 0.05, 0.022, 1.2, 1.0),
         mats.MAT_METAL_STAINLESS
       );
       frameBase.position.y = 0.11;
@@ -2872,22 +3789,37 @@
       frameBase.receiveShadow = true;
       caseGroup.add(frameBase);
 
-      // 敷き氷水面ベース（receiveShadow = true 必須修正）
+      // バット開口最大化：横幅 (width - 0.14)/3 (約0.65〜0.67m)、奥行 panD = 0.43m
+      var cols = 3;
+      var panW = (width - 0.14) / cols;
+      var panD = 0.43;
+      var panCenters = [];
+      for (var pci = 0; pci < itemIds.length; pci++) {
+        var r0 = Math.floor(pci / cols);
+        var c0 = pci % cols;
+        var rc0 = r0 === 1 && itemIds.length === 5 ? 2 : cols;
+        panCenters.push({
+          x: (c0 - (rc0 - 1) * 0.5) * panW,
+          z: (r0 - 0.5) * (panD + 0.044)
+        });
+      }
+
+      // 48×24分割の起伏付き敷き氷ハイトフィールド曲面
       var iceBed = new THREE.Mesh(
-        createBeveledSlabGeometry(width - 0.12, 0.055, 0.90, 0.04, 0.015, 0.9, 0.9),
+        createUndulatingIceBedGeometry(width - 0.08, 0.98, panCenters, panW - 0.02, panD),
         mats.MAT_LIQUID_CHILLED_ICE
       );
-      iceBed.position.set(0, 0.225, 0);
+      iceBed.position.set(0, 0.252, 0);
       iceBed.rotation.x = 0.14;
       iceBed.receiveShadow = true;
       caseGroup.add(iceBed);
 
-      // 屋台冷蔵ケースのクリア防風ガラスフード（背面 z=-0.46 から高さ 0.52m 立ち上がり手前へ 0.24m 庇状に張り出す・レイキャスト対象外）
+      // クリア防風ガラスフード（専用 MAT_GLASS_SNEEZEGUARD・レイキャスト対象外）
       var hoodGroup = new THREE.Group();
       var postCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(0, 0.20, -0.46),
-        new THREE.Vector3(0, 0.56, -0.45),
-        new THREE.Vector3(0, 0.72, -0.22)
+        new THREE.Vector3(0, 0.20, -0.48),
+        new THREE.Vector3(0, 0.56, -0.47),
+        new THREE.Vector3(0, 0.72, -0.23)
       ]);
       var postTubeGeo = new THREE.TubeGeometry(postCurve, 16, 0.013, 10, false);
       for (var hp = 0; hp < 4; hp++) {
@@ -2901,34 +3833,26 @@
       var topCrossBarGeo = new THREE.CylinderGeometry(0.012, 0.012, width * 0.94, 12);
       topCrossBarGeo.rotateZ(Math.PI * 0.5);
       var rearCrossBar = new THREE.Mesh(topCrossBarGeo, mats.MAT_METAL_STAINLESS);
-      rearCrossBar.position.set(0, 0.56, -0.45);
+      rearCrossBar.position.set(0, 0.56, -0.47);
       var frontLipBar = new THREE.Mesh(topCrossBarGeo, mats.MAT_METAL_STAINLESS);
-      frontLipBar.position.set(0, 0.72, -0.22);
+      frontLipBar.position.set(0, 0.72, -0.23);
       hoodGroup.add(rearCrossBar, frontLipBar);
 
-      // 背面立ち上がりガラス＆上部庇ガラス
       var backGlass = new THREE.Mesh(new THREE.PlaneGeometry(width * 0.93, 0.36), mats.MAT_GLASS_SNEEZEGUARD);
-      backGlass.position.set(0, 0.38, -0.455);
+      backGlass.position.set(0, 0.38, -0.475);
       var canopyGlass = new THREE.Mesh(new THREE.PlaneGeometry(width * 0.93, 0.28), mats.MAT_GLASS_SNEEZEGUARD);
-      canopyGlass.position.set(0, 0.64, -0.335);
+      canopyGlass.position.set(0, 0.64, -0.35);
       canopyGlass.rotation.x = -0.96;
       hoodGroup.add(backGlass, canopyGlass);
-      caseGroup.add(hoodGroup); // interactivePans に含めないためレイキャストを一切遮蔽しない
+      caseGroup.add(hoodGroup);
 
-      // 凹型ガストロノームバット配置（外寸 panW-0.03 × 奥行 0.38m, フランジ幅 0.022m, 角R 0.035m, 深さ 0.075m）
-      var cols = 3;
-      var panW = (width - 0.24) / cols;
-      var panD = 0.38;
-      var recessedPanGeo = createRecessedHotelPanGeometry(panW - 0.03, panD, 0.075, 0.022, 0.035);
+      var recessedPanGeo = createRecessedHotelPanGeometry(panW - 0.022, panD, 0.075, 0.020, 0.034);
 
       for (var i = 0; i < itemIds.length; i++) {
         var id = itemIds[i];
-        var row = Math.floor(i / cols);
-        var col = i % cols;
-        var rowCols = row === 1 && itemIds.length === 5 ? 2 : cols;
-        var localX = (col - (rowCols - 1) * 0.5) * panW;
-        var localZ = (row - 0.5) * (panD + 0.055);
-        var localY = 0.275 - localZ * Math.tan(0.14);
+        var localX = panCenters[i].x;
+        var localZ = panCenters[i].z;
+        var localY = 0.278 - localZ * Math.tan(0.14);
 
         var panGroup = new THREE.Group();
         panGroup.position.set(localX, localY, localZ);
@@ -2940,57 +3864,83 @@
         panMesh.userData = { hitKind: 'INGREDIENT_PAN', ingredientId: id, stage: stageNumber };
         panGroup.add(panMesh);
 
-        populatePanIngredients(panGroup, id, panW, stageNumber);
+        populatePanIngredients(panGroup, id, panW, panD, stageNumber);
 
         caseGroup.add(panGroup);
         interactivePans.push({ id: id, stage: stageNumber, group: panGroup, baseY: localY });
       }
 
-      // 手前のボウル置きランチョン麻マット
+      iceScatterSpecs.push({ centerX: centerX, width: width, panCenters: panCenters, panW: panW, panD: panD });
+
+      // 手前のボウル置きランチョン麻マット（ボウルアンカー -2.15 / +0.15 に完全整合）
       var stationMat = new THREE.Mesh(
-        createBeveledSlabGeometry(1.18, 0.022, 0.84, 0.07, 0.01, 1.18, 0.84),
+        createBeveledSlabGeometry(1.16, 0.022, 0.84, 0.07, 0.01, 1.16, 0.84),
         mats.MAT_FABRIC_MAT
       );
-      stationMat.position.set(0, 0.011, 1.04);
+      stationMat.position.set(stageNumber === 2 ? 0.01 : 0, 0.011, 1.04);
       stationMat.receiveShadow = true;
       stationMat.userData = { hitKind: 'STATION_TARGET', targetStage: stageNumber };
       caseGroup.add(stationMat);
       stageTransferTargets.push(stationMat);
 
       scene.add(caseGroup);
-      queueStaticAO(centerX, counterTopY + 0.004, -0.32, width * 0.54, 0.62);
+      queueStaticAO(centerX, counterTopY + 0.004, -0.32, width * 0.54, 0.64);
       return { caseGroup: caseGroup, stationMat: stationMat };
     }
 
-    buildChilledCase(-2.15, 2.15, 1, ['qingcai', 'hakusai', 'kinoko', 'renkon', 'tofu']);
-    buildChilledCase(0.15, 2.25, 2, ['harusame', 'chukamen', 'sliced_meat', 'meatball', 'shrimp', 'yuba']);
+    buildChilledCase(-2.15, 2.08, 1, ['qingcai', 'hakusai', 'kinoko', 'renkon', 'tofu']);
+    buildChilledCase(0.14, 2.16, 2, ['harusame', 'chukamen', 'sliced_meat', 'meatball', 'shrimp', 'yuba']);
 
-    // 冷蔵ケース上のクラッシュアイス結晶 InstancedMesh（280粒、影受け対応）
-    var iceCrystalGeo = new THREE.DodecahedronGeometry(0.030, 0);
-    var iceInstanced = new THREE.InstancedMesh(iceCrystalGeo, mats.MAT_LIQUID_CHILLED_ICE.clone(), 280);
-    iceInstanced.receiveShadow = true;
-    for (var ic = 0; ic < 280; ic++) {
-      var isCase2 = ic >= 140;
-      var cx = (isCase2 ? 0.15 : -2.15) + (((ic * 73) % 100) / 100 - 0.5) * 1.94;
-      var cz = -0.32 + (((ic * 41) % 100) / 100 - 0.5) * 0.84;
-      var cy = counterTopY + 0.255 - (cz + 0.32) * Math.tan(0.14);
-      dummy.position.set(cx, cy, cz);
-      dummy.rotation.set(ic * 0.7, ic * 1.1, ic * 0.5);
-      dummy.scale.set(0.8 + (ic % 5) * 0.14, 0.55 + (ic % 3) * 0.15, 0.8 + (ic % 4) * 0.12);
-      dummy.updateMatrix();
-      iceInstanced.setMatrixAt(ic, dummy.matrix);
+    // 不規則ロックアイス結晶 InstancedMesh（合計360粒＝120粒×3種劈開ジオメトリ、全インスタンス setColorAt #ffffff〜#dff6ff）
+    var totalIceCrystals = 360;
+    var crystalsPerVariant = 120;
+    var iceInstMat = mats.MAT_LIQUID_CHILLED_ICE.clone();
+    iceInstMat.name = 'MAT_LIQUID_CHILLED_ICE_INST';
+    var tmpIceCol = new THREE.Color();
+
+    for (var iv = 0; iv < 3; iv++) {
+      var rockIceGeo = createCleavedRockIceGeometry(iv * 4.3 + 1.2);
+      var iceInst = new THREE.InstancedMesh(rockIceGeo, iceInstMat, crystalsPerVariant);
+      iceInst.receiveShadow = true;
+      for (var ic = 0; ic < crystalsPerVariant; ic++) {
+        var globalIdx = iv * crystalsPerVariant + ic;
+        var cSpec = iceScatterSpecs[globalIdx >= 180 ? 1 : 0];
+        var pList = cSpec.panCenters;
+        var anchorPan = pList[globalIdx % pList.length];
+        var perimSide = (globalIdx * 7) % 4;
+        var along = (((globalIdx * 53) % 100) / 100 - 0.5) * 2.0;
+        var jitterOut = 0.94 + ((globalIdx * 29) % 18) * 0.012;
+        var lxIce = anchorPan.x + (perimSide < 2 ? along * cSpec.panW * 0.48 : (perimSide === 2 ? -1 : 1) * cSpec.panW * 0.48 * jitterOut);
+        var lzIce = anchorPan.z + (perimSide >= 2 ? along * cSpec.panD * 0.48 : (perimSide === 0 ? -1 : 1) * cSpec.panD * 0.48 * jitterOut);
+        lxIce = clampVal(lxIce, -cSpec.width * 0.46, cSpec.width * 0.46);
+        lzIce = clampVal(lzIce, -0.46, 0.46);
+
+        var wxIce = cSpec.centerX + lxIce;
+        var wzIce = -0.32 + lzIce;
+        var wyIce = counterTopY + 0.285 - lzIce * Math.tan(0.14) + (globalIdx % 3) * 0.007;
+
+        dummy.position.set(wxIce, wyIce, wzIce);
+        dummy.rotation.set(globalIdx * 0.73, globalIdx * 1.19, globalIdx * 0.51);
+        dummy.scale.set(0.84 + (globalIdx % 5) * 0.13, 0.62 + (globalIdx % 3) * 0.15, 0.82 + (globalIdx % 4) * 0.12);
+        dummy.updateMatrix();
+        iceInst.setMatrixAt(ic, dummy.matrix);
+
+        var blueMix = ((globalIdx * 31) % 100) / 100;
+        tmpIceCol.setRGB(lerpVal(1.0, 0.875, blueMix), lerpVal(1.0, 0.965, blueMix), 1.0);
+        iceInst.setColorAt(ic, tmpIceCol);
+      }
+      iceInst.instanceMatrix.needsUpdate = true;
+      if (iceInst.instanceColor) iceInst.instanceColor.needsUpdate = true;
+      scene.add(iceInst);
     }
-    iceInstanced.instanceMatrix.needsUpdate = true;
-    scene.add(iceInstanced);
 
     // ========================================================================
-    // 第3段階：レジ台の段付き真鍮フランジ＋蛇腹リング支柱秤＆ベルマウス型ホッパー＆湾曲コイン樋（文字・記号ゼロ）
+    // 第3段階：レジ台の真鍮秤・コイントレイ・ベルマウスホッパー＆湾曲コイン樋
     // ========================================================================
     var checkoutGroup = new THREE.Group();
     checkoutGroup.position.set(2.85, counterTopY, 0.45);
     scene.add(checkoutGroup);
 
-    // 秤の木製台座＋上下モールディング枠
     var scaleBasePlinth = new THREE.Mesh(
       createBeveledSlabGeometry(1.12, 0.055, 1.02, 0.09, 0.018, 1.2, 1.0),
       darkFrameWoodMat
@@ -3014,7 +3964,6 @@
     stageTransferTargets.push(scaleBaseMesh);
     queueStaticAO(2.38, counterTopY + 0.004, 0.56, 0.66, 0.62);
 
-    // 段付き真鍮フランジ台輪＋蛇腹リング支柱（LatheGeometry 32分割）
     var flangePts = [
       new THREE.Vector2(0.00, 0.195),
       new THREE.Vector2(0.24, 0.195),
@@ -3033,9 +3982,9 @@
 
     var bellowsPts = [new THREE.Vector2(0.00, 0.00)];
     for (var bw = 0; bw <= 16; bw++) {
-      var bt2 = bw / 16;
-      var br = 0.105 + 0.024 * Math.sin(bt2 * Math.PI * 6);
-      bellowsPts.push(new THREE.Vector2(br, bt2 * 0.16));
+      var bt3 = bw / 16;
+      var br = 0.105 + 0.024 * Math.sin(bt3 * Math.PI * 6);
+      bellowsPts.push(new THREE.Vector2(br, bt3 * 0.16));
     }
     bellowsPts.push(new THREE.Vector2(0.00, 0.16));
     var scaleShaftMesh = new THREE.Mesh(new THREE.LatheGeometry(bellowsPts, 32), mats.MAT_METAL_STAINLESS);
@@ -3059,7 +4008,6 @@
     checkoutGroup.add(scalePanMesh);
     stageTransferTargets.push(scalePanMesh);
 
-    // 会計コイン真鍮トレイ（主トレイ＋超山盛り時の拡張トレイ）
     var trayPts = [
       new THREE.Vector2(0.00, 0.00),
       new THREE.Vector2(0.48, 0.00),
@@ -3085,7 +4033,6 @@
     extraCoinTray.userData = { hitKind: 'COIN_TOWER' };
     checkoutGroup.add(extraCoinTray);
 
-    // クラシカル木製レジ筐体（上下モールディング枠＋真鍮コーナー飾り）＋ベルマウス型真鍮ホッパー（36分割）＋湾曲コイン樋（24×16分割）
     var regMoldingBot = new THREE.Mesh(
       createBeveledSlabGeometry(0.76, 0.07, 0.66, 0.07, 0.020, 0.9, 0.9),
       darkFrameWoodMat
@@ -3116,7 +4063,6 @@
     );
     regBrassTrim.position.set(1.22, 0.48, -0.24);
 
-    // ベルマウス型真鍮ホッパー（LatheGeometry 36分割）
     var hopperPts = [
       new THREE.Vector2(0.00, 0.66),
       new THREE.Vector2(0.18, 0.66),
@@ -3134,7 +4080,6 @@
     registerHopper.castShadow = true;
     registerHopper.receiveShadow = true;
 
-    // 滑らかに湾曲する真鍮コイン樋（TubeGeometry 24×16分割＋先端フレアカラー）
     var chuteCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(1.16, 0.73, -0.20),
       new THREE.Vector3(1.04, 0.71, -0.14),
@@ -3151,7 +4096,6 @@
     checkoutGroup.add(regMoldingBot, registerBody, regMoldingTop, regBrassTrim, registerHopper, coinChutePipe, chuteNozzleRing);
     queueStaticAO(4.07, counterTopY + 0.004, 0.21, 0.50, 0.46);
 
-    // 会計の金貨コイン InstancedMesh（最大180枚）
     var MAX_COINS = 180;
     var coinPts = [
       new THREE.Vector2(0.00, 0.00),
@@ -3199,7 +4143,6 @@
     bowlCarrierGroup.position.set(-2.15, counterTopY, 0.72);
     scene.add(bowlCarrierGroup);
 
-    // お椀を載せる竹木盆（立ち上がり縁リム付きの立体造形）
     var trayBedMesh = new THREE.Mesh(
       createBeveledSlabGeometry(1.06, 0.036, 0.92, 0.12, 0.014, 1.06, 0.92),
       mats.MAT_WOOD_BAMBOO
@@ -3229,9 +4172,10 @@
     woodenTrayMesh.add(trayBedMesh, trayHandleL, trayHandleR);
     bowlCarrierGroup.add(woodenTrayMesh);
 
-    // お椀高台⇔竹盆上面の密着接触影デカール（y = 0.047, 直径 0.80m, 中心不透明度 0.82）
     var footRingAoMat = mats.MAT_CONTACT_AO.clone();
     footRingAoMat.opacity = 0.96;
+    footRingAoMat.fog = false;
+    footRingAoMat.toneMapped = false;
     footRingAoMat.name = 'MAT_BOWL_FOOT_AO';
     var bowlFootRingAO = new THREE.Mesh(
       new THREE.PlaneGeometry(0.80, 0.80).rotateX(-Math.PI * 0.5),
@@ -3240,7 +4184,6 @@
     bowlFootRingAO.position.y = 0.047;
     bowlCarrierGroup.add(bowlFootRingAO);
 
-    // 竹盆⇔カウンター天板／計量皿の動的接触影
     var bowlAOGeo = new THREE.PlaneGeometry(1.38, 1.24);
     bowlAOGeo.rotateX(-Math.PI * 0.5);
     var bowlContactAO = new THREE.Mesh(bowlAOGeo, mats.MAT_CONTACT_AO);
@@ -3257,21 +4200,20 @@
     });
     bowlTiltPivot.add(mainBowlMeshGroup);
 
-    // お椀内の具材の山グループ（下層ピース接触影ディスク付き）
     var bowlIngredientsGroup = new THREE.Group();
     bowlTiltPivot.add(bowlIngredientsGroup);
-    var pieceInterAoGeo = new THREE.PlaneGeometry(0.32, 0.32).rotateX(-Math.PI * 0.5);
+    var pieceInterAoGeo = new THREE.PlaneGeometry(0.36, 0.36).rotateX(-Math.PI * 0.5);
     var pieceInterAoMat = mats.MAT_CONTACT_AO.clone();
-    pieceInterAoMat.opacity = 0.44;
+    pieceInterAoMat.opacity = 0.46;
+    pieceInterAoMat.fog = false;
+    pieceInterAoMat.toneMapped = false;
     pieceInterAoMat.name = 'MAT_PIECE_STACK_AO';
 
-    // 完成時に注がれるメニスカス＆薬味ディテール付き麻辣スープ水面
-    var soupSurfaceMesh = createMeniscusSoupAssembly(0.60, mats, { hitKind: 'ACTIVE_BOWL' });
+    var soupSurfaceMesh = createMeniscusSoupAssembly(0.60, mats, chiliSliceMat, { hitKind: 'ACTIVE_BOWL' });
     soupSurfaceMesh.position.y = 0.42;
     soupSurfaceMesh.visible = false;
     bowlTiltPivot.add(soupSurfaceMesh);
 
-    // 控えめ成立時（STATE_END_MODEST_RELIEF）のみ添えられる白磁レンゲと竹箸
     var utensilsGroup = new THREE.Group();
     utensilsGroup.visible = false;
     var chopstickGeo = new THREE.CylinderGeometry(0.011, 0.0065, 0.92, 12);
@@ -3305,21 +4247,22 @@
     scene.add(spilledDebrisGroup);
 
     var dropShadowIndicator = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.44, 0.44).rotateX(-Math.PI * 0.5),
+      new THREE.PlaneGeometry(0.46, 0.46).rotateX(-Math.PI * 0.5),
       mats.MAT_CONTACT_AO
     );
     dropShadowIndicator.visible = false;
     scene.add(dropShadowIndicator);
 
-    // 主人公
     var protagonistRig = createProtagonistRig(mats);
-    protagonistRig.group.position.set(4.12, -0.32, 1.48);
+    protagonistRig.group.position.set(4.12, -0.28, 1.38);
     protagonistRig.group.rotation.y = -0.52;
     scene.add(protagonistRig.group);
-    queueStaticAO(4.12, -0.945, 1.48, 0.58, 0.58);
+    queueStaticAO(4.12, stallFloorY + 0.005, 1.38, 0.58, 0.58);
 
-    // 静的接触影（AO）InstancedMesh（専用クローンマテリアルで非Instancedメッシュと分離）
+    // 静的接触影（AO）InstancedMesh（fog: false 明示設定）
     var staticAoInstMat = mats.MAT_CONTACT_AO.clone();
+    staticAoInstMat.fog = false;
+    staticAoInstMat.toneMapped = false;
     staticAoInstMat.name = 'MAT_CONTACT_AO_INST';
     var aoPlaneGeo = new THREE.PlaneGeometry(2.0, 2.0);
     aoPlaneGeo.rotateX(-Math.PI * 0.5);
@@ -3335,7 +4278,7 @@
     staticAOInstanced.instanceMatrix.needsUpdate = true;
     scene.add(staticAOInstanced);
 
-    // 湯気パーティクル InstancedMesh（銅鍋座標 (0.96, 0.50, -1.42) に完全同期＋完成お椀18個＝36個）
+    // 湯気パーティクル InstancedMesh（銅鍋の新座標 (0.66, 0.50, -1.46) に完全同期）
     var STEAM_COUNT = 36;
     var steamGeo = new THREE.PlaneGeometry(0.42, 0.42);
     var steamInstanced = new THREE.InstancedMesh(steamGeo, mats.MAT_STEAM_PUFF, STEAM_COUNT);
@@ -3350,6 +4293,13 @@
       });
     }
     scene.add(steamInstanced);
+
+    // 安全検証：vertexColors: true の全メッシュに color 属性が存在することを保証
+    scene.traverse(function (obj) {
+      if (obj.isMesh && obj.material && obj.material.vertexColors && obj.geometry && !obj.geometry.attributes.color) {
+        fillUniformVertexColor(obj.geometry, 1.0, 1.0, 1.0);
+      }
+    });
 
     // ========================================================================
     // 7. ゲーム状態管理・山盛りレイアウト計算・物理アニメーション状態（stateTable完全準拠）
@@ -3374,34 +4324,43 @@
     var camOrbitYaw = 0;
     var camOrbitPitch = 0;
     var camDollyOffset = 0;
-    var smoothCamPos = new THREE.Vector3(-2.05, 2.55, 4.55);
-    var smoothCamLook = new THREE.Vector3(-1.85, 0.92, 0.10);
+
+    var initFraming = VISUAL_CAMERA_FRAMING.STAGE_1_VEG;
+    var initExtraZ = Math.max(0, (1.65 - camera.aspect) * 1.45);
+    var smoothCamPos = new THREE.Vector3(
+      initFraming.posX,
+      initFraming.posY + initExtraZ * 0.16,
+      initFraming.posZ + initExtraZ
+    );
+    var smoothCamLook = new THREE.Vector3(initFraming.lookX, initFraming.lookY, initFraming.lookZ);
+    camera.position.copy(smoothCamPos);
+    camera.lookAt(smoothCamLook);
 
     function computePieceLocalTransform(pieceIndex, totalPieces, dropOffsetX, dropOffsetZ, lookupSpec, itemId) {
       var itemSpec = ST.INGREDIENT_CATALOG[itemId];
       var layer = Math.floor(pieceIndex / 4);
       var slotInLayer = pieceIndex % 4;
       var goldenAngle = pieceIndex * 2.39996;
-      var baseRingR = Math.min(0.42, (0.10 + slotInLayer * 0.085) * (lookupSpec.crownSpread || 0.8));
-      var taper = Math.max(0.32, 1.0 - layer * 0.11);
-      var lx = dropOffsetX * 0.52 + Math.cos(goldenAngle) * baseRingR * taper;
-      var lz = dropOffsetZ * 0.52 + Math.sin(goldenAngle) * baseRingR * taper;
+      var baseRingR = Math.min(0.45, (0.11 + slotInLayer * 0.092) * (lookupSpec.crownSpread || 0.8));
+      var taper = Math.max(0.34, 1.0 - layer * 0.105);
+      var lx = dropOffsetX * 0.54 + Math.cos(goldenAngle) * baseRingR * taper;
+      var lz = dropOffsetZ * 0.54 + Math.sin(goldenAngle) * baseRingR * taper;
       var clampR = Math.hypot(lx, lz);
-      var maxR = 0.48 * taper + 0.08;
+      var maxR = 0.52 * taper + 0.08;
       if (clampR > maxR) {
         lx = (lx / clampR) * maxR;
         lz = (lz / clampR) * maxR;
       }
-      var heightBoost = 0.72 + (lookupSpec.heightScale || 0.5) * 0.42;
-      var ly = 0.17 + pieceIndex * 0.056 * heightBoost + (itemSpec.pieceHeight * 0.25);
-      var extraTilt = itemId === 'renkon' ? 0.42 : 0.0;
+      var heightBoost = 0.74 + (lookupSpec.heightScale || 0.5) * 0.42;
+      var ly = 0.175 + pieceIndex * 0.064 * heightBoost + itemSpec.pieceHeight * 0.25;
+      var extraTilt = itemId === 'renkon' ? 0.44 : 0.0;
       return {
         x: lx,
         y: ly,
         z: lz,
-        rotX: (dropOffsetZ * 0.5) + Math.sin(pieceIndex * 1.7) * 0.18 + extraTilt,
+        rotX: dropOffsetZ * 0.5 + Math.sin(pieceIndex * 1.7) * 0.18 + extraTilt,
         rotY: goldenAngle,
-        rotZ: (-dropOffsetX * 0.5) + Math.cos(pieceIndex * 1.3) * 0.18
+        rotZ: -dropOffsetX * 0.5 + Math.cos(pieceIndex * 1.3) * 0.18
       };
     }
 
@@ -3421,7 +4380,6 @@
           pieceRec.id
         );
         mesh.userData.targetLocal = tf;
-        // お椀内の具材間アンビエント減衰（上層が重なるほど下層ピースの接触影ディスクを有効化）
         if (mesh.userData.interAoDisc) {
           mesh.userData.interAoDisc.visible = (children.length - 1 - i) >= 2;
         }
@@ -3484,10 +4442,9 @@
       SoundFX.playPlop(spec.category === 'MEAT_NOODLE', res.lookup.overloadRatio);
       joyPulse = 1.0;
 
-      // 具材同士の重なり陰影を明瞭にする接触AOディスクを下部に添付
       if (!visualMesh.userData.interAoDisc) {
         var aoDisc = new THREE.Mesh(pieceInterAoGeo, pieceInterAoMat);
-        aoDisc.position.y = -0.028;
+        aoDisc.position.y = -0.030;
         aoDisc.visible = false;
         visualMesh.add(aoDisc);
         visualMesh.userData.interAoDisc = aoDisc;
@@ -3531,6 +4488,7 @@
       extraCoinTray.visible = false;
       woodenTrayMesh.visible = true;
       bowlFootRingAO.visible = true;
+      bowlContactAO.scale.set(1, 1, 1);
       soupPourAnim = 0;
       joyPulse = 0.5;
       coinTowerQuakePulse = 0;
@@ -3669,10 +4627,10 @@
             };
 
             var dragMesh = buildIngredientMesh(uData.ingredientId);
-            var scaleJitter = 0.94 + ((fsmCtx.elements.bowlPile.totalCount * 7) % 5) * 0.035;
+            var scaleJitter = 1.12 + ((fsmCtx.elements.bowlPile.totalCount * 7) % 5) * 0.02; // 1.12 〜 1.20
             dragMesh.scale.setScalar(scaleJitter);
             dragMesh.position.copy(topHit.point);
-            dragMesh.position.y += 0.18;
+            dragMesh.position.y += 0.20;
             activeFlyingGroup.add(dragMesh);
             dragState.dragMesh = dragMesh;
             return;
@@ -3727,14 +4685,14 @@
       updatePointerNDC(ev.clientX, ev.clientY);
 
       if (dragState.mode === 'DRAG_INGREDIENT' && dragState.dragMesh) {
-        var pileHoverY = counterTopY + 0.68 + fsmCtx.elements.bowlPile.heightScale * 0.48;
+        var pileHoverY = counterTopY + 0.72 + fsmCtx.elements.bowlPile.heightScale * 0.50;
         if (projectToHorizontalPlane(pileHoverY, planeIntersect)) {
           dragState.dragMesh.position.set(planeIntersect.x, pileHoverY, planeIntersect.z);
           dragState.dragMesh.rotation.y += dxPx * 0.015;
           dropShadowIndicator.visible = true;
           dropShadowIndicator.position.set(
             planeIntersect.x,
-            counterTopY + 0.52 + fsmCtx.elements.bowlPile.heightScale * 0.36,
+            counterTopY + 0.54 + fsmCtx.elements.bowlPile.heightScale * 0.38,
             planeIntersect.z
           );
         }
@@ -3863,13 +4821,13 @@
     );
 
     window.addEventListener('resize', function () {
-      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
     });
 
     // ========================================================================
-    // 9. 毎フレーム更新ループ（状態伝播・のれん＆提灯微風揺れ・湯気・カメラ追従）
+    // 9. 毎フレーム更新ループ（状態伝播・のれん＆提灯揺れ・湯気・計量皿AOスケール・アスペクト適応カメラ）
     // ========================================================================
     var prevTime = performance.now();
 
@@ -3884,7 +4842,6 @@
       coinTowerQuakePulse = Math.max(0, coinTowerQuakePulse - dtSec * 2.4);
       sipAnimPulse = Math.max(0, sipAnimPulse - dtSec * 2.0);
 
-      // 屋台のれん6枚の位相ずらし微風揺れ（X回転 ±0.035 rad）＆提灯の穏やかな揺れ
       for (var np = 0; np < norenPivots.length; np++) {
         var nRec = norenPivots[np];
         nRec.group.rotation.x = Math.sin(timeSec * 1.65 + nRec.phase) * 0.035;
@@ -3897,13 +4854,13 @@
         var fItem = flyingItems[fi];
         fItem.progress += dtSec * 3.1;
         var t = Math.min(1, fItem.progress);
-        var destY = counterTopY + 0.36 + fsmCtx.elements.bowlPile.heightScale * 0.42;
+        var destY = counterTopY + 0.38 + fsmCtx.elements.bowlPile.heightScale * 0.44;
         var destX = bowlPos.x + fItem.offsetX;
         var destZ = bowlPos.z + fItem.offsetZ;
         fItem.mesh.position.x = fItem.startPos.x + (destX - fItem.startPos.x) * t;
         fItem.mesh.position.z = fItem.startPos.z + (destZ - fItem.startPos.z) * t;
         fItem.mesh.position.y =
-          fItem.startPos.y + (destY - fItem.startPos.y) * t + Math.sin(t * Math.PI) * 0.55;
+          fItem.startPos.y + (destY - fItem.startPos.y) * t + Math.sin(t * Math.PI) * 0.56;
         fItem.mesh.rotation.y += dtSec * 5.0;
         if (t >= 1) {
           activeFlyingGroup.remove(fItem.mesh);
@@ -3920,12 +4877,13 @@
           spawnNewVisualCoin(idxToSpawn, fsmCtx.elements.coinStacker.coinColumns);
         }
         if (stepRes.stateChanged) {
-          var isDreadEnd = fsmCtx.currentState === 'STATE_END_EXTREME_TREMOR' || fsmCtx.currentState === 'STATE_END_MID_SHIVER';
+          var isDreadEnd =
+            fsmCtx.currentState === 'STATE_END_EXTREME_TREMOR' || fsmCtx.currentState === 'STATE_END_MID_SHIVER';
           SoundFX.playSoupFinish(isDreadEnd);
         }
       }
 
-      // 3) お椀のスライド追従・沈み込み・過負荷揺れ／横転
+      // 3) お椀のスライド追従・沈み込み・過負荷揺れ／横転・計量皿上の接触AOはみ出し防止
       if (dragState.mode !== 'DRAG_BOWL') {
         bowlPos.lerp(bowlTargetPos, Math.min(1, dtSec * 8.5));
       }
@@ -3945,7 +4903,17 @@
         : counterTopY - fsmCtx.elements.bowlPile.bowlSink * 0.16;
 
       bowlCarrierGroup.position.set(bowlPos.x, carrierBaseY, bowlPos.z);
-      bowlContactAO.position.set(bowlPos.x, (onScale ? counterTopY + 0.365 - scaleCompression : counterTopY + 0.005), bowlPos.z);
+      bowlContactAO.position.set(
+        bowlPos.x,
+        onScale ? counterTopY + 0.365 - scaleCompression : counterTopY + 0.005,
+        bowlPos.z
+      );
+      // 丸い真鍮計量皿の上では 0.60 スケールに絞り、皿外の空中へ四角い影が浮き出るバグを解消
+      if (onScale) {
+        bowlContactAO.scale.set(0.60, 1, 0.60);
+      } else {
+        bowlContactAO.scale.set(1, 1, 1);
+      }
       var isCollapsedState = fsmCtx.currentState === 'STATE_FAIL_OVERLOAD_COLLAPSE';
       bowlContactAO.visible = !isCollapsedState;
       bowlFootRingAO.visible = !isCollapsedState;
@@ -3986,7 +4954,7 @@
         deb.mesh.rotation.z += deb.vrz * dtSec;
 
         var overCounter = Math.abs(deb.mesh.position.x) < 4.35 && deb.mesh.position.z > -0.82 && deb.mesh.position.z < 1.25;
-        var groundLevel = overCounter ? deb.floorY : -0.88;
+        var groundLevel = overCounter ? deb.floorY : stallFloorY + 0.06;
         if (deb.mesh.position.y <= groundLevel) {
           deb.mesh.position.y = groundLevel;
           deb.vy = -deb.vy * 0.32;
@@ -4000,7 +4968,7 @@
         }
       }
 
-      // 5) 会計コインの山のアニメーション更新（湾曲真鍮コイン樋先端 (3.74, counterTopY+0.63, 0.40) から射出）
+      // 5) 会計コインの山のアニメーション更新
       extraCoinTray.visible = Boolean(fsmCtx.elements.coinStacker.extraTrayActive);
       coinInstanced.count = coinVisualList.length;
       var chuteWorldPos = new THREE.Vector3(3.74, counterTopY + 0.63, 0.40);
@@ -4053,7 +5021,7 @@
         utensilsGroup.rotation.z = sipAnimPulse * 0.14;
       }
 
-      // 湯気ビルボード更新（鍋側発生源座標を (0.96, 0.50, -1.42) に完全同期）
+      // 湯気ビルボード更新（鍋側発生源座標を新位置 (0.66, 0.50, -1.46) に完全同期）
       for (var spi = 0; spi < STEAM_COUNT; spi++) {
         var spRec = steamParticles[spi];
         spRec.phase = (spRec.phase + dtSec * spRec.speed) % 1.0;
@@ -4062,9 +5030,9 @@
           dummy.scale.set(0.0001, 0.0001, 0.0001);
           dummy.position.set(0, -10, 0);
         } else {
-          var baseX = spRec.isBowlSteam ? bowlPos.x : 0.96;
-          var baseY = spRec.isBowlSteam ? carrierBaseY + 0.56 + fsmCtx.elements.bowlPile.heightScale * 0.35 : 0.50;
-          var baseZ = spRec.isBowlSteam ? bowlPos.z : -1.42;
+          var baseX = spRec.isBowlSteam ? bowlPos.x : 0.66;
+          var baseY = spRec.isBowlSteam ? carrierBaseY + 0.58 + fsmCtx.elements.bowlPile.heightScale * 0.36 : 0.50;
+          var baseZ = spRec.isBowlSteam ? bowlPos.z : -1.46;
           var life = spRec.phase;
           var drift = Math.sin(timeSec * 1.8 + spi) * 0.075 * life;
           dummy.position.set(baseX + spRec.offsetX + drift, baseY + life * 0.92, baseZ + spRec.offsetZ);
@@ -4077,7 +5045,7 @@
       }
       steamInstanced.instanceMatrix.needsUpdate = true;
 
-      // 7) 非言語誘導ライト＆空ボウルスタックの呼吸アニメーション
+      // 7) 非言語誘導ライト＆空ボウルスタック（新座標 (-3.36, 1.15, 0.42) に同期）
       var pulse = 0.5 + 0.5 * Math.sin(timeSec * 4.2);
       if (fsmCtx.currentState === 'STAGE_1_VEG') {
         affordanceGlowLight.position.set(0.15, 1.25, 0.72);
@@ -4086,7 +5054,7 @@
         affordanceGlowLight.position.set(2.38, 1.25, 0.56);
         affordanceGlowLight.intensity = fsmCtx.elements.bowlPile.totalCount > 0 ? 0.65 + pulse * 0.55 : 0.22;
       } else if (ST.FSM_STATES[fsmCtx.currentState].isTerminal) {
-        affordanceGlowLight.position.set(-3.55, 1.15, 0.55);
+        affordanceGlowLight.position.set(-3.36, 1.15, 0.42);
         affordanceGlowLight.intensity = 0.75 + pulse * 0.65;
         spareBowls[3].position.y = 0.02 + 3 * 0.115 + pulse * 0.035;
       }
@@ -4094,14 +5062,16 @@
       // 8) 主人公リグ更新
       protagonistRig.update(timeSec, fsmCtx.elements.protagonist, joyPulse);
 
-      // 9) 透視投影カメラ追従
-      var preset = ST.FSM_STATES[fsmCtx.currentState].cameraPreset;
+      // 9) アスペクト適応＆視覚構図補正カメラ追従（非ドラッグ時の左偏りを廃止）
+      var preset = VISUAL_CAMERA_FRAMING[fsmCtx.currentState] || ST.FSM_STATES[fsmCtx.currentState].cameraPreset;
+      var aspectExtraZ = Math.max(0, (1.65 - camera.aspect) * 1.45);
       var pileTallZoom = Math.min(0.85, fsmCtx.elements.bowlPile.heightScale * 0.22 + (coinVisualList.length > 50 ? 0.38 : 0));
-      var baseOffsetX = preset.posX - preset.lookX;
-      var baseOffsetY = preset.posY - preset.lookY + pileTallZoom * 0.35;
-      var baseOffsetZ = preset.posZ - preset.lookZ + camDollyOffset + pileTallZoom * 0.55;
 
-      var dragTrackWeight = dragState.mode === 'DRAG_BOWL' ? 0.68 : 0.18;
+      var baseOffsetX = preset.posX - preset.lookX;
+      var baseOffsetY = preset.posY - preset.lookY + pileTallZoom * 0.35 + aspectExtraZ * 0.16;
+      var baseOffsetZ = preset.posZ - preset.lookZ + camDollyOffset + pileTallZoom * 0.55 + aspectExtraZ;
+
+      var dragTrackWeight = dragState.mode === 'DRAG_BOWL' ? 0.60 : 0.0;
       var targetLookX = lerpVal(preset.lookX, bowlPos.x, dragTrackWeight);
       var targetLookY = preset.lookY + pileTallZoom * 0.18;
       var targetLookZ = lerpVal(preset.lookZ, bowlPos.z * 0.45, dragTrackWeight);
@@ -4135,6 +5105,12 @@
     window.__malatangRuntime = {
       getStateContext: function () { return fsmCtx; },
       getMaterialNames: function () { return Object.keys(mats); },
+      getColdStartMs: function () { return coldStartMs; },
+      projectWorldNDC: function (x, y, z) {
+        camera.updateMatrixWorld(true);
+        var v = new THREE.Vector3(x, y, z).project(camera);
+        return { x: Number(v.x.toFixed(4)), y: Number(v.y.toFixed(4)), z: Number(v.z.toFixed(4)) };
+      },
       resetGame: resetWholeGame
     };
   }
@@ -4147,46 +5123,50 @@
 })();
 
 /* =============================================================================
- * 【3D品質仕様 完了条件5】全マテリアルと使用マップ（map / bumpMap / roughnessMap 等）の対応表
- * シーン内の主要物・背景・キャラクター・エフェクトを構成する全37マテリアルの完全一覧（既存33種＋新設4種）：
+ * 【3D品質仕様 完了条件5】全マテリアルと使用マップ（map / normalMap / roughnessMap 等）の対応表
+ * シーン内の主要物・背景・キャラクター・エフェクトを構成する全41マテリアルの完全一覧（流用ゼロ）：
  *
- *  1. MAT_FLOOR_TERRAZZO      (地面・石材テラゾー床スラブ・巾木・石礎盤, 1024×1024) : map, bumpMap, roughnessMap
- *  2. MAT_WOOD_WALNUT         (無垢一枚板カウンター天板・笠木・調理棚・レジ筐体・丸卓, 1024×512) : map, bumpMap, roughnessMap
- *  3. MAT_WOOD_BAMBOO         (縦割り竹かまぼこルーバー・竹盆・竹箸・竹竿・蒸籠・丸椅子脚, 512×512) : map, bumpMap, roughnessMap
- *  4. MAT_WALL_BRICK          (手塗りコテむら漆喰腰壁・コンロ台壁面, 1024×1024) : map, bumpMap, roughnessMap
- *  5. MAT_FABRIC_APRON        (主人公の臙脂色織布エプロン・客席丸椅子座面・提灯房飾り, 512×512) : map, bumpMap, roughnessMap
- *  6. MAT_FABRIC_TUNIC        (主人公の紺色織布シャツ・カフス袖, 512×512) : map, bumpMap, roughnessMap
- *  7. MAT_FABRIC_MAT          (各段階のボウル置き麻織ランチョンマット, 512×512) : map, bumpMap, roughnessMap
- *  8. MAT_FABRIC_LANTERN      (軒先・夜市路地提灯の竹骨絹和紙シェード, 512×512) : map, bumpMap, roughnessMap, emissiveMap
- *  9. MAT_METAL_STAINLESS     (冷蔵ショーケース枠・凹型具材バット・蛇腹支柱・防風支柱・大お玉, 512×512) : map, bumpMap, roughnessMap
- * 10. MAT_METAL_BRASS         (段付きフランジ・真鍮計量皿・コイントレイ・ベルマウスホッパー・湾曲コイン樋・鍋丸環取っ手, 512×512) : map, bumpMap, roughnessMap
- * 11. MAT_METAL_GOLD_COIN     (会計で積み上がる面取り金貨コイン InstancedMesh, 512×512) : map, bumpMap, roughnessMap
- * 12. MAT_METAL_COPPER        (厨房の丸槌目ディンプル＆火炙り煤け銅製寸胴鍋, 512×512) : map, bumpMap, roughnessMap
- * 13. MAT_CERAMIC_MAIN_BOWL   (主役の深紅辰砂釉〜口縁鉄釉垂れ＆高台露胎お椀外面・薬味甕, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap, roughnessMap
- * 14. MAT_CERAMIC_IVORY       (お椀見込み白磁内面・空ボウルスタック・白磁レンゲ・客席小鉢, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap, roughnessMap
- * 15. MAT_LIQUID_SPICY_SOUP   (メニスカス付き牛骨白湯＆紅油ラー油スープ水面, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap, roughnessMap
- * 16. MAT_LIQUID_CHILLED_ICE  (冷蔵ケース結晶ファセット敷き氷・クラッシュアイス InstancedMesh, 512×512, MeshPhysicalMaterial transmission/clearcoat) : map, bumpMap, roughnessMap
- * 17. MAT_ORGANIC_LEAF        (青梗菜の主脈付き翡翠濃緑葉・刻み青ネギ輪切り, 512×512) : map, bumpMap, roughnessMap
- * 18. MAT_ORGANIC_STALK       (青梗菜の瓢箪型スプーン白緑茎・きのこ軸と裏ひだ・白ごま粒, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap, roughnessMap
- * 19. MAT_ORGANIC_CABBAGE     (白菜の3層フリル縮れ黄緑葉［根元白→葉先黄緑頂点カラー］, 512×512) : map, bumpMap, roughnessMap
- * 20. MAT_ORGANIC_MUSHROOM    (立体十字飾り切り彫り込み椎茸傘表面, 512×512) : map, bumpMap, roughnessMap
- * 21. MAT_ORGANIC_LOTUS_TOFU  (9節くびれ＆楕円穴あきレンコン輪切り専用表面, 512×512) : map, bumpMap, roughnessMap
- * 22. MAT_ORGANIC_NOODLE_GLASS(8の字折り畳み半透明春雨ストランド束, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap, roughnessMap
- * 23. MAT_ORGANIC_NOODLE_GOLD (12〜15周期3Dちぢれ黄金中華麺玉, 512×512) : map, bumpMap, roughnessMap
- * 24. MAT_ORGANIC_MEAT        (C字カール霜降り薄切り肉スライス・エビ立体二股尾扇, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap, roughnessMap
- * 25. MAT_ORGANIC_MEATBALL    (刻み青ネギ入り粗挽き手ごね肉団子, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap, roughnessMap
- * 26. MAT_ORGANIC_SHRIMP      (6節腹節リング＆背わた溝付きC字むきエビ胴体, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap, roughnessMap
- * 27. MAT_ORGANIC_YUBA        (3段アコーディオン蛇腹折り湯葉シート＆帯, 512×512) : map, bumpMap, roughnessMap
- * 28. MAT_PROTAGONIST_SKIN    (主人公の頭部・首・耳・鼻・ミトン手肌［暖色⇔青ざめ色調補間］, 512×512) : map, bumpMap, roughnessMap
- * 29. MAT_PROTAGONIST_HAIR    (主人公の髪・立体前髪房・眉・瞳・口・提灯黒塗り口金・鋳鉄五徳, 512×512) : map, bumpMap, roughnessMap
- * 30. MAT_PROTAGONIST_EYE_WHITE(主人公の白目・冷や汗水滴粒, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap
- * 31. MAT_SKY_GRADIENT        (群青夜空〜夜市地平ほの明かりグラデーション天球ドーム, 512×512) : map
- * 32. MAT_CONTACT_AO          (全接地物・お椀高台・具材層間の接触影AOデカール, 512×512) : map (RGBA alpha)
+ *  1. MAT_FLOOR_TERRAZZO      (屋台内テラゾー土間スラブ・面取り御影石縁石・巾木・石礎盤, 1024×1024) : map, normalMap, roughnessMap
+ *  2. MAT_WOOD_WALNUT         (無垢一枚板カウンター天板・笠木・調理棚・レジ筐体・丸卓・木箱, 1024×512) : map, normalMap, roughnessMap
+ *  3. MAT_WOOD_BAMBOO         (縦割り竹ルーバー・竹盆・竹箸・竹筒箸立て・竹竿・段差タガ竹蒸籠・丸籠・丸椅子脚, 512×512) : map, normalMap, roughnessMap
+ *  4. MAT_WALL_BRICK          (手塗りコテむら漆喰腰壁・コンロ台壁面, 1024×1024) : map, normalMap, roughnessMap
+ *  5. MAT_FABRIC_APRON        (主人公の臙脂色織布エプロン・客席丸椅子座面・提灯房飾り・隣屋台庇布, 512×512) : map, normalMap, roughnessMap
+ *  6. MAT_FABRIC_TUNIC        (主人公の紺色織布シャツ・カフス袖, 512×512) : map, normalMap, roughnessMap
+ *  7. MAT_FABRIC_MAT          (各段階のボウル置き麻織ランチョンマット, 512×512) : map, normalMap, roughnessMap
+ *  8. MAT_FABRIC_LANTERN      (軒先・左右外ウィング・夜市路地22灯の竹骨絹和紙シェード［3色揺らぎ］, 512×512) : map, normalMap, roughnessMap, emissiveMap
+ *  9. MAT_METAL_STAINLESS     (冷蔵ショーケース枠・凹型具材バット・蛇腹支柱・防風支柱・大お玉, 512×512) : map, normalMap, roughnessMap
+ * 10. MAT_METAL_BRASS         (段付きフランジ・真鍮計量皿・コイントレイ・ベルマウスホッパー・湾曲コイン樋・鍋丸環取っ手, 512×512) : map, normalMap, roughnessMap
+ * 11. MAT_METAL_GOLD_COIN     (会計で積み上がる面取り金貨コイン InstancedMesh, 512×512) : map, normalMap, roughnessMap
+ * 12. MAT_METAL_COPPER        (厨房の丸槌目ディンプル＆火炙り煤け銅製寸胴鍋, 512×512) : map, normalMap, roughnessMap
+ * 13. MAT_CERAMIC_MAIN_BOWL   (主役の深紅辰砂釉〜口縁鉄釉垂れ＆高台露胎お椀外面・薬味甕・大水甕, 512×512, MeshPhysicalMaterial clearcoat) : map, normalMap, roughnessMap
+ * 14. MAT_CERAMIC_IVORY       (お椀見込み白磁内面・空ボウルスタック・白磁レンゲ・客席小鉢・植木鉢, 512×512, MeshPhysicalMaterial clearcoat) : map, normalMap, roughnessMap
+ * 15. MAT_LIQUID_SPICY_SOUP   (メニスカス付き牛骨白湯＆紅油ラー油スープ水面, 512×512, MeshPhysicalMaterial clearcoat) : map, normalMap, roughnessMap
+ * 16. MAT_LIQUID_CHILLED_ICE  (48×24起伏敷き氷ベッド・劈開ロックアイス結晶360粒, 512×512, MeshPhysicalMaterial transmission/clearcoat) : map, normalMap, roughnessMap
+ * 17. MAT_ORGANIC_LEAF        (青梗菜の翡翠濃緑葉・刻み青ネギ・竹鉢植え緑葉, 512×512, SSS透過 + vertexColors) : map, normalMap, roughnessMap
+ * 18. MAT_ORGANIC_STALK       (青梗菜の肉厚瓢箪スプーン白緑茎・きのこ軸と裏ひだ・白ごま粒, 512×512, MeshPhysicalMaterial clearcoat + SSS透過 + vertexColors) : map, normalMap, roughnessMap
+ * 19. MAT_ORGANIC_CABBAGE     (白菜の3層高周波フリル縮れ黄緑葉, 512×512, SSS透過 + vertexColors) : map, normalMap, roughnessMap
+ * 20. MAT_ORGANIC_MUSHROOM    (深いV字十字飾り切り彫り込み椎茸傘表面, 512×512, SSS透過 + vertexColors) : map, normalMap, roughnessMap
+ * 21. MAT_ORGANIC_LOTUS_TOFU  (9節くびれ＆楕円穴あき大判レンコン輪切り表面, 512×512, MeshPhysicalMaterial clearcoat + SSS透過 + vertexColors) : map, normalMap, roughnessMap
+ * 22. MAT_ORGANIC_NOODLE_GLASS(18〜22本極細8の字半透明春雨ストランド束, 512×512ネイティブ, MeshPhysicalMaterial transmission/clearcoat + SSS透過 + vertexColors) : map, normalMap, roughnessMap
+ * 23. MAT_ORGANIC_NOODLE_GOLD (18〜20本高密度3Dちぢれ黄金中華麺玉, 512×512ネイティブ, MeshPhysicalMaterial clearcoat + SSS透過 + vertexColors) : map, normalMap, roughnessMap
+ * 24. MAT_ORGANIC_MEAT        (大判1.35回転スパイラル霜降り薄切りロール肉, 512×512ネイティブ, MeshPhysicalMaterial clearcoat + SSS透過 + vertexColors) : map, normalMap, roughnessMap
+ * 25. MAT_ORGANIC_MEATBALL    (立体刻み青ネギ入り粗挽き手ごね肉団子, 512×512, MeshPhysicalMaterial clearcoat + SSS透過 + vertexColors) : map, normalMap, roughnessMap
+ * 26. MAT_ORGANIC_SHRIMP      (深い6節腹節リング＆解剖学2D珊瑚朱斑点C字むきエビ胴体, 512×512ネイティブ, MeshPhysicalMaterial transmission/clearcoat + SSS透過 + vertexColors) : map, normalMap, roughnessMap
+ * 27. MAT_ORGANIC_YUBA        (4段アコーディオン蛇腹折り湯葉シート＆帯, 512×512, SSS透過 + vertexColors) : map, normalMap, roughnessMap
+ * 28. MAT_PROTAGONIST_SKIN    (主人公の頭部・首・耳・鼻・ミトン手肌［暖色⇔青ざめ色調補間］, 512×512) : map, normalMap, roughnessMap
+ * 29. MAT_PROTAGONIST_HAIR    (主人公の髪・立体前髪房・眉・瞳・口専用, 512×512) : map, normalMap, roughnessMap
+ * 30. MAT_PROTAGONIST_EYE_WHITE(主人公の白目・冷や汗水滴粒, 256×256, MeshPhysicalMaterial clearcoat) : normalMap, roughnessMap
+ * 31. MAT_SKY_GRADIENT        (群青夜空〜夜市地平宵色グラデーション天球ドーム, 512×512) : map
+ * 32. MAT_CONTACT_AO          (全接地物・バット内・お椀高台・具材層間の接触影AOデカール［fog:false］, 512×512) : map (RGBA alpha)
  * 33. MAT_STEAM_PUFF          (熱々麻辣湯および槌目銅鍋の湯気雲 InstancedMesh, 512×512) : map (RGBA alpha)
- * 34. MAT_ORGANIC_TOFU        (布目・気泡孔・淡い焼き目付き木綿豆腐専用表面, 512×512) : map, bumpMap, roughnessMap
- * 35. MAT_FABRIC_NOREN        (屋台軒先の6連割れ藍染め麻織のれん・向かい屋台庇布, 512×512) : map, bumpMap, roughnessMap
- * 36. MAT_GLASS_SNEEZEGUARD   (冷蔵ショーケース上部のクリア防風ガラスフード, 512×512, MeshPhysicalMaterial clearcoat) : map, roughnessMap
- * 37. MAT_LINEAR_AO           (カウンター無垢天板オーバーハング直下の帯状接触影AOストリップ, 256×256) : map (RGBA alpha)
+ * 34. MAT_ORGANIC_TOFU        (崩し木綿断面・布目気泡孔付き木綿豆腐専用表面, 512×512, SSS透過 + vertexColors) : map, normalMap, roughnessMap
+ * 35. MAT_FABRIC_NOREN        (屋台軒先の6連割れ藍染め麻織のれん・隣屋台＆向かい屋台庇布, 512×512) : map, normalMap, roughnessMap
+ * 36. MAT_GLASS_SNEEZEGUARD   (冷蔵ショーケース上部のクリア防風ガラスフード［微細拭き跡ミストのみ］, 256×256, MeshPhysicalMaterial clearcoat) : normalMap, roughnessMap
+ * 37. MAT_LINEAR_AO           (カウンター無垢天板オーバーハング直下の帯状接触影AOストリップ［fog:false］, 256×256) : map (RGBA alpha)
+ * 38. MAT_ALLEY_FLAGSTONE     (屋台外周〜夜市路地の打ち水濡れ玄武岩・御影石石畳路面, 1024×1024) : map, normalMap, roughnessMap
+ * 39. MAT_METAL_CAST_IRON     (厨房五徳・提灯上下口金・左右外灯柱・電球ガーランド用の砂型鋳鉄肌, 512×512) : map, normalMap, roughnessMap
+ * 40. MAT_GLASS_AMBER_BOTTLE  (調理棚の琥珀色黒酢ガラス瓶3本専用, 256×256, MeshPhysicalMaterial transmission/clearcoat) : normalMap, roughnessMap
+ * 41. MAT_ORGANIC_SHRIMP_TAIL (むき海老の5条放射鰭条リブ付き半透明紅珊瑚尾扇＆スープ輪切り赤唐辛子クローン元, 512×512, MeshPhysicalMaterial transmission/clearcoat + SSS透過 + vertexColors) : map, normalMap, roughnessMap
  *
  * =============================================================================
  * 【連鎖と蓄積・2段階以上の状態伝播ルール明示】
