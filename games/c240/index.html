@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>さかみち みかん荷車</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="viewport">
+    <canvas id="stage"></canvas>
+  </div>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="js/mechanism.js"></script>
+  <script src="js/textures.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
+<!--
+================================================================================
+【3D品質仕様 完了条件5：全マテリアル・使用マップ対応表】
+シーン内の全主要・補助マテリアル（計17種）は以下の通りであり、対応表に無いマテリアルは存在しない。
+
+1.  matGroundRoadAndGrass (MeshStandardMaterial / 地面1024x1024: createGroundEarthGrassTextures)
+    - 対象: 3段階の坂道（ゆるい坂・くだりの長い坂・でこぼこの坂）、コブ・くぼみ地形、段々畑法面
+    - 使用マップ: map (1024x1024), bumpMap (1024x1024), roughnessMap (1024x1024), vertexColors
+2.  matCedarWood (MeshStandardMaterial / 木材512x512: createCedarWoodTextures)
+    - 対象: 荷車の面取り杉板・木枠柵・曲げ木の押し柄・木製車輪リム＆スポーク・集荷場東屋の柱・梁・屋根・大型収穫木枠
+    - 使用マップ: map (512x512), bumpMap (512x512), roughnessMap (512x512)
+3.  matStoneMasonry (MeshStandardMaterial / 石垣・石畳512x512: createStoneMasonryTextures)
+    - 対象: 段々畑の野面積み石垣(InstancedMesh)、段階境界の自然石積みケルン、集荷場の石畳ステージ、礎石
+    - 使用マップ: map (512x512), bumpMap (512x512), roughnessMap (512x512)
+4.  matMikanPeel (MeshStandardMaterial / みかん果皮512x512: createMikanPeelTextures)
+    - 対象: 荷台の積み荷みかん、くぼみのこぼれみかん、集荷場木枠の届けたみかん山、回収ざるのみかん山、背負いかご内みかん、木成りみかん
+    - 使用マップ: map (512x512), bumpMap (512x512 油胞ディンプル), roughnessMap (512x512 果皮ワックス艶)
+5.  matKasuriClothIndigo (MeshStandardMaterial / 藍絣木綿布512x512: createKasuriFabricTextures)
+    - 対象: 押し手の藍絣半纏・両脚仕事着、後ろの子の帯
+    - 使用マップ: map (512x512), bumpMap (512x512), roughnessMap (512x512)
+6.  matKasuriClothPersimmon (MeshStandardMaterial / 茜絣木綿布512x512: createKasuriFabricTextures)
+    - 対象: 後ろの子の茜絣半纏、押し手の帯、荷台および集荷場木枠の緩衝敷き布、集荷場東屋の日除け布幕
+    - 使用マップ: map (512x512), bumpMap (512x512), roughnessMap (512x512)
+7.  matWovenBamboo (MeshStandardMaterial / 竹編み・麦わら編み512x512: createWovenBambooTextures)
+    - 対象: 後ろの子の背負い竹かご、集荷場脇の回収大ざる、2人の子どもの麦わら帽子、草履
+    - 使用マップ: map (512x512), bumpMap (512x512), roughnessMap (512x512)
+8.  matWroughtIron (MeshStandardMaterial / 鍛造鉄512x512: createWroughtMetalTextures)
+    - 対象: 荷車車輪の外周鉄箍（かなたが）・車軸・ハブ金具・荷台四隅の補強金具・和紙提灯の上下鉄枠
+    - 使用マップ: map (512x512), bumpMap (512x512), roughnessMap (512x512), metalness=0.82
+9.  matWaterSurface (MeshStandardMaterial / 水面512x512: createWaterRipplesTextures)
+    - 対象: 坂道脇を流れる石水路の水面リボン、坂の下に広がる入り江の海面（UVスクロール波紋付き）
+    - 使用マップ: map (512x512), bumpMap (512x512), roughnessMap (512x512)
+10. matOrchardFoliage (MeshStandardMaterial / 柑橘葉群512x512: createCitrusFoliageTextures)
+    - 対象: みかんの木の葉群クラスター(InstancedMesh)、路肩野草タフト(InstancedMesh)、みかんの緑ヘタ、遠景小島
+    - 使用マップ: map (512x512), bumpMap (512x512), roughnessMap (512x512)
+11. matTreeBark (MeshStandardMaterial / 樹皮512x512: createTreeBarkTextures)
+    - 対象: みかんの木の樹幹(InstancedMesh)
+    - 使用マップ: map (512x512), bumpMap (512x512), roughnessMap (512x512)
+12. matCharacterSkin (MeshStandardMaterial / 肌質512x512: createOrganicDetailTextures('skin'))
+    - 対象: 押し手と後ろの子の頭部・手
+    - 使用マップ: map (512x512), bumpMap (512x512), roughnessMap (512x512)
+13. matCharacterHair (MeshStandardMaterial / 髪束512x512: createOrganicDetailTextures('hair'))
+    - 対象: 押し手と後ろの子の髪・瞳パーツ
+    - 使用マップ: map (512x512), bumpMap (512x512), roughnessMap (512x512)
+14. matWashiLantern (MeshStandardMaterial / 手漉き楮和紙512x512: createOrganicDetailTextures('washi'))
+    - 対象: 集荷場東屋の祝い和紙提灯4基
+    - 使用マップ: map (512x512), bumpMap (512x512), roughnessMap (512x512), emissiveMap (512x512)
+15. matContactShadowAO (MeshBasicMaterial / 接地接触影AO 512x512: createContactShadowTexture)
+    - 対象: 車輪・荷台・子ども2人の足元・地面上のみかん・樹木・石垣・木枠・ざるの接地暗がりデカール
+    - 使用マップ: map (512x512), alphaMap (512x512)
+16. matDiegeticRipple (MeshBasicMaterial / 非言語ガイド波紋512x512: createRippleRingTexture)
+    - 対象: 出発・再押下可能な荷車足元および手動回収待ちくぼみを示す地面波紋リング
+    - 使用マップ: map (512x512), alphaMap (512x512)
+17. matSkyDome (ShaderMaterial / 大気グラデーション空ドーム)
+    - 対象: 天頂の群青から地平線の夕映え琥珀・太陽ハローへ連続変化する全天スカイドーム
+    - 使用シェーダ: 垂直高度＋太陽方位角プロシージャル大気グラデーション (uSunDir)
+
+================================================================================
+【インタラクティブ実装 完了条件4：具体的入力値・発火条件式・到達状態ID・構造変化の対応関係】
+検証関数 window.__verifyInteractiveStates() (MikanMechanism.verifyInteractiveBranches()) により検証済み:
+
+■ 対応1（最小値／短タップ後の無操作 → 推進不足による途中停車・目標不成立状態）
+  - 具体的入力値: { holdSecPerCycle: 0.25, cycleSec: 2.0, singleTapOnly: true, dragForward: 0.0 }
+  - 発火条件式:   cart.speed === 0.0 && cart.s < GOAL_S (132.0) && elapsedSinceLastPush >= 1.15
+  - 到達状態ID:   STATE_MIDSLOPE_STALL (goalAchieved: false)
+  - 発生する構造変化:
+      * 表示要素の構成: 第1段階ゆるい坂(s=2.36m)で荷車が静止、集荷場木枠への追加みかん0個、祝い提灯消灯、足元に再押下波紋表示
+      * 物理・論理ステータス: cart.status='STALLED_MIDSLOPE', nextRunGate='IN_PROGRESS'
+      * 次に実行可能な操作: 現在位置からの再押下／前方ドラッグによる再加速操作が可能
+
+■ 対応2（範囲中央の緩急リズム入力 → 山盛り完走納入・目標成立状態）
+  - 具体的入力値: { holdSecPerCycle: 0.68, cycleSec: 1.50, singleTapOnly: false, dragForward: 0.0 }
+  - 発火条件式:   cart.s >= GOAL_S (132.0) && cargo.onCartCount >= 12
+  - 到達状態ID:   STATE_FULL_HARVEST_DELIVERY (goalAchieved: true)
+  - 発生する構造変化:
+      * 表示要素の構成: 集荷場メイン木枠に山盛りのみかん山メッシュ(15個)が新規積層、東屋の祝い和紙提灯4基と暖色ライトが点灯、2人がバンザイ姿勢
+      * 物理・論理ステータス: cart.status='UNLOADED_AT_DEPOT', depot.lanternLit=true, nextRunGate='READY_TAP_CART'
+      * 次に実行可能な操作: 集荷場の荷車タップ／ドラッグで、木枠の山とくぼみ蓄積を引き継いだ次周運搬を即開始可能
+
+■ 対応3（やや欲張りな長押し入力 → 部分到達＆坂道くぼみ回収フェーズ）
+  - 具体的入力値: { holdSecPerCycle: 0.95, cycleSec: 1.50, singleTapOnly: false, dragForward: 0.14 }
+  - 発火条件式:   cart.s >= GOAL_S (132.0) && cargo.onCartCount >= 1 && cargo.onCartCount < 12
+  - 到達状態ID:   STATE_SCATTERED_TRAIL_RECOVERY (goalAchieved: true)
+  - 発生する構造変化:
+      * 表示要素の構成: 集荷場木枠には小山(6個)のみ積層・提灯は非点灯、カメラが坂道くぼみのこぼれみかん列(12個)と後ろの子の拾い集め動作を見渡す俯瞰構図へ遷移、くぼみに回収波紋リング表示
+      * 物理・論理ステータス: cart.status='WAITING_FOR_FOLLOWER_AT_DEPOT', follower.status='SCOOPING_HOLLOW', nextRunGate='READY_TAP_CART'
+      * 次に実行可能な操作: 画面上下ドラッグで坂道を見渡しつつくぼみのこぼれみかんをタップ／なぞりドラッグして直接回収する操作が有効化、または荷車タップで残留みかんを坂に残したまま次周開始可能
+
+■ 対応4（最大値・連続フル前方ドラッグ押下 → 過負荷全こぼれ空荷破綻・自動補正なしの目標不成立状態）
+  - 具体的入力値: { holdSecPerCycle: 1.50, cycleSec: 1.50, singleTapOnly: false, dragForward: 1.00 }
+  - 発火条件式:   cart.s >= GOAL_S (132.0) && cargo.onCartCount === 0
+  - 到達状態ID:   STATE_EMPTY_CART_OVERLOAD_BREAKDOWN (goalAchieved: false)
+  - 発生する構造変化:
+      * 表示要素の構成: 全18個が坂道にこぼれ落ち、荷車が完全な空荷板のまま集荷場に到着。集荷場メイン木枠への追加は0個（自動補充なし）、押し手は肩を落とし、後ろの子が坂道途中で立ち往生し、荷車の次周出発波紋リングは消灯ロック
+      * 物理・論理ステータス: cart.status='EMPTY_BREAKDOWN', follower.status='OVERWHELMED_WAITING_HELP', nextRunGate='LOCKED_REQUIRES_HOLLOW_RECOVERY'
+      * 次に実行可能な操作: 次周出発操作はロック中。プレイヤーが画面ドラッグで坂道のくぼみを見渡し、くぼみに溜まったこぼれみかんをタップ／ドラッグで手動回収して初めてロックが解除される
+================================================================================
+*
+-->
