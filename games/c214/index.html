@@ -17,7 +17,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #2a1d14;
+      background: #1a1612;
       touch-action: none;
     }
     #stage-root {
@@ -49,60 +49,37 @@
   <script src="js/game.js"></script>
 <!--
 ================================================================================
-【プロジェクト構成・連鎖と蓄積の仕組み】
-- index.html      : エントリHTML（画面内に文字・数字・記号・看板を一切表示しない完全非言語3D構成）
-- js/heat_sim.js  : 独立シミュレーションモジュール（2次元熱伝導PDE・水分蒸発・シワ高さ場緩和・状態伝播・検証アサーション）
-- js/textures.js  : 実行時プロシージャルテクスチャ生成モジュール（床1024x1024、木材・布・金属・石漆喰・水面ガラス・植物土器 各512x512）
+【プロジェクト構成・連鎖と蓄積の仕組み（完全非言語3D構成）】
+- index.html      : エントリHTML（HTMLオーバーレイ・3D空間内に文字・数字・記号・看板一切なし）
+- js/heat_sim.js  : 独立シミュレーションモジュール（2次元熱伝導PDE・水分蒸発・非負異方性シワ高さ場緩和・状態伝播・検証アサーション）
+- js/textures.js  : 高速プロシージャルPBRテクスチャ生成モジュール（床1024px・布3種各1024px・キルティングカバー・ウォールナット・漆喰・塗装ビーズボード・ラタン・織りラグ・透明ガラス水滴・湯気クラウド・ティアドロップ＆入隅AO）
 - js/audio.js     : Web Audio API 触覚サウンド合成モジュール
-- js/game.js      : Three.js 3Dシーン・高分割曲面メッシュ・InstancedMesh群・動的視差カメラ・対話制御
+- js/game.js      : Three.js r128 3Dシーン（PMREM室内環境マップ・4倍細分化＋6リングドレープスカート布・全長0.36m 10パーツ精密アイロン・フレネル透明ガラス霧吹き・遮光壁シャドウ・三層サンルーム空間）
 
-【3段階の進行（核の指示文の物量そのまま）】
-1. 小さなシーツ（木製アイロン台上：34x26格子、1.24m x 0.92m）
-2. 大きなベッドシーツ（木製ベッド上：50x36格子、2.16m x 1.54m）
-3. カーテン（窓辺の真鍮レール縦吊り：42x50格子、1.72m x 2.12m）
+【3段階の進行】
+1. 小さなシーツ（キルティング布張りアイロン台上：物理34x26格子 / 描画145x113頂点、1.24m x 0.92m + 垂れ下がり縁）
+2. 大きなベッドシーツ（木製ベッド上：物理50x36格子 / 描画209x153頂点、2.16m x 1.54m + 垂れ下がり縁）
+3. カーテン（窓辺の真鍮レール縦吊り：物理42x50格子 / 描画165x197頂点、1.72m x 2.12m）
 
 【2種類の蓄積と2系統の多段階連鎖仕組み】
-- 蓄積1（ピシッと伸びた張力面積 totalCrispAreaAccum）：シワ高さ場が閾値以下に伸びた格子の光沢・反射率変化と、脇の木製シェルフに積み重なる折り畳みリネン束で表現。
-- 蓄積2（空間に満ちる湯気層と光散乱 roomSteamAccum）：熱い湿潤格子から出た3D湯気粒子が消えずに天井・窓辺の空間上層へ溜まり、陽光ボリュメトリックシャフトと室内散乱光を増幅。
+- 蓄積1（ピシッと伸びた張力面積 totalCrispAreaAccum）：シワ高さ場が閾値以下に伸びた格子の光沢変化と、脇の木製シェルフに積み重なるU字折りリネン束で表現。
+- 蓄積2（空間に満ちる湯気層と光散乱 roomSteamAccum）：熱い湿潤格子から出た3D湯気クラウドが天井・窓辺の空間上層へ溜まり、陽光ボリュメトリックシャフトと室内散乱光を増幅。
 - 連鎖系A（熱張力解放波）：アイロン滑走による格子加熱・外縁シワ抜け(要素A) → 隣接予熱領域への張力解放波発火(要素B) → 周辺中程度シワの一斉平滑化と湯気リング放出(要素C)。
 - 連鎖系B（空間蒸気→繊維軟化還流）：熱い格子からの湯気粒子放出(要素A) → 空間湯気層 roomSteamAccum >= 0.35 の湿潤天蓋発火(要素B) → 未アイロン乾燥格子の水分還流と実効熱拡散率ブースト(要素C)。
-
-【3D品質仕様 完了条件5：全マテリアルと使用マップ対応表】
- 1. Mat_OakWoodFloor          : map, bumpMap, roughnessMap (1024x1024 オーク無垢床)
- 2. Mat_CherryTimberFurniture : map, bumpMap, roughnessMap (512x512 チェリー天然木家具)
- 3. Mat_LinenSmallSheet       : map, bumpMap, roughnessMap, vertexColors (512x512 小シーツ麻織目)
- 4. Mat_LinenBedSheet         : map, bumpMap, roughnessMap, vertexColors (512x512 大ベッドシーツ麻織目)
- 5. Mat_LinenCurtain          : map, bumpMap, roughnessMap, vertexColors (512x512 カーテン麻織目)
- 6. Mat_FoldedLinenBundle     : map, bumpMap, roughnessMap (512x512 マットレス・枕生成り布)
- 7. Mat_IronSoleplateSteel    : map, bumpMap, roughnessMap (512x512 ヘアライン鋼ソールプレート)
- 8. Mat_IronBodySlateSteel    : map, bumpMap, roughnessMap (512x512 濃紺塗装金属アイロン本体)
- 9. Mat_SatinBrassHardware    : map, bumpMap, roughnessMap (512x512 サテン真鍮金具・安全弁・レール)
-10. Mat_LimePlasterWall       : map, bumpMap, roughnessMap (512x512 黄土砂漆喰壁)
-11. Mat_StoneBrickWainscot    : map, bumpMap, roughnessMap (512x512 腰壁石積みレンガ)
-12. Mat_WaterCarafeGlass      : map, bumpMap, roughnessMap, transparent (512x512 水差し・窓露ガラス)
-13. Mat_CarafeWaterSurface    : map, bumpMap, roughnessMap, transparent (512x512 水面・誘導波紋)
-14. Mat_BotanicalFoliage      : map, bumpMap, roughnessMap (512x512 観葉植物葉脈)
-15. Mat_TerracottaPot         : map, bumpMap, roughnessMap (512x512 テラコッタ素焼き鉢)
-16. Mat_OutdoorMeadowEarth    : map, bumpMap, roughnessMap (512x512 窓外草地・土壌)
-17. Mat_SteamCloudVolume      : map, roughnessMap, emissive, transparent (512x512 3D湯気粒子・天蓋蒸気)
-18. Mat_SkyGradientDome       : vertexColors (天頂群青〜地平琥珀グラデーション空ドーム)
-19. Mat_SunbeamVolumetric     : map, AdditiveBlending, transparent (窓辺陽光散乱シャフト・達成光輪)
-20. Mat_ThermalWarningRing    : map, roughnessMap, emissive (512x512 過熱ハロー・二重折れジワ尾根)
-21. Mat_ContactShadowAO       : map (256x256 接地部プロシージャルContact AO接触影)
 
 【インタラクティブ完了条件4：3つの具体的入力値・発火条件式・到達状態ID・構造変化】
 1. 入力値: onCloth=true, speed≈0.72m/s (du=±0.028, dt=0.048s 外縁向きスイープ)
    条件式: overheatedCellCount === 0 && jammedCellCount === 0 && stageCrispRatio >= 0.91
    到達状態ID: STATE_STAGE_CLEAR_CASCADE（目標成立状態）
-   構造変化: 陽光ハロー出現・棚へ畳みリネン束積層・アイロン自動帰還・canDragCloth=false, canAdvanceStage=true
+   構造変化: 陽光ハロー出現・棚へU字折りリネン束積層・アイロン自動帰還・canDragCloth=false, canAdvanceStage=true
 2. 入力値: onCloth=true, u=0.50, v=0.50, du=0.0, dv=0.0 (speed=0.0m/s 静止連続押下)
    条件式: speed < 0.04 && stationaryDwell >= 1.65 && nextTemp[k] >= 1.0 && moisture[k] < 0.08 -> overheatedCellCount > 0
    到達状態ID: STATE_THERMAL_OVERLOAD_LOCK（目標不成立状態①：過負荷破綻・自動補正なし）
-   構造変化: アイロン真鍮安全弁プランジャー上方突出・過熱ハローと水差し波紋出現・canDragCloth=false（水差しタップのみ有効）
+   構造変化: アイロン真鍮安全弁プランジャー上方突出・過熱ハローと霧吹き波紋出現・canDragCloth=false（ガラス霧吹きタップのみ有効）
 3. 入力値: onCloth=true, u:0.96->0.56, du=-0.04, dt=0.02s (speed=2.48m/s, inwardDot=+1.0 外縁から中央へ高速逆走)
    条件式: speed > 1.85 && inwardDot > 0.55 && abs(nextHeight[k]) >= wrinkleAmp * 1.32 -> jammedCellCount > 0
    到達状態ID: STATE_CREASE_JAM_BREAKDOWN（目標不成立状態②：二重折れジワ破綻・自動補正なし）
-   構造変化: 布面上に立体二重折れジワ尾根メッシュ群が隆起・乾式ドラッグ平滑化ブロック（折れジワへのスチームタップで解放）
+   構造変化: 布頂点が鋭い二重折れピンチ尾根（三角屋根断面）に隆起・乾式ドラッグ平滑化ブロック（折れジワへのスチームタップで解放）
 ================================================================================
 -->
 </body>
