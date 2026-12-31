@@ -2,10 +2,11 @@
  * procedural_textures.js
  * 実行時プロシージャルPBRテクスチャ生成モジュール（外部画像ゼロ・完全無文字）
  * - 連続ハイト値 h(u, v) ∈ [0, 1] から 3×3 Sobelフィルタ（周期境界対応）による接空間法線マップ normalMap を生成する buildPbrSet を実装
- * - 周期FBMノイズLUT（128×128 / 256×256）および高速サインLUTをモジュール初期化時に共通キャッシュし、全テクスチャ生成を < 300ms（上限450ms以内）で完了
- * - 3ゾーン描き分け車両床（1024×1024）、起毛モケット座面（1024×512）、化粧鋼板腰壁、ウォルナット窓枠（横・縦リピート分離）、
- *   天井ルーバー鋼板、座席下パンチングメタル、衣服布4種（杉綾ツイード・ケーブル編み・細番手コットン・綾織りデニム）、
- *   肌3種（skinFair / skinWarm / skinTan）、水面2層波法線、直線端接地AO、ソフトエッジ3D視線ビームを出力
+ * - 周期FBMノイズLUT（128×128 / 256×256）および高速サインLUTをモジュール初期化時に共通キャッシュし、全テクスチャ生成を < 450ms で完了
+ * - 実寸整合の長尺塩ビ車両床シート（1024×1024）、起毛モケット座面（1024×512）、実寸基準の化粧鋼板腰壁、ウォルナット窓枠、
+ *   天井ルーバー鋼板、座席下パンチングメタル、衣服布4種、部位別血色・ラフネス差を持つ肌3種（skinSubsurfaceMap）、
+ *   専用セルロイドつり革輪、異方性頭髪ストランド、多層虹彩瞳、日本家屋漆喰×焼杉壁、和瓦、田舎道アスファルト、トタン屋根、
+ *   水面2層波法線、靴底型＆円形＆直線端接地AO、ソフトエッジ3D視線ビームを出力
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -177,10 +178,10 @@
     };
   }
 
-  /**
-   * 量子化前の連続ハイト値 h(u, v) ∈ [0, 1] から 3×3 Sobelフィルタ（周期境界対応）で
-   * 接空間法線マップ normalMap（リニア色空間）および map / roughnessMap を高速一括生成する
-   */
+  // 解像度別スクラッチImageData＆共通ハイトバッファプール（115MBの一時TypedArray再確保・GCをゼロ化）
+  var SHARED_HEIGHT_BUF = new Int16Array(1024 * 1024);
+  var SCRATCH_IMG_POOL = {};
+
   function allocPbrBuffers(width, height) {
     var colCanvas = makeCanvas(width, height);
     var normCanvas = makeCanvas(width, height);
@@ -188,17 +189,32 @@
     var colCtx = colCanvas.getContext('2d');
     var normCtx = normCanvas.getContext('2d');
     var roughCtx = roughCanvas.getContext('2d');
-    var colImg = colCtx.createImageData(width, height);
-    var normImg = normCtx.createImageData(width, height);
-    var roughImg = roughCtx.createImageData(width, height);
+
+    var key = width + 'x' + height;
+    var scratch = SCRATCH_IMG_POOL[key];
+    if (!scratch) {
+      var cImg = colCtx.createImageData(width, height);
+      var nImg = normCtx.createImageData(width, height);
+      var rImg = roughCtx.createImageData(width, height);
+      scratch = {
+        colImg: cImg,
+        normImg: nImg,
+        roughImg: rImg,
+        col32: new Uint32Array(cImg.data.buffer),
+        norm32: new Uint32Array(nImg.data.buffer),
+        rough32: new Uint32Array(rImg.data.buffer)
+      };
+      SCRATCH_IMG_POOL[key] = scratch;
+    }
+
     return {
       colCanvas: colCanvas, normCanvas: normCanvas, roughCanvas: roughCanvas,
       colCtx: colCtx, normCtx: normCtx, roughCtx: roughCtx,
-      colImg: colImg, normImg: normImg, roughImg: roughImg,
-      col32: new Uint32Array(colImg.data.buffer),
-      norm32: new Uint32Array(normImg.data.buffer),
-      rough32: new Uint32Array(roughImg.data.buffer),
-      heightBuf: new Int16Array(width * height)
+      colImg: scratch.colImg, normImg: scratch.normImg, roughImg: scratch.roughImg,
+      col32: scratch.col32,
+      norm32: scratch.norm32,
+      rough32: scratch.rough32,
+      heightBuf: SHARED_HEIGHT_BUF
     };
   }
 
@@ -209,7 +225,6 @@
     var heightBuf = buf.heightBuf;
     var norm32 = buf.norm32;
 
-    // 3×3 Sobelフィルタ（10bit連続ハイト値に対する整数Sobel演算＋逆平方根LUTで高速生成）
     var sGain = ((strength !== undefined ? strength : 1.0) * 2.2) / 1024.0;
     var sGain2 = sGain * sGain * ISQ_SCALE;
     var wMask = width - 1;
@@ -303,8 +318,15 @@
     }
   }
 
-  // 1. 車両床（1024×1024, repeatX:1, repeatY:4：横断 u ∈ [0,1] を車体幅3.36mに1対1対応させた3ゾーン床）
-  //    横断Xプロファイル（1024要素）を事前計算し100万ピクセルループの冗長計算を排除
+  // ===========================================================================
+  // 1. 車両床（1024×1024, repeatX:1, repeatY:4, clampS:true, clampT:false）
+  //    車体幅 3.36m に対し u ∈ [0,1] が x ∈ [-1.68m, +1.68m] に1対1整合する重歩行長尺塩ビ床シート
+  //    - 縦リブ縞・真鍮ライン・中央ハッチ枠線・粗大2pxチップノイズを全廃
+  //    - 通路中央 RGB(68,70,66) -> 座席前端(u=0.193/0.807, x=±1.03m) RGB(57,59,56)
+  //    - 座席下オーバーハング(0.193->0.135 / 0.807->0.865)で RGB(22,24,25) へ滑らかに減衰
+  //    - 1px微細防滑ミネラル粒子(±5〜8)＋極細溶着シーム(u=0.196/0.804, v=0.50, 幅2px, 明度-5%, 凹み-0.035)
+  //    - ハイト振幅 0.47..0.54 (Sobel strength: 0.38)、通路中央サテン rough=136..152 -> 座席際 172..190 -> 座席下 218
+  // ===========================================================================
   function generateFloorLinoleum(THREE) {
     var dFine = LUT_F256.data;
     var dBroad = LUT_B128.data;
@@ -312,119 +334,101 @@
     var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
     var inv = 1.0 / 1024.0;
 
-    var zoneArr = new Uint8Array(1024);     // 0=座席下, 1=濃炭緑目地, 2=真鍮ライン, 3=中央通路
     var baseRArr = new Float32Array(1024);
     var baseGArr = new Float32Array(1024);
     var baseBArr = new Float32Array(1024);
-    var baseHArr = new Float32Array(1024);
     var baseRgArr = new Float32Array(1024);
-    var hatchUArr = new Uint8Array(1024);   // 1=縦ハッチ枠線, 2=ハッチ横範囲内
+    var grainScaleArr = new Float32Array(1024);
+    var weldUArr = new Uint8Array(1024);
 
     for (var px = 0; px < 1024; px++) {
       var u = px * inv;
-      if (u >= 0.30 && u <= 0.70) {
-        zoneArr[px] = 3;
-        var aisleNorm = (u - 0.30) * 2.5;
-        var centerWear = fastSin01(aisleNorm * 0.5);
-        var ribWave = fastCos01(u * 36.0);
-        var ribGroove = ribWave < -0.35 ? -1.0 : (ribWave * 0.35);
-        baseRArr[px] = 86 + centerWear * 7 + ribGroove * 5.5;
-        baseGArr[px] = 96 + centerWear * 8 + ribGroove * 6.0;
-        baseBArr[px] = 90 + centerWear * 6 + ribGroove * 5.5;
-        baseHArr[px] = 0.56 + ribWave * 0.16;
-        baseRgArr[px] = 138 - centerWear * 26 + (ribWave < -0.35 ? 18 : 0);
-        var du = u > 0.5 ? (u - 0.5) : (0.5 - u);
-        if (du > 0.1072 && du < 0.1128) hatchUArr[px] = 1;
-        else if (du <= 0.1128) hatchUArr[px] = 2;
-      } else if ((u >= 0.27 && u < 0.30) || (u > 0.70 && u <= 0.73)) {
-        var bandT = u < 0.5 ? ((u - 0.27) * 33.333) : ((0.73 - u) * 33.333);
-        if (bandT >= 0.42 && bandT <= 0.64) {
-          zoneArr[px] = 2;
-          baseRArr[px] = 138; baseGArr[px] = 118; baseBArr[px] = 74;
-          baseHArr[px] = 0.66; baseRgArr[px] = 85;
-        } else {
-          zoneArr[px] = 1;
-          baseRArr[px] = 42; baseGArr[px] = 48; baseBArr[px] = 46;
-          baseHArr[px] = 0.34; baseRgArr[px] = 168;
-        }
+      // 縦溶着目地（u = 0.196 / 0.804、座席前端直下の長尺シート継ぎ目、幅2px）
+      if (px === 200 || px === 201 || px === 823 || px === 824) {
+        weldUArr[px] = 1;
+      }
+
+      if (u >= 0.193 && u <= 0.807) {
+        // 中央通路〜座席前端エリア（x ∈ [-1.03m, +1.03m]）
+        var distFromCenter = Math.abs(u - 0.5) / 0.307; // 0(中央) .. 1(座席前端)
+        var centerProfile = 1.0 - smoothstep(0.0, 1.0, distFromCenter);
+        baseRArr[px] = 57.0 + 11.0 * centerProfile; // 68 -> 57
+        baseGArr[px] = 59.0 + 11.0 * centerProfile; // 70 -> 59
+        baseBArr[px] = 56.0 + 10.0 * centerProfile; // 66 -> 56
+
+        // 歩行摩耗ラフネス：中央 u ∈ [0.36..0.64] で 136..152、座席際で 172..190
+        var wearBand = 1.0 - smoothstep(0.10, 0.29, Math.abs(u - 0.5));
+        baseRgArr[px] = 181.0 - 38.0 * wearBand; // 中央付近 143, 座席際 181
+        grainScaleArr[px] = 1.0;
       } else {
-        zoneArr[px] = 0;
-        var edgeT = u < 0.27 ? (u * 3.7037) : ((1.0 - u) * 3.7037);
-        if (edgeT < 0) edgeT = 0; else if (edgeT > 1) edgeT = 1;
-        var sc = Math.sqrt(edgeT);
-        baseRArr[px] = 16 + 14 * sc;
-        baseGArr[px] = 20 + 16 * sc;
-        baseBArr[px] = 21 + 14 * sc;
-        baseHArr[px] = 0.44;
-        baseRgArr[px] = 232 - sc * 34;
+        // 座席下オーバーハングエリア（u < 0.193, u > 0.807）
+        var overT = u < 0.5
+          ? smoothstep(0.193, 0.135, u)
+          : smoothstep(0.807, 0.865, u);
+        var deepExtra = u < 0.5
+          ? smoothstep(0.135, 0.02, u) * 3.0
+          : smoothstep(0.865, 0.98, u) * 3.0;
+        baseRArr[px] = 57.0 + (22.0 - 57.0) * overT - deepExtra;
+        baseGArr[px] = 59.0 + (24.0 - 59.0) * overT - deepExtra;
+        baseBArr[px] = 56.0 + (25.0 - 56.0) * overT - deepExtra;
+        baseRgArr[px] = 184.0 + (218.0 - 184.0) * overT;
+        grainScaleArr[px] = 1.0 - 0.72 * overT;
       }
     }
 
     var pIdx = 0;
     for (var y = 0; y < 1024; y++) {
-      var v = y * inv;
-      var fy = (((y * 3) >> 2) & 255) << 8;
-      var by = (((y * 3) >> 4) & 127) << 7;
-      var cy = ((y >> 1) & 255) << 8;
-      var inHatchRangeV = (v >= 0.18 && v <= 0.82);
-      var onHatchEdgeV = (v > 0.1772 && v < 0.1828) || (v > 0.8172 && v < 0.8228);
-      var onJointV = (v > 0.4978 && v < 0.5022);
+      var onWeldV = (y === 511 || y === 512); // v = 0.50（3.2mピッチ横溶着目地、幅2px）
+      var fy = (y & 255) << 8;
+      var by = ((y >> 3) & 127) << 7;
+      var cy1 = (y & 255) << 8;
+      var cy2 = (((y * 3) + 71) & 255) << 8;
 
       for (var x = 0; x < 1024; x++) {
-        var nFine = dFine[fy + (((x * 3) >> 2) & 255)];
-        var nBroad = dBroad[by + (((x * 3) >> 4) & 127)];
-        var chip = CHIP_LUT[cy + ((x >> 1) & 255)];
-        var zn = zoneArr[x];
-        var r = baseRArr[x], g = baseGArr[x], b = baseBArr[x];
-        var h = baseHArr[x], rough = baseRgArr[x];
+        var gScale = grainScaleArr[x];
+        var nBroad = dBroad[by + ((x >> 3) & 127)] - 0.5;
+        var nFine = dFine[fy + (x & 255)] - 0.5;
+        // 1px単位の微細防滑ミネラル粒子（±5〜8の繊細な粒状感、粗い2px塊ゼロ）
+        var mineralA = CHIP_LUT[cy1 + (x & 255)];
+        var mineralB = CHIP_LUT[cy2 + (((x * 3) + 19) & 255)];
+        var speckle = ((mineralA - 0.5) * 8.5 + (mineralB > 0.86 ? 4.2 : (mineralB < 0.14 ? -4.0 : 0.0)));
+        var delta = (nBroad * 3.8 + nFine * 4.2 + speckle * 0.65) * gScale;
 
-        if (zn === 3) {
-          var nb = nBroad - 0.5;
-          var nf = nFine - 0.5;
-          r += nb * 16 + nf * 11;
-          g += nb * 18 + nf * 11;
-          b += nb * 16 + nf * 10;
-          if (chip > 0.885) { r += 34; g += 33; b += 29; }
-          else if (chip < 0.095) { r -= 32; g -= 34; b -= 30; }
-          else if (chip > 0.79 && chip <= 0.83) { r += 16; g += 18; b += 14; }
+        var r = baseRArr[x] + delta;
+        var g = baseGArr[x] + delta * 1.02;
+        var b = baseBArr[x] + delta * 0.96;
 
-          var hu = hatchUArr[x];
-          var isSeam = onJointV || (hu === 1 && inHatchRangeV) || (hu >= 1 && onHatchEdgeV);
-          if (isSeam) { r -= 24; g -= 24; b -= 24; h -= 0.28; }
-          h += nf * 0.06;
-          rough += (1.0 - nBroad) * 12;
-          if (rough < 110) rough = 110; else if (rough > 145) rough = 145;
-        } else if (zn === 2) {
-          var sheen = 0.92 + (nFine - 0.5) * 0.18;
-          r *= sheen; g *= sheen; b *= sheen;
-          h += (nFine - 0.5) * 0.03;
-        } else if (zn === 1) {
-          var fn2 = (nFine - 0.5) * 7;
-          r += fn2; g += fn2; b += fn2;
-          h += (nFine - 0.5) * 0.04;
-        } else {
-          var nm = (nBroad - 0.5) * 5 + (nFine - 0.5) * 5;
-          r += nm; g += nm; b += nm;
-          if (chip > 0.93) { r += 7; g += 8; b += 7; }
-          h += (nFine - 0.5) * 0.09;
-          rough += (1.0 - nFine) * 6;
-          if (rough < 195) rough = 195; else if (rough > 235) rough = 235;
+        // ハイトは [0.47 .. 0.54] の穏やかな微細粒状範囲に収める
+        var h = 0.506 + (nFine * 0.020 + (mineralA - 0.5) * 0.024 + nBroad * 0.010) * gScale;
+        var rough = baseRgArr[x] + (0.5 - mineralA) * 14.0 * gScale - nBroad * 8.0 * gScale;
+
+        // シートフラッシュ溶着目地（縦2本＋横1本のみ、明度 -5%、ハイト -0.035）
+        if (onWeldV || weldUArr[x] === 1) {
+          if (gScale > 0.45) {
+            r *= 0.95;
+            g *= 0.95;
+            b *= 0.95;
+            h -= 0.035;
+            rough += 8.0;
+          }
         }
 
+        if (h < 0.47) h = 0.47; else if (h > 0.54) h = 0.54;
         var r0 = r | 0; if (r0 < 0) r0 = 0; else if (r0 > 255) r0 = 255;
         var g0 = g | 0; if (g0 < 0) g0 = 0; else if (g0 > 255) g0 = 255;
         var b0 = b | 0; if (b0 < 0) b0 = 0; else if (b0 > 255) b0 = 255;
+        var rv = rough | 0; if (rv < 126) rv = 126; else if (rv > 226) rv = 226;
+
         col32[pIdx] = 0xff000000 | (b0 << 16) | (g0 << 8) | r0;
-        heightBuf[pIdx] = ((h < 0 ? 0 : h > 1 ? 1 : h) * 1024.0) | 0;
-        var rv = rough | 0;
+        heightBuf[pIdx] = (h * 1024.0) | 0;
         rough32[pIdx] = 0xff000000 | (rv << 16) | (rv << 8) | rv;
         pIdx++;
       }
     }
-    return finalizePbrBuffers(THREE, buf, 1024, 1024, 1, 4, 1.25, { clampS: true, clampT: false });
+    return finalizePbrBuffers(THREE, buf, 1024, 1024, 1, 4, 0.38, { clampS: true, clampT: false });
   }
 
-  // 2. サテンニス仕上げ濃色ウォルナット（512×512：導管凹凸 normalMap 強度0.8、導管rough=150・木肌rough=68）
+  // 2. サテンニス仕上げ濃色ウォルナット（512×512）
   function generateWoodWalnutTrimBase(THREE) {
     var dB = LUT_B128.data, dF = LUT_F256.data;
     var buf = allocPbrBuffers(512, 512);
@@ -454,71 +458,53 @@
     return finalizePbrBuffers(THREE, buf, 512, 512, 1, 1, 0.80);
   }
 
-  // 3. 濃色枕木・樹皮木材（512×512）
-  function generateWoodSleeper(THREE) {
-    var L = SHARED_LUTS;
-    return buildPbrSet(THREE, 512, 512, 2, 2, 1.35, function (u, v, x, y, out) {
-      var n = sampleLUT(L.med256_a, u * 1.1, v * 2.4);
-      var fissure = sampleLUT(L.fine256_a, u * 1.8, v * 7.5);
-      var ring = 0.5 + 0.5 * fastSin01(v * 11.0 + n * 3.0);
-      var crack = fissure < 0.25 ? (0.25 - fissure) * 2.8 : 0.0;
-      var shade = (0.68 + 0.34 * ring + (fissure - 0.5) * 0.18) * (1.0 - crack * 0.38);
-
-      out.r = 78 * shade;
-      out.g = 52 * shade;
-      out.b = 36 * shade;
-      out.h = 0.55 + ring * 0.18 + fissure * 0.12 - crack * 0.36;
-      out.rough = 176 + crack * 55 + (1.0 - ring) * 24;
-    });
-  }
-
-  // 4. 腰壁・妻壁用ウォームグレージュ化粧鋼板（512×512, repeat(6, 1)）
+  // 3. 腰壁・妻壁・幕板用ウォームグレージュ化粧鋼板（512×512, repeat(1, 1)：ワールド実寸 1.05m×1.0m UV投影対応）
   function generateWallWainscotPanel(THREE) {
     var dF = LUT_F256.data, dB = LUT_B128.data;
     var buf = allocPbrBuffers(512, 512);
     var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
     var pIdx = 0;
     for (var y = 0; y < 512; y++) {
-      var v = y * (1.0 / 512.0);
-      var vGrad = 0.93 + 0.09 * smoothstep(0.0, 0.85, v);
+      var v = 1.0 - y * (1.0 / 512.0);
+      var vGrad = 0.94 + 0.08 * smoothstep(0.0, 0.85, v);
       var fy = ((y << 1) & 255) << 8;
       var by = (y >> 2) << 7;
       for (var x = 0; x < 512; x++) {
         var distSeam = x < 256 ? x : (512 - x);
-        var seamGroove = distSeam < 7 ? (1.0 - distSeam / 7.0) : 0.0;
+        var seamGroove = distSeam < 5 ? (1.0 - distSeam / 5.0) : 0.0;
         var stipple = dF[fy + ((x << 1) & 255)];
         var broad = dB[by + (x >> 2)];
-        var micro = (stipple - 0.5) * 9.0 + (broad - 0.5) * 6.0;
-        var sMul = vGrad * (1.0 - seamGroove * 0.30);
+        var micro = (stipple - 0.5) * 7.5 + (broad - 0.5) * 5.0;
+        var sMul = vGrad * (1.0 - seamGroove * 0.26);
         var r0 = ((178 + micro) * sMul) | 0;
         var g0 = ((172 + micro) * sMul) | 0;
         var b0 = ((156 + micro * 0.85) * sMul) | 0;
         col32[pIdx] = 0xff000000 | (b0 << 16) | (g0 << 8) | r0;
-        heightBuf[pIdx] = ((0.55 + (stipple - 0.5) * 0.08 - seamGroove * 0.42) * 1024.0) | 0;
-        var rv = (142 + (1.0 - stipple) * 24 + seamGroove * 30) | 0;
+        heightBuf[pIdx] = ((0.55 + (stipple - 0.5) * 0.06 - seamGroove * 0.36) * 1024.0) | 0;
+        var rv = (142 + (1.0 - stipple) * 22 + seamGroove * 28) | 0;
         rough32[pIdx] = 0xff000000 | (rv << 16) | (rv << 8) | rv;
         pIdx++;
       }
     }
-    return finalizePbrBuffers(THREE, buf, 512, 512, 6, 1, 0.75);
+    return finalizePbrBuffers(THREE, buf, 512, 512, 1, 1, 0.65);
   }
 
-  // 5. 天井用エッグシェル塗装鋼板＋中央空調ルーバースリット陰影（512×512, repeat(4, 6)）
+  // 4. 天井用エッグシェル塗装鋼板＋中央空調ルーバースリット陰影（256×256, repeat(4, 6)）
   function generateCeilingEnamel(THREE) {
     var dF = LUT_F256.data;
-    var buf = allocPbrBuffers(512, 512);
+    var buf = allocPbrBuffers(256, 256);
     var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
     var pIdx = 0;
-    for (var y = 0; y < 512; y++) {
-      var v = y * (1.0 / 512.0);
-      var seamY = (y < 5 || y > 506) ? 1.0 : 0.0;
-      var inY = (y > 61 && y < 450);
+    for (var y = 0; y < 256; y++) {
+      var v = y * (1.0 / 256.0);
+      var seamY = (y < 3 || y > 252) ? 1.0 : 0.0;
+      var inY = (y > 30 && y < 225);
       var lWave = fastSin01(v * 34.0) < -0.45;
-      var fy = (((y * 3) >> 1) & 255) << 8;
-      for (var x = 0; x < 512; x++) {
-        var seam = (seamY > 0 || x < 5 || x > 506) ? 1.0 : 0.0;
-        var louverSlot = (inY && lWave && x > 184 && x < 328) ? 1.0 : 0.0;
-        var stipple = dF[fy + (((x * 3) >> 1) & 255)];
+      var fy = (y & 255) << 8;
+      for (var x = 0; x < 256; x++) {
+        var seam = (seamY > 0 || x < 3 || x > 252) ? 1.0 : 0.0;
+        var louverSlot = (inY && lWave && x > 92 && x < 164) ? 1.0 : 0.0;
+        var stipple = dF[fy + (x & 255)];
         var shade = 1.0 - seam * 0.14 - louverSlot * 0.34;
         var st = (stipple - 0.5) * 7.0;
         var r0 = ((232 + st) * shade) | 0;
@@ -531,26 +517,26 @@
         pIdx++;
       }
     }
-    return finalizePbrBuffers(THREE, buf, 512, 512, 4, 6, 0.65);
+    return finalizePbrBuffers(THREE, buf, 256, 256, 4, 6, 0.65);
   }
 
-  // 6. 座席下蹴込み用暗色パンチングメタル（512×512, repeat(8, 2)）
+  // 5. 座席下蹴込み用暗色パンチングメタル（256×256, repeat(8, 2)）
   function generateMetalPerforatedDark(THREE) {
     var dM = LUT_M256.data;
-    var buf = allocPbrBuffers(512, 512);
+    var buf = allocPbrBuffers(256, 256);
     var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
-    var inv = 1.0 / 512.0;
+    var inv = 1.0 / 256.0;
     var pIdx = 0;
-    for (var y = 0; y < 512; y++) {
+    for (var y = 0; y < 256; y++) {
       var v = y * inv;
-      var borderY = (y < 56 || y > 455);
+      var borderY = (y < 28 || y > 227);
       var rowIdx = (v * 12.0) | 0;
       var rowShift = (rowIdx & 1) * 0.5;
       var dy = ((v * 12.0) % 1.0) - 0.5;
       var dy2 = dy * dy;
-      var my = (((y * 5) >> 1) & 255) << 8;
-      for (var x = 0; x < 512; x++) {
-        var border = borderY || x < 26 || x > 486;
+      var my = (y & 255) << 8;
+      for (var x = 0; x < 256; x++) {
+        var border = borderY || x < 13 || x > 243;
         var holeMask = 0.0;
         if (!border) {
           var dx = ((x * inv * 22.0 + rowShift) % 1.0) - 0.5;
@@ -558,12 +544,12 @@
           if (d2 < 0.058) holeMask = 1.0;
           else if (d2 < 0.096) holeMask = (0.096 - d2) * 26.3;
         }
-        var streak = dM[my + (((x * 3) >> 2) & 255)];
+        var streak = dM[my + (x & 255)];
         var st = (streak - 0.5) * 7.0;
         var invH = 1.0 - holeMask;
-        var r0 = ((28 + st) * invH + 10 * holeMask) | 0;
-        var g0 = ((32 + st) * invH + 12 * holeMask) | 0;
-        var b0 = ((36 + st) * invH + 14 * holeMask) | 0;
+        var r0 = ((26 + st) * invH + 8 * holeMask) | 0;
+        var g0 = ((30 + st) * invH + 10 * holeMask) | 0;
+        var b0 = ((34 + st) * invH + 12 * holeMask) | 0;
         col32[pIdx] = 0xff000000 | (b0 << 16) | (g0 << 8) | r0;
         heightBuf[pIdx] = ((0.58 * invH + 0.06 * holeMask + (border ? 0.08 : 0.0)) * 1024.0) | 0;
         var rv = (118 + (1.0 - streak) * 28 + holeMask * 62) | 0;
@@ -571,41 +557,59 @@
         pIdx++;
       }
     }
-    return finalizePbrBuffers(THREE, buf, 512, 512, 8, 2, 1.35);
+    return finalizePbrBuffers(THREE, buf, 256, 256, 8, 2, 1.35);
   }
 
-  // 7. 起毛モケット座席（1024×512：織り目法線強度1.4＋1人分ごとのパイピング縫い目＆座面中央摩耗明度変化）
+  // 6. 起毛モケット座席（1024×512：1D事前テーブル化により高速生成）
   function generateSeatMoquetteCrimson(THREE) {
-    var L = SHARED_LUTS;
+    var dF = LUT_F256.data, dB = LUT_B128.data;
     var buf = allocPbrBuffers(1024, 512);
     var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
     var invW = 1.0 / 1024.0, invH = 1.0 / 512.0;
+
+    var warpArr = new Float32Array(1024);
+    var muArr = new Float32Array(1024);
+    var seamMulArr = new Float32Array(1024);
+    var seamHAddArr = new Float32Array(1024);
+    var pipeTAddArr = new Float32Array(1024);
+    var sinUArr = new Float32Array(1024);
+
+    for (var ux = 0; ux < 1024; ux++) {
+      var u = ux * invW;
+      warpArr[ux] = (fastSin01(u * 98.0) * 0.5 + 0.5) * 0.68 + 0.32;
+      var mu = ((u * 12.0) % 1.0) - 0.5;
+      muArr[ux] = mu < 0 ? -mu : mu;
+      var ed = u < 0.5 ? u : (1.0 - u);
+      var sc = ed < 0.032 ? (1.0 - ed * 31.25) : 0.0;
+      var pb = (ed >= 0.012 && ed < 0.026) ? 1.0 : 0.0;
+      seamMulArr[ux] = 1.0 - sc * 0.44;
+      seamHAddArr[ux] = pb * 0.22 - sc * 0.32;
+      pipeTAddArr[ux] = pb * 0.12;
+      sinUArr[ux] = fastSin01(u * 0.5);
+    }
+
     var pIdx = 0;
     for (var y = 0; y < 512; y++) {
       var v = y * invH;
-      var weft = fastSin01(v * 64.0) * 0.5 + 0.5;
+      var weftPlush = (fastSin01(v * 64.0) * 0.5 + 0.5) * 0.68 + 0.32;
       var sinV = fastSin01(v * 0.5);
       var mv = ((v * 6.0) % 1.0) - 0.5; if (mv < 0) mv = -mv;
+      var fy = (y & 255) << 8;
+      var by = ((y >> 2) & 127) << 7;
       for (var x = 0; x < 1024; x++) {
-        var u = x * invW;
-        var warp = fastSin01(u * 98.0) * 0.5 + 0.5;
-        var plush = ((x + y) & 2) ? (warp * 0.68 + 0.32) : (weft * 0.68 + 0.32);
-        var tuft = LUT_F256.data[((y & 255) << 8) + (x & 255)];
-        var broadNap = LUT_B128.data[(((y >> 2) & 127) << 7) + ((x >> 2) & 127)];
-        var mu = ((u * 12.0) % 1.0) - 0.5; if (mu < 0) mu = -mu;
-        var jacquard = (mu + mv) < 0.20 ? 1.07 : 0.98;
-        var edgeDist = u < 0.5 ? u : (1.0 - u);
-        var seamCrease = edgeDist < 0.032 ? (1.0 - edgeDist * 31.25) : 0.0;
-        var pipingBead = (edgeDist >= 0.012 && edgeDist < 0.026) ? 1.0 : 0.0;
-        var centerWell = fastSin01(u * 0.5) * sinV;
+        var plush = ((x + y) & 2) ? warpArr[x] : weftPlush;
+        var tuft = dF[fy + (x & 255)];
+        var broadNap = dB[by + ((x >> 2) & 127)];
+        var jacquard = (muArr[x] + mv) < 0.20 ? 1.07 : 0.98;
+        var centerWell = sinUArr[x] * sinV;
         var tone = (0.28 + 0.42 * centerWell + 0.22 * plush + (tuft - 0.5) * 0.14 + (broadNap - 0.5) * 0.08) *
-                   jacquard * (1.0 - seamCrease * 0.44) + pipingBead * 0.12;
+                   jacquard * seamMulArr[x] + pipeTAddArr[x];
         if (tone < 0) tone = 0; else if (tone > 1) tone = 1;
         var r0 = (76 + 100 * tone) | 0;
         var g0 = (14 + 24 * tone) | 0;
         var b0 = (24 + 32 * tone) | 0;
         col32[pIdx] = 0xff000000 | (b0 << 16) | (g0 << 8) | r0;
-        var hc = 0.46 + plush * 0.26 + tuft * 0.12 - seamCrease * 0.32 + pipingBead * 0.22;
+        var hc = 0.46 + plush * 0.26 + tuft * 0.12 + seamHAddArr[x];
         heightBuf[pIdx] = ((hc < 0 ? 0 : hc > 1 ? 1 : hc) * 1024.0) | 0;
         var rv = (216 + (1.0 - plush) * 26 - centerWell * 12) | 0;
         rough32[pIdx] = 0xff000000 | (rv << 16) | (rv << 8) | rv;
@@ -615,27 +619,26 @@
     return finalizePbrBuffers(THREE, buf, 1024, 512, 1, 1, 1.40);
   }
 
-  // 8a. fabricHerringbone（ツイード杉綾織り：512×512）
+  // 7a. fabricHerringbone（ツイード杉綾織り：256×256）
   function generateFabricHerringbone(THREE) {
     var dF = LUT_F256.data;
-    var buf = allocPbrBuffers(512, 512);
+    var buf = allocPbrBuffers(256, 256);
     var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
-    var zigArr = new Float32Array(512);
-    for (var zx = 0; zx < 512; zx++) {
-      var col = (zx / 512.0) * 24.0;
+    var zigArr = new Float32Array(256);
+    for (var zx = 0; zx < 256; zx++) {
+      var col = (zx / 256.0) * 16.0;
       var ci = col | 0;
       var cf = col - ci;
-      zigArr[zx] = ((ci & 1) ? cf : (1.0 - cf)) * 3.0;
+      zigArr[zx] = ((ci & 1) ? cf : (1.0 - cf)) * 2.5;
     }
     var pIdx = 0;
-    for (var y = 0; y < 512; y++) {
-      var v96 = (y / 512.0) * 96.0;
-      var fy = (((y * 3) >> 1) & 255) << 8;
-      var cy = ((y >> 1) & 255) << 8;
-      for (var x = 0; x < 512; x++) {
-        var twill = 0.5 + 0.5 * fastSin01(v96 + zigArr[x]);
-        var slub = dF[fy + (((x * 3) >> 1) & 255)];
-        var fleck = CHIP_LUT[cy + ((x >> 1) & 255)];
+    for (var y = 0; y < 256; y++) {
+      var v64 = (y / 256.0) * 64.0;
+      var fy = (y & 255) << 8;
+      for (var x = 0; x < 256; x++) {
+        var twill = 0.5 + 0.5 * fastSin01(v64 + zigArr[x]);
+        var slub = dF[fy + (x & 255)];
+        var fleck = CHIP_LUT[fy + (x & 255)];
         var val = (198 + twill * 36 + (slub - 0.5) * 22 + (fleck > 0.88 ? 18 : fleck < 0.10 ? -20 : 0)) | 0;
         if (val < 0) val = 0; else if (val > 255) val = 255;
         var vb = (val * 0.96) | 0;
@@ -646,10 +649,10 @@
         pIdx++;
       }
     }
-    return finalizePbrBuffers(THREE, buf, 512, 512, 4, 4, 1.15);
+    return finalizePbrBuffers(THREE, buf, 256, 256, 5, 5, 1.15);
   }
 
-  // 8b. fabricCableKnit（立体ケーブル編みニット：512×512）
+  // 7b. fabricCableKnit（立体ケーブル編みニット：512×512）
   function generateFabricCableKnit(THREE) {
     var dF = LUT_F256.data;
     var buf = allocPbrBuffers(512, 512);
@@ -696,20 +699,18 @@
     return finalizePbrBuffers(THREE, buf, 512, 512, 3, 3, 1.65);
   }
 
-  // 8c. fabricCrispCotton（細番手シャツ・コート布：512×512）
+  // 7c. fabricCrispCotton（細番手シャツ・コート布：256×256）
   function generateFabricCrispCotton(THREE) {
     var dB = LUT_B128.data;
-    var buf = allocPbrBuffers(512, 512);
+    var buf = allocPbrBuffers(256, 256);
     var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
     var pIdx = 0;
-    for (var y = 0; y < 512; y++) {
-      var v = y * (1.0 / 512.0);
-      var by = (((y * 3) >> 3) & 127) << 7;
-      for (var x = 0; x < 512; x++) {
-        var u = x * (1.0 / 512.0);
+    for (var y = 0; y < 256; y++) {
+      var by = ((y >> 1) & 127) << 7;
+      for (var x = 0; x < 256; x++) {
         var fineTwill = 0.5 + 0.5 * SIN_LUT[(((x + y) * 640) >> 1) & 2047];
         var cross = 0.5 + 0.5 * SIN_LUT[(((x * 2 - y) * 320) >> 1) & 2047];
-        var fold = dB[by + (((x * 3) >> 3) & 127)];
+        var fold = dB[by + ((x >> 1) & 127)];
         var val = (236 * (0.88 + fineTwill * 0.08 + cross * 0.04 + (fold - 0.5) * 0.08)) | 0;
         var vb = (val * 0.99) | 0;
         col32[pIdx] = 0xff000000 | (vb << 16) | (val << 8) | val;
@@ -719,18 +720,18 @@
         pIdx++;
       }
     }
-    return finalizePbrBuffers(THREE, buf, 512, 512, 4, 4, 0.72);
+    return finalizePbrBuffers(THREE, buf, 256, 256, 5, 5, 0.72);
   }
 
-  // 8d. fabricDenimTwill（綾織りパンツ・デニム布：512×512）
+  // 7d. fabricDenimTwill（綾織りパンツ・デニム布：256×256）
   function generateFabricDenimTwill(THREE) {
     var dF = LUT_F256.data;
-    var buf = allocPbrBuffers(512, 512);
+    var buf = allocPbrBuffers(256, 256);
     var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
     var pIdx = 0;
-    for (var y = 0; y < 512; y++) {
-      var fy = ((y * 5) >> 1 & 255) << 8;
-      for (var x = 0; x < 512; x++) {
+    for (var y = 0; y < 256; y++) {
+      var fy = (y & 255) << 8;
+      for (var x = 0; x < 256; x++) {
         var diag = 0.5 + 0.5 * SIN_LUT[((x * 432 - y * 216) & 2047)];
         var wale = 0.5 + 0.5 * SIN_LUT[((x * 352) & 2047)];
         var yarn = dF[fy + (x & 255)];
@@ -743,41 +744,23 @@
         pIdx++;
       }
     }
-    return finalizePbrBuffers(THREE, buf, 512, 512, 4, 4, 1.15);
+    return finalizePbrBuffers(THREE, buf, 256, 256, 5, 5, 1.15);
   }
 
-  // 9. 伝統織り布（車掌サージ制服・駅の旗ペナント用：512×512）
-  function generateFabricWeave(THREE, baseColor, repeatX, repeatY) {
-    var L = SHARED_LUTS;
-    return buildPbrSet(THREE, 512, 512, repeatX || 3, repeatY || 3, 0.95, function (u, v, x, y, out) {
-      var warp = fastSin01(u * 56.0) * 0.5 + 0.5;
-      var weft = fastSin01(v * 56.0) * 0.5 + 0.5;
-      var weave = ((x + y) & 2) ? (warp * 0.65 + 0.35) : (weft * 0.65 + 0.35);
-      var tuft = sampleLUT(L.broad128_b, u * 2.0, v * 2.0);
-      var shade = 0.84 + 0.20 * weave + (tuft - 0.5) * 0.12;
-
-      out.r = baseColor[0] * shade;
-      out.g = baseColor[1] * shade;
-      out.b = baseColor[2] * shade;
-      out.h = 0.42 + weave * 0.28 + tuft * 0.10;
-      out.rough = 198 + (1.0 - weave) * 38;
-    });
-  }
-
-  // 10. ヘアライン金属・真鍮（512×512）
+  // 8. ヘアライン金属・真鍮（256×256）
   function generateBrushedMetal(THREE, baseColor) {
     var dM = LUT_M256.data, dF = LUT_F256.data;
-    var buf = allocPbrBuffers(512, 512);
+    var buf = allocPbrBuffers(256, 256);
     var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
     var br = baseColor[0], bg = baseColor[1], bb = baseColor[2];
     var pIdx = 0;
-    for (var y = 0; y < 512; y++) {
-      var v6 = (y / 512.0) * 6.0;
-      var my = ((y * 7) & 255) << 8;
-      var fy = ((y * 12) & 255) << 8;
-      for (var x = 0; x < 512; x++) {
-        var streak = dM[my + ((x >> 2) & 255)];
-        var micro = dF[fy + ((x >> 2) & 255)];
+    for (var y = 0; y < 256; y++) {
+      var v6 = (y / 256.0) * 6.0;
+      var my = ((y * 5) & 255) << 8;
+      var fy = ((y * 9) & 255) << 8;
+      for (var x = 0; x < 256; x++) {
+        var streak = dM[my + ((x >> 1) & 255)];
+        var micro = dF[fy + ((x >> 1) & 255)];
         var sheen = 0.88 + 0.08 * fastSin01(v6 + streak * 0.8) + (streak - 0.5) * 0.16;
         var r0 = (br * sheen) | 0; if (r0 > 255) r0 = 255;
         var g0 = (bg * sheen) | 0; if (g0 > 255) g0 = 255;
@@ -789,34 +772,197 @@
         pIdx++;
       }
     }
-    return finalizePbrBuffers(THREE, buf, 512, 512, 2, 2, 0.55);
+    return finalizePbrBuffers(THREE, buf, 256, 256, 2, 2, 0.55);
   }
 
-  // 11. 肌テクスチャ3種（skinFair / skinWarm / skinTan：512×512、共通キメnormalMap/roughnessMap＋直接バッファ書き込みで高速化）
-  function generateSkinTonesSet(THREE) {
+  // ===========================================================================
+  // 9. 新設専用テクスチャ4種（異種テクスチャ流用の完全排除）
+  // ===========================================================================
+
+  // 9a. celluloidStrapRing（256×256：つり革三角リング専用の滑らかな成形セルロイド／ABS樹脂肌、布目・壁目地ゼロ）
+  function generateCelluloidStrapRing(THREE) {
     var dM = LUT_M256.data, dF = LUT_F256.data;
-    var buf = allocPbrBuffers(512, 512);
+    var buf = allocPbrBuffers(256, 256);
     var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
+    var inv = 1.0 / 256.0;
     var pIdx = 0;
-    for (var y = 0; y < 512; y++) {
+    for (var y = 0; y < 256; y++) {
+      var v = y * inv;
       var my = (y & 255) << 8;
-      var fy = (((y * 5) >> 1) & 255) << 8;
-      for (var x = 0; x < 512; x++) {
-        var soft = dM[my + (x & 255)];
-        var pore = dF[fy + (((x * 5) >> 1) & 255)];
-        var warmth = 0.96 + (soft - 0.5) * 0.07 + (pore - 0.5) * 0.03;
-        var dSoft = 0.5 - soft;
-        var sr = (236 * warmth) | 0; if (sr > 255) sr = 255;
-        var sg = (188 * (warmth - dSoft * 0.015)) | 0; if (sg > 255) sg = 255;
-        var sb = (150 * (warmth - dSoft * 0.022)) | 0; if (sb > 255) sb = 255;
-        col32[pIdx] = 0xff000000 | (sb << 16) | (sg << 8) | sr;
-        heightBuf[pIdx] = ((0.50 + (pore - 0.5) * 0.08 + (soft - 0.5) * 0.05) * 1024.0) | 0;
-        var rv = (148 + (1.0 - pore) * 24) | 0;
+      var fy = ((y << 1) & 255) << 8;
+      var polishBand = fastSin01(v * 3.0) * 0.5 + 0.5;
+      for (var x = 0; x < 256; x++) {
+        var handGloss = dM[my + (x & 255)];
+        var moldMicro = dF[fy + ((x >> 1) & 255)];
+        var tone = 0.985 + (handGloss - 0.5) * 0.028 + (moldMicro - 0.5) * 0.012;
+        var r0 = clampByte(248 * tone);
+        var g0 = clampByte(245 * tone);
+        var b0 = clampByte(238 * tone);
+        col32[pIdx] = 0xff000000 | (b0 << 16) | (g0 << 8) | r0;
+        heightBuf[pIdx] = ((0.50 + (moldMicro - 0.5) * 0.024 + (polishBand - 0.5) * 0.014) * 1024.0) | 0;
+        // rough = 46..68（手脂と金型磨き目による繊細な艶ムラ）
+        var rv = clampByte(46.0 + handGloss * 15.0 + (1.0 - polishBand) * 7.0);
         rough32[pIdx] = 0xff000000 | (rv << 16) | (rv << 8) | rv;
         pIdx++;
       }
     }
-    var baseWarm = finalizePbrBuffers(THREE, buf, 512, 512, 1, 1, 0.32);
+    return finalizePbrBuffers(THREE, buf, 256, 256, 1, 1, 0.16);
+  }
+
+  // 9b. hairStrandFlow（256×256, repeat(2, 2)：V軸毛流れ方向の異方性ヘアストランド束±14%・繊維凹凸・キューティクル帯ラフネス）
+  function generateHairStrandFlow(THREE) {
+    var dM = LUT_M256.data, dF = LUT_F256.data;
+    var buf = allocPbrBuffers(256, 256);
+    var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
+    var inv = 1.0 / 256.0;
+    var pIdx = 0;
+    for (var y = 0; y < 256; y++) {
+      var v = y * inv;
+      // V軸に沿うキューティクル天使の輪ツヤ帯
+      var cuticleSheen = 0.5 + 0.5 * fastCos01(v * 2.0);
+      var my = ((y >> 2) & 255) << 8;
+      var fy = ((y >> 1) & 255) << 8;
+      for (var x = 0; x < 256; x++) {
+        var u = x * inv;
+        // U方向に細かく並び、V方向に長く伸びる異方性毛束ストランド
+        var clumping = dM[my + ((x * 3) & 255)];
+        var fineStrand = dF[fy + ((x * 7) & 255)];
+        var waveA = 0.5 + 0.5 * fastSin01(u * 28.0 + (clumping - 0.5) * 0.85 + fastSin01(v * 1.0) * 0.16);
+        var waveB = 0.5 + 0.5 * fastSin01(u * 62.0 + (fineStrand - 0.5) * 0.65);
+        var fiber = waveA * 0.58 + waveB * 0.28 + fineStrand * 0.14;
+        // 明暗振幅 ±14%（マテリアルカラー乗算用に基準明度を 222 に設定）
+        var lum = clampByte(222.0 * (0.86 + fiber * 0.24 + cuticleSheen * 0.04));
+        col32[pIdx] = 0xff000000 | (lum << 16) | (lum << 8) | lum;
+        heightBuf[pIdx] = ((0.30 + fiber * 0.44 + (clumping - 0.5) * 0.10) * 1024.0) | 0;
+        // rough = 112..164（キューティクル帯と毛束頂点で艶やか、谷間でマット）
+        var rv = clampByte(164.0 - cuticleSheen * 26.0 - fiber * 26.0);
+        rough32[pIdx] = 0xff000000 | (rv << 16) | (rv << 8) | rv;
+        pIdx++;
+      }
+    }
+    return finalizePbrBuffers(THREE, buf, 256, 256, 2, 2, 0.72);
+  }
+
+  // 9c. eyeIrisDetail（256×256, clampS:true, clampT:true：強膜境界リング#181210 -> 放射状繊維の琥珀ダークブラウン虹彩 -> 漆黒瞳孔#09080a）
+  function generateEyeIrisDetail(THREE) {
+    var dF = LUT_F256.data;
+    var buf = allocPbrBuffers(256, 256);
+    var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
+    var pIdx = 0;
+    for (var y = 0; y < 256; y++) {
+      // Canvas y=0 が上まぶた側、y=255 が下まぶた側（下部虹彩に柔らかい琥珀反射クレセントを入れる）
+      var dy = (y - 127.5) / 127.5;
+      for (var x = 0; x < 256; x++) {
+        var dx = (x - 127.5) / 127.5;
+        var r = Math.sqrt(dx * dx + dy * dy);
+        var ang01 = (Math.atan2(dy, dx) / (Math.PI * 2.0)) + 0.5;
+
+        var r0, g0, b0, h, rv;
+        if (r <= 0.36) {
+          // 中央の漆黒瞳孔（#09080a）
+          r0 = 9; g0 = 8; b0 = 10;
+          h = 0.44;
+          rv = 16;
+        } else if (r < 1.0) {
+          var pupilBlend = smoothstep(0.35, 0.41, r);
+          var limbusRing = smoothstep(0.82, 0.96, r);
+          var irisT = clamp01((r - 0.38) / 0.52);
+
+          // 放射状虹彩ストローマ繊維＋コラレット環
+          var noiseAng = dF[(((ang01 * 255) | 0) << 8) + ((r * 180) & 255)];
+          var fiber1 = 0.5 + 0.5 * fastSin01(ang01 * 38.0 + (noiseAng - 0.5) * 0.55);
+          var fiber2 = 0.5 + 0.5 * fastSin01(ang01 * 74.0 - (noiseAng - 0.5) * 0.40);
+          var collarette = Math.exp(-Math.pow((irisT - 0.26) / 0.16, 2));
+          var lowerCrescent = clamp01(dy * 0.65 + 0.35) * (1.0 - irisT * 0.45);
+          var amberMix = clamp01(0.22 + fiber1 * 0.30 + fiber2 * 0.16 + collarette * 0.24 + lowerCrescent * 0.28);
+
+          // #3b2416 (59,36,22) 〜 #633d24 (99,61,36) 〜 明るい琥珀繊維 (124,78,44)
+          var irR = 56.0 + amberMix * 58.0;
+          var irG = 34.0 + amberMix * 36.0;
+          var irB = 20.0 + amberMix * 20.0;
+
+          // 外周の強膜境界リング（濃茶黒 #181210 = 24, 18, 16）
+          irR = irR * (1.0 - limbusRing) + 24.0 * limbusRing;
+          irG = irG * (1.0 - limbusRing) + 18.0 * limbusRing;
+          irB = irB * (1.0 - limbusRing) + 16.0 * limbusRing;
+
+          // 瞳孔との滑らかな境界ブレンド
+          r0 = clampByte(9.0 * (1.0 - pupilBlend) + irR * pupilBlend);
+          g0 = clampByte(8.0 * (1.0 - pupilBlend) + irG * pupilBlend);
+          b0 = clampByte(10.0 * (1.0 - pupilBlend) + irB * pupilBlend);
+          h = 0.46 + (fiber1 * 0.06 + collarette * 0.05) * pupilBlend * (1.0 - limbusRing);
+          rv = clampByte(18.0 + (1.0 - fiber1) * 14.0);
+        } else {
+          // 外周外側は強膜エッジ暗色
+          r0 = 24; g0 = 18; b0 = 16;
+          h = 0.48;
+          rv = 22;
+        }
+
+        col32[pIdx] = 0xff000000 | (b0 << 16) | (g0 << 8) | r0;
+        heightBuf[pIdx] = (h * 1024.0) | 0;
+        rough32[pIdx] = 0xff000000 | (rv << 16) | (rv << 8) | rv;
+        pIdx++;
+      }
+    }
+    return finalizePbrBuffers(THREE, buf, 256, 256, 1, 1, 0.32, { clampS: true, clampT: true });
+  }
+
+  // 9d. skinSubsurfaceMap & 肌テクスチャ3種（512×512：V座標に応じた頬・鼻・耳・指先の血色赤み +8R/-4B と額・鼻筋サテン艶 rough=124 vs 首・顎下マット rough=166）
+  function generateSkinTonesSet(THREE) {
+    var dM = LUT_M256.data, dF = LUT_F256.data;
+    var buf = allocPbrBuffers(512, 512);
+    var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
+
+    // Canvas y=0 が v_three=1.0（頭頂・額側）、y=511 が v_three=0.0（顎下・首根元・指先側）
+    var blushRArr = new Float32Array(512);
+    var blushGArr = new Float32Array(512);
+    var blushBArr = new Float32Array(512);
+    var jawShadeArr = new Float32Array(512);
+    var vRoughArr = new Float32Array(512);
+
+    for (var py = 0; py < 512; py++) {
+      var v3d = 1.0 - (py / 511.0); // 1.0=上端(額/頭頂) .. 0.50=頬・鼻・耳 .. 0.0=下端(顎下・首付け根)
+      // 頬・鼻・耳領域 (v3d ≈ 0.42..0.62) と末端血色領域の穏やかなサブサーフェス暖色血色 (+8R / -4B)
+      var midCheek = Math.exp(-Math.pow((v3d - 0.50) / 0.16, 2));
+      var tipWarmth = Math.exp(-Math.pow((v3d - 0.16) / 0.10, 2)) * 0.55;
+      var blood = clamp01(midCheek + tipWarmth);
+      blushRArr[py] = 8.5 * blood;
+      blushGArr[py] = 1.2 * blood;
+      blushBArr[py] = -4.2 * blood;
+
+      // 顎下〜首付け根（v3d < 0.20）の自然なセルフシャドウ減衰
+      jawShadeArr[py] = 0.90 + 0.10 * smoothstep(0.02, 0.24, v3d);
+
+      // 部位別ラフネス：額・鼻筋（v3d ∈ [0.50..0.82]）の皮脂サテン艶 rough=124 vs 首・顎下（v3d < 0.30）のマット肌 rough=166
+      var sebumZone = smoothstep(0.30, 0.56, v3d) * (1.0 - 0.35 * smoothstep(0.84, 1.0, v3d));
+      vRoughArr[py] = 166.0 - 42.0 * sebumZone; // 166 -> 124
+    }
+
+    var pIdx = 0;
+    for (var y = 0; y < 512; y++) {
+      var my = (y & 255) << 8;
+      var fy = (((y * 5) >> 1) & 255) << 8;
+      var bR = blushRArr[y], bG = blushGArr[y], bB = blushBArr[y];
+      var jShade = jawShadeArr[y];
+      var baseRv = vRoughArr[y];
+
+      for (var x = 0; x < 512; x++) {
+        var soft = dM[my + (x & 255)];
+        var pore = dF[fy + (((x * 5) >> 1) & 255)];
+        var warmth = (0.965 + (soft - 0.5) * 0.055 + (pore - 0.5) * 0.025) * jShade;
+        var dSoft = 0.5 - soft;
+        var sr = clampByte(236.0 * warmth + bR);
+        var sg = clampByte(188.0 * (warmth - dSoft * 0.014) + bG);
+        var sb = clampByte(150.0 * (warmth - dSoft * 0.020) + bB);
+        col32[pIdx] = 0xff000000 | (sb << 16) | (sg << 8) | sr;
+        heightBuf[pIdx] = ((0.50 + (pore - 0.5) * 0.065 + (soft - 0.5) * 0.04) * 1024.0) | 0;
+        var rv = clampByte(baseRv + (0.5 - pore) * 16.0);
+        rough32[pIdx] = 0xff000000 | (rv << 16) | (rv << 8) | rv;
+        pIdx++;
+      }
+    }
+    var baseWarm = finalizePbrBuffers(THREE, buf, 512, 512, 1, 1, 0.26, { clampS: false, clampT: true });
 
     function makeSkinAlbedoVariant(rgb, shift) {
       var c = makeCanvas(512, 512);
@@ -829,20 +975,22 @@
       for (var yy = 0; yy < 512; yy++) {
         var my2 = (yy & 255) << 8;
         var fy2 = (((yy * 5) >> 1) & 255) << 8;
+        var bR2 = blushRArr[yy], bG2 = blushGArr[yy], bB2 = blushBArr[yy];
+        var jS2 = jawShadeArr[yy];
         for (var xx = 0; xx < 512; xx++) {
           var soft2 = dM[my2 + ((xx + shiftTex) & 255)];
           var pore2 = dF[fy2 + (((xx * 5) >> 1) & 255)];
-          var w2 = 0.96 + (soft2 - 0.5) * 0.07 + (pore2 - 0.5) * 0.03;
+          var w2 = (0.965 + (soft2 - 0.5) * 0.055 + (pore2 - 0.5) * 0.025) * jS2;
           var ds2 = 0.5 - soft2;
-          var r2 = (rBase * w2) | 0; if (r2 > 255) r2 = 255; else if (r2 < 0) r2 = 0;
-          var g2 = (gBase * (w2 - ds2 * 0.015)) | 0; if (g2 > 255) g2 = 255; else if (g2 < 0) g2 = 0;
-          var b2 = (bBase * (w2 - ds2 * 0.022)) | 0; if (b2 > 255) b2 = 255; else if (b2 < 0) b2 = 0;
+          var r2 = clampByte(rBase * w2 + bR2);
+          var g2 = clampByte(gBase * (w2 - ds2 * 0.014) + bG2);
+          var b2 = clampByte(bBase * (w2 - ds2 * 0.020) + bB2);
           c32[idx++] = 0xff000000 | (b2 << 16) | (g2 << 8) | r2;
         }
       }
       ctx.putImageData(img, 0, 0);
       return {
-        map: wrapThreeTexture(THREE, c, 1, 1, true, false, false),
+        map: wrapThreeTexture(THREE, c, 1, 1, true, false, true),
         normalMap: baseWarm.normalMap,
         bumpMap: baseWarm.roughnessMap,
         roughnessMap: baseWarm.roughnessMap
@@ -850,31 +998,238 @@
     }
 
     return {
-      skinFair: makeSkinAlbedoVariant([246, 206, 178], 0.23),
+      skinFair: makeSkinAlbedoVariant([245, 204, 176], 0.23),
       skinWarm: baseWarm,
-      skinTan: makeSkinAlbedoVariant([214, 162, 124], 0.61)
+      skinTan: makeSkinAlbedoVariant([214, 162, 125], 0.61),
+      skinSubsurfaceMap: baseWarm
     };
   }
 
-  // 12. 車窓外の草・土の地面（1024×1024：直接バッファ書き込みによるモノモーフィック高速化）
+  // ===========================================================================
+  // 10. 車窓外建築・路面用の専用PBRテクスチャ3種（＋トタン屋根）
+  // ===========================================================================
+
+  // 10a. houseWallTimberPlaster（512×512：上半＝生成り漆喰塗り壁 RGB(218,210,196)、下半＝焼杉・下見板張り腰壁 RGB(58,46,38)）
+  function generateHouseWallTimberPlaster(THREE) {
+    var dM = LUT_M256.data, dF = LUT_F256.data, dB = LUT_B128.data;
+    var buf = allocPbrBuffers(512, 512);
+    var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
+    var pIdx = 0;
+
+    for (var y = 0; y < 512; y++) {
+      // Canvas y < 252 が壁の上半分（2階・上部漆喰壁）、y >= 264 が下半分（焼杉・下見板腰壁）、252..263 が貫（胴差木枠）
+      var by = ((y >> 2) & 127) << 7;
+      var my = (y & 255) << 8;
+      var fy = ((y << 1) & 255) << 8;
+
+      for (var x = 0; x < 512; x++) {
+        var isPillar = (x < 10 || x > 501 || (x > 249 && x < 263));
+        var trowel = dB[by + ((x >> 2) & 127)];
+        var fine = dF[fy + (x & 255)];
+        var grain = dM[my + ((x >> 1) & 255)];
+
+        var r0, g0, b0, h, rv;
+        if (isPillar || (y >= 250 && y < 264)) {
+          // 柱・胴差の古材木枠
+          var tShade = 0.85 + (grain - 0.5) * 0.24 + (fine - 0.5) * 0.10;
+          r0 = clampByte(66 * tShade);
+          g0 = clampByte(50 * tShade);
+          b0 = clampByte(39 * tShade);
+          h = 0.62 + (grain - 0.5) * 0.08;
+          rv = 172;
+        } else if (y < 250) {
+          // 上半分：温かい生成り漆喰塗り壁 RGB(218, 210, 196) ＋ 鏝ムラ微細凹凸
+          var eavesShade = 0.90 + 0.10 * smoothstep(0.0, 44.0, y);
+          var pVar = ((trowel - 0.5) * 14.0 + (fine - 0.5) * 7.0);
+          r0 = clampByte((218.0 + pVar) * eavesShade);
+          g0 = clampByte((210.0 + pVar * 0.96) * eavesShade);
+          b0 = clampByte((196.0 + pVar * 0.90) * eavesShade);
+          h = 0.54 + (trowel - 0.5) * 0.12 + (fine - 0.5) * 0.05;
+          rv = clampByte(202 + (0.5 - trowel) * 20);
+        } else {
+          // 下半分：濃い焼杉・下見板張り腰壁 RGB(58, 46, 38)（横板段差＋縦板目地＋木目）
+          var lapRow = ((y - 264) & 31) / 31.0; // 下見板の重なり傾斜
+          var lapLip = ((y - 264) & 31) < 3 ? 0.72 : (0.88 + 0.20 * lapRow);
+          var vBoardSeam = ((x & 63) < 2) ? 0.82 : 1.0;
+          var woodRing = 0.5 + 0.5 * fastSin01((y / 512.0) * 22.0 + grain * 1.8);
+          var sMul = lapLip * vBoardSeam * (0.88 + 0.22 * woodRing + (fine - 0.5) * 0.10);
+          r0 = clampByte(58.0 * sMul);
+          g0 = clampByte(46.0 * sMul);
+          b0 = clampByte(38.0 * sMul);
+          h = 0.34 + lapRow * 0.22 - (((x & 63) < 2) ? 0.08 : 0.0) + (fine - 0.5) * 0.05;
+          rv = clampByte(166 + (1.0 - woodRing) * 26);
+        }
+
+        col32[pIdx] = 0xff000000 | (b0 << 16) | (g0 << 8) | r0;
+        heightBuf[pIdx] = (h * 1024.0) | 0;
+        rough32[pIdx] = 0xff000000 | (rv << 16) | (rv << 8) | rv;
+        pIdx++;
+      }
+    }
+    return finalizePbrBuffers(THREE, buf, 512, 512, 1, 1, 1.15, { clampS: false, clampT: true });
+  }
+
+  // 10b. roofKawaraTile（512×512：桟瓦の波状縦畝×横段差ハイト Sobel 1.45、いぶし銀〜濃藍鼠色 RGB(46,52,60)、釉薬艶 rough=96..138）
+  function generateRoofKawaraTile(THREE) {
+    var dM = LUT_M256.data, dF = LUT_F256.data;
+    var buf = allocPbrBuffers(512, 512);
+    var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
+    var inv = 1.0 / 512.0;
+
+    var waveH = new Float32Array(512);
+    var waveShade = new Float32Array(512);
+    for (var kx = 0; kx < 512; kx++) {
+      var u = kx * inv;
+      // 桟瓦特有の非対称S字断面（1タイルあたり16列）
+      var s1 = fastSin01(u * 16.0);
+      var s2 = fastSin01(u * 32.0 + 0.12) * 0.28;
+      var w = clamp01(0.5 + 0.44 * (s1 + s2));
+      waveH[kx] = w;
+      waveShade[kx] = 0.80 + 0.36 * w;
+    }
+
+    var pIdx = 0;
+    for (var y = 0; y < 512; y++) {
+      var v = y * inv;
+      // 横方向の瓦葺き段差（10段）
+      var coursePhase = (v * 10.0) % 1.0;
+      var stepOverlap = coursePhase > 0.87 ? (1.0 - (coursePhase - 0.87) / 0.13) * 0.35 : (0.72 + 0.28 * coursePhase);
+      var stepDropH = coursePhase > 0.88 ? -0.26 : (coursePhase * 0.14);
+      var my = (y & 255) << 8;
+      var fy = ((y << 1) & 255) << 8;
+
+      for (var x = 0; x < 512; x++) {
+        var wh = waveH[x];
+        var patina = dM[my + (x & 255)];
+        var micro = dF[fy + (x & 255)];
+        var glaze = waveShade[x] * stepOverlap * (0.92 + (patina - 0.5) * 0.16 + (micro - 0.5) * 0.06);
+
+        var r0 = clampByte(46.0 * glaze + wh * 8.0);
+        var g0 = clampByte(52.0 * glaze + wh * 9.0);
+        var b0 = clampByte(60.0 * glaze + wh * 11.0);
+        var h = clamp01(0.36 + wh * 0.44 + stepDropH + (micro - 0.5) * 0.03);
+        var rv = clampByte(96.0 + (1.0 - wh) * 28.0 + (1.0 - patina) * 14.0);
+
+        col32[pIdx] = 0xff000000 | (b0 << 16) | (g0 << 8) | r0;
+        heightBuf[pIdx] = (h * 1024.0) | 0;
+        rough32[pIdx] = 0xff000000 | (rv << 16) | (rv << 8) | rv;
+        pIdx++;
+      }
+    }
+    return finalizePbrBuffers(THREE, buf, 512, 512, 3, 2, 1.45);
+  }
+
+  // 10c. countryRoadAsphalt（512×512：細骨材アスファルト路面 RGB(62,64,68)、路肩白線と轍の摩耗ラフネス差つき・無文字）
+  function generateCountryRoadAsphalt(THREE) {
+    var dF = LUT_F256.data, dB = LUT_B128.data;
+    var buf = allocPbrBuffers(512, 512);
+    var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
+    var inv = 1.0 / 512.0;
+
+    var rutArr = new Float32Array(512);
+    var lineArr = new Float32Array(512);
+    for (var rx = 0; rx < 512; rx++) {
+      var u = rx * inv;
+      // 路肩白線（u ∈ [0.065, 0.095] と [0.905, 0.935]）
+      if ((u >= 0.065 && u <= 0.095) || (u >= 0.905 && u <= 0.935)) {
+        lineArr[rx] = 1.0;
+      }
+      // 左右タイヤ轍の摩耗帯
+      var rutL = Math.exp(-Math.pow((u - 0.31) / 0.085, 2));
+      var rutR = Math.exp(-Math.pow((u - 0.69) / 0.085, 2));
+      rutArr[rx] = clamp01(rutL + rutR);
+    }
+
+    var pIdx = 0;
+    for (var y = 0; y < 512; y++) {
+      var fy = ((y << 1) & 255) << 8;
+      var cy = (y & 255) << 8;
+      var by = ((y >> 2) & 127) << 7;
+      for (var x = 0; x < 512; x++) {
+        var agg = CHIP_LUT[cy + (x & 255)];
+        var fine = dF[fy + ((x << 1) & 255)];
+        var patch = dB[by + ((x >> 2) & 127)];
+        var rut = rutArr[x];
+        var isLine = lineArr[x] > 0.5 && (agg > 0.08); // 僅かな風化かすれ
+
+        var r0, g0, b0, h, rv;
+        if (isLine) {
+          var lTone = 0.90 + (fine - 0.5) * 0.14;
+          r0 = clampByte(206 * lTone);
+          g0 = clampByte(202 * lTone);
+          b0 = clampByte(192 * lTone);
+          h = 0.58 + (agg - 0.5) * 0.08;
+          rv = 176;
+        } else {
+          var sp = (agg - 0.5) * 14.0 + (fine - 0.5) * 8.0 + (patch - 0.5) * 7.0 - rut * 5.0;
+          r0 = clampByte(62.0 + sp);
+          g0 = clampByte(64.0 + sp);
+          b0 = clampByte(68.0 + sp);
+          h = 0.48 + (agg - 0.5) * 0.18 * (1.0 - 0.35 * rut);
+          rv = clampByte(198.0 - rut * 54.0 + (0.5 - fine) * 18.0);
+        }
+
+        col32[pIdx] = 0xff000000 | (b0 << 16) | (g0 << 8) | r0;
+        heightBuf[pIdx] = (h * 1024.0) | 0;
+        rough32[pIdx] = 0xff000000 | (rv << 16) | (rv << 8) | rv;
+        pIdx++;
+      }
+    }
+    return finalizePbrBuffers(THREE, buf, 512, 512, 1, 14, 0.95, { clampS: true, clampT: false });
+  }
+
+  // 10d. corrugatedRustRoof（256×256：町工場・倉庫用の波板錆トタン屋根PBRセット）
+  function generateCorrugatedRustRoof(THREE) {
+    var dM = LUT_M256.data, dF = LUT_F256.data;
+    var buf = allocPbrBuffers(256, 256);
+    var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
+    var inv = 1.0 / 256.0;
+    var pIdx = 0;
+    for (var y = 0; y < 256; y++) {
+      var my = (y & 255) << 8;
+      var fy = ((y << 1) & 255) << 8;
+      var seamH = (y > 125 && y < 130) ? 0.82 : 1.0;
+      for (var x = 0; x < 256; x++) {
+        var u = x * inv;
+        var wave = 0.5 + 0.5 * fastSin01(u * 28.0);
+        var rust = dM[my + (x & 255)];
+        var grit = dF[fy + (x & 255)];
+        var rustMask = clamp01((rust - 0.36) * 2.2);
+        var baseMul = (0.78 + 0.34 * wave) * seamH;
+        // 塗装鋼板ベースに自然な赤錆ムラ（インスタンスカラーで赤錆／青緑トタンに染め分け可能）
+        var r0 = clampByte((164 * (1.0 - rustMask * 0.25) + 158 * rustMask * 0.45) * baseMul);
+        var g0 = clampByte((162 * (1.0 - rustMask * 0.42) + 96 * rustMask * 0.35) * baseMul);
+        var b0 = clampByte((158 * (1.0 - rustMask * 0.50) + 72 * rustMask * 0.28) * baseMul);
+        var h = 0.32 + wave * 0.42 + (grit - 0.5) * 0.06;
+        var rv = clampByte(118 + rustMask * 86 + (1.0 - wave) * 22);
+        col32[pIdx] = 0xff000000 | (b0 << 16) | (g0 << 8) | r0;
+        heightBuf[pIdx] = (h * 1024.0) | 0;
+        rough32[pIdx] = 0xff000000 | (rv << 16) | (rv << 8) | rv;
+        pIdx++;
+      }
+    }
+    return finalizePbrBuffers(THREE, buf, 256, 256, 2, 2, 1.35);
+  }
+
+  // 11. 車窓外の草・土の地面（1024×1024）
   function generateGrassEarth(THREE) {
     var tPatch = LUT_M256.data;
     var tBlade = LUT_F256.data;
-    var buf = allocPbrBuffers(1024, 1024);
+    var buf = allocPbrBuffers(512, 512);
     var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
     var pIdx = 0;
-    for (var y = 0; y < 1024; y++) {
-      var py = (y >> 2) << 8;
+    for (var y = 0; y < 512; y++) {
+      var py = ((y >> 1) & 255) << 8;
       var by = (y & 255) << 8;
-      for (var x = 0; x < 1024; x++) {
-        var patch = tPatch[py + (x >> 2)];
+      for (var x = 0; x < 512; x++) {
+        var patch = tPatch[py + ((x >> 1) & 255)];
         var blade = tBlade[by + ((x >> 1) & 255)];
         var soilMix = (0.40 - patch) * 3.2;
         if (soilMix < 0) soilMix = 0; else if (soilMix > 1) soilMix = 1;
         var invS = 1.0 - soilMix;
-        var r0 = ((62 + blade * 46 + patch * 24) * invS + (104 + blade * 32) * soilMix) | 0;
-        var g0 = ((104 + blade * 58 + patch * 24) * invS + (76 + blade * 24) * soilMix) | 0;
-        var b0 = ((42 + blade * 22) * invS + (48 + blade * 18) * soilMix) | 0;
+        var r0 = ((66 + blade * 46 + patch * 24) * invS + (108 + blade * 30) * soilMix) | 0;
+        var g0 = ((102 + blade * 54 + patch * 22) * invS + (80 + blade * 24) * soilMix) | 0;
+        var b0 = ((42 + blade * 20) * invS + (50 + blade * 18) * soilMix) | 0;
         col32[pIdx] = 0xff000000 | (b0 << 16) | (g0 << 8) | r0;
         heightBuf[pIdx] = ((0.32 + blade * 0.48 * (1.0 - 0.35 * soilMix) + patch * 0.12) * 1024.0) | 0;
         var rv = (188 + (1.0 - blade) * 52) | 0;
@@ -882,10 +1237,10 @@
         pIdx++;
       }
     }
-    return finalizePbrBuffers(THREE, buf, 1024, 1024, 8, 18, 1.35);
+    return finalizePbrBuffers(THREE, buf, 512, 512, 8, 18, 1.35);
   }
 
-  // 13. 石・レンガ（512×512：直接バッファ書き込みで高速化）
+  // 12. 石積み護岸・擁壁（512×512）
   function generateStoneBrick(THREE) {
     var dM = LUT_M256.data, dF = LUT_F256.data;
     var buf = allocPbrBuffers(512, 512);
@@ -900,7 +1255,7 @@
       var my = (y & 255) << 8;
       var fy = (((y * 3) >> 1) & 255) << 8;
       var rowChip = (row & 255) << 8;
-      var vMoss = (0.30 - v) * 1.5;
+      var vMoss = (v - 0.65) * 1.6;
       for (var x = 0; x < 512; x++) {
         var xw = x + xShift;
         var col = xw >> 7;
@@ -908,22 +1263,22 @@
         var n = dM[my + (x & 255)];
         var grain = dF[fy + (((x * 3) >> 1) & 255)];
         if (rowMortar || colRem < 6 || colRem > 122) {
-          var mr = (84 + n * 22) | 0;
-          var mg = (82 + n * 22) | 0;
-          var mb = (78 + n * 18) | 0;
+          var mr = (74 + n * 20) | 0;
+          var mg = (72 + n * 20) | 0;
+          var mb = (68 + n * 18) | 0;
           col32[pIdx] = 0xff000000 | (mb << 16) | (mg << 8) | mr;
-          heightBuf[pIdx] = ((0.18 + n * 0.10) * 1024.0) | 0;
-          rough32[pIdx] = 0xffe8e8e8; // 232
+          heightBuf[pIdx] = ((0.16 + n * 0.10) * 1024.0) | 0;
+          rough32[pIdx] = 0xffe8e8e8;
         } else {
           var blockTone = CHIP_LUT[rowChip + (col & 255)];
           var warm = (blockTone - 0.5) * 30.0;
-          var moss = vMoss + (n - 0.55) * 1.2;
+          var moss = vMoss + (n - 0.52) * 1.2;
           moss = (moss < 0.0 ? 0.0 : moss > 1.0 ? 1.0 : moss) * 0.36;
           var invM = 1.0 - moss;
           var gr = (grain - 0.5) * 34.0;
-          var r0 = ((126 + warm + gr) * invM + 68 * moss) | 0;
-          var g0 = ((118 + warm * 0.7 + gr) * invM + 98 * moss) | 0;
-          var b0 = ((110 + warm * 0.4 + gr) * invM + 54 * moss) | 0;
+          var r0 = ((124 + warm + gr) * invM + 64 * moss) | 0;
+          var g0 = ((116 + warm * 0.7 + gr) * invM + 92 * moss) | 0;
+          var b0 = ((108 + warm * 0.4 + gr) * invM + 52 * moss) | 0;
           if (r0 < 0) r0 = 0; else if (r0 > 255) r0 = 255;
           if (g0 < 0) g0 = 0; else if (g0 > 255) g0 = 255;
           if (b0 < 0) b0 = 0; else if (b0 > 255) b0 = 255;
@@ -938,7 +1293,7 @@
     return finalizePbrBuffers(THREE, buf, 512, 512, 4, 2, 1.50);
   }
 
-  // 14. バラスト砕石（512×512）
+  // 13. バラスト砕石（512×512）
   function generateBallastGravel(THREE) {
     var dF = LUT_F256.data;
     var buf = allocPbrBuffers(512, 512);
@@ -972,7 +1327,7 @@
     return finalizePbrBuffers(THREE, buf, 512, 512, 4, 24, 1.65);
   }
 
-  // 15. 掘り込まれた河道のきらめく水面＆副波法線（512×512）
+  // 14. 河道のきらめく水面＆副波法線（512×512）
   function generateWaterSurface(THREE) {
     var dM = LUT_M256.data, dF = LUT_F256.data;
     var buf = allocPbrBuffers(512, 512);
@@ -991,14 +1346,14 @@
         var ripple = 0.5 + 0.5 * fastSin01(v14 + w1 * 2.6 + SIN_LUT[(x << 3) & 2047] * 0.35);
         var h = w1 * 0.42 + w2 * 0.33 + ripple * 0.25;
         if (h < 0) h = 0; else if (h > 1) h = 1;
-        var crest = (h - 0.56) * 2.6;
+        var crest = (h - 0.54) * 2.7;
         if (crest < 0) crest = 0; else if (crest > 1) crest = 1;
-        var r0 = (24 + w1 * 28 + crest * 78) | 0;
-        var g0 = (66 + w1 * 44 + crest * 74) | 0;
-        var b0 = (88 + w2 * 48 + crest * 64) | 0;
+        var r0 = (32 + w1 * 34 + crest * 92) | 0;
+        var g0 = (72 + w1 * 48 + crest * 82) | 0;
+        var b0 = (92 + w2 * 50 + crest * 66) | 0;
         col32[pIdx] = 0xff000000 | (b0 << 16) | (g0 << 8) | r0;
         heightBuf[pIdx] = (h * 1024.0) | 0;
-        var rv = (18 + (1.0 - crest) * 26) | 0;
+        var rv = (16 + (1.0 - crest) * 24) | 0;
         rough32[pIdx] = 0xff000000 | (rv << 16) | (rv << 8) | rv;
         pIdx++;
       }
@@ -1006,20 +1361,20 @@
     return finalizePbrBuffers(THREE, buf, 512, 512, 3, 12, 1.35);
   }
 
-  // 16. シボ革・樹葉（512×512）
+  // 15. シボ革・樹葉（256×256）
   function generateOrganicSurface(THREE, mode, baseColor) {
     var isLeather = mode === 'leather';
     var dF = LUT_F256.data, dB = LUT_B128.data;
-    var buf = allocPbrBuffers(512, 512);
+    var buf = allocPbrBuffers(256, 256);
     var col32 = buf.col32, rough32 = buf.rough32, heightBuf = buf.heightBuf;
     var br = baseColor[0], bg = baseColor[1], bb = baseColor[2];
     var pIdx = 0;
-    for (var y = 0; y < 512; y++) {
-      var fy = (((y * 5) >> 2) & 255) << 8;
-      var by = (y >> 2) << 7;
-      for (var x = 0; x < 512; x++) {
-        var n = dF[fy + (((x * 5) >> 2) & 255)];
-        var broad = dB[by + (x >> 2)];
+    for (var y = 0; y < 256; y++) {
+      var fy = (y & 255) << 8;
+      var by = ((y >> 1) & 127) << 7;
+      for (var x = 0; x < 256; x++) {
+        var n = dF[fy + (x & 255)];
+        var broad = dB[by + ((x >> 1) & 127)];
         var shade = isLeather ? (0.84 + 0.26 * n + (broad - 0.5) * 0.08) : (0.72 + 0.48 * n + (broad - 0.5) * 0.16);
         var r0 = (br * shade) | 0; if (r0 > 255) r0 = 255;
         var g0 = (bg * shade) | 0; if (g0 > 255) g0 = 255;
@@ -1031,38 +1386,63 @@
         pIdx++;
       }
     }
-    return finalizePbrBuffers(THREE, buf, 512, 512, 2, 2, isLeather ? 1.05 : 1.35);
+    return finalizePbrBuffers(THREE, buf, 256, 256, 3, 3, isLeather ? 1.05 : 1.35);
   }
 
-  // 17. 円形接地AO（256×256）
+  // 16. 円形・楕円接触AO（256×256：座面・背もたれ・荷物棚・足元アンビエント用）
   function generateContactAOTexture(THREE) {
     var c = makeCanvas(256, 256);
     var ctx = c.getContext('2d');
     var g = ctx.createRadialGradient(128, 128, 8, 128, 128, 124);
-    g.addColorStop(0.0, 'rgba(8, 7, 12, 0.74)');
-    g.addColorStop(0.46, 'rgba(8, 7, 12, 0.38)');
-    g.addColorStop(0.82, 'rgba(8, 7, 12, 0.10)');
-    g.addColorStop(1.0, 'rgba(8, 7, 12, 0.0)');
+    g.addColorStop(0.0, 'rgba(6, 6, 10, 0.82)');
+    g.addColorStop(0.45, 'rgba(6, 6, 10, 0.46)');
+    g.addColorStop(0.80, 'rgba(6, 6, 10, 0.12)');
+    g.addColorStop(1.0, 'rgba(6, 6, 10, 0.0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 256, 256);
     return wrapThreeTexture(THREE, c, 1, 1, false, true, true);
   }
 
-  // 18. 壁際・座席下専用の直線端接地遮蔽テクスチャ（256×256：u=0で0.84 → u=0.45で0.32 → u=1.0で0.0）
+  // 16b. 靴底専用の接地AOテクスチャ（128×256：かかと＋前足部のリアルな靴型濃密接地影）
+  function generateShoeSoleAOTexture(THREE) {
+    var c = makeCanvas(128, 256);
+    var ctx = c.getContext('2d');
+    var img = ctx.createImageData(128, 256);
+    var d = img.data;
+    var idx = 0;
+    for (var y = 0; y < 256; y++) {
+      var ny = (y - 128.0) / 112.0; // -1.14 .. +1.14 (前足部〜かかと)
+      var soleHalfW = ny < 0 ? (0.64 - 0.10 * Math.abs(ny + 0.35)) : (0.54 - 0.08 * ny);
+      for (var x = 0; x < 128; x++) {
+        var nx = (x - 64.0) / (64.0 * Math.max(0.35, soleHalfW));
+        var dist = Math.sqrt(nx * nx + ny * ny);
+        var alpha = (1.0 - smoothstep(0.36, 1.02, dist)) * 0.88;
+        d[idx] = 5;
+        d[idx + 1] = 5;
+        d[idx + 2] = 9;
+        d[idx + 3] = clampByte(alpha * 255.0);
+        idx += 4;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return wrapThreeTexture(THREE, c, 1, 1, false, true, true);
+  }
+
+  // 17. 壁際・座席下専用の直線端接地遮蔽テクスチャ（256×256）
   function generateLinearAOTexture(THREE) {
     var c = makeCanvas(256, 256);
     var ctx = c.getContext('2d');
     var g = ctx.createLinearGradient(0, 0, 256, 0);
-    g.addColorStop(0.0, 'rgba(8, 7, 12, 0.84)');
-    g.addColorStop(0.45, 'rgba(8, 7, 12, 0.32)');
-    g.addColorStop(0.78, 'rgba(8, 7, 12, 0.08)');
-    g.addColorStop(1.0, 'rgba(8, 7, 12, 0.0)');
+    g.addColorStop(0.0, 'rgba(6, 6, 10, 0.88)');
+    g.addColorStop(0.45, 'rgba(6, 6, 10, 0.36)');
+    g.addColorStop(0.78, 'rgba(6, 6, 10, 0.09)');
+    g.addColorStop(1.0, 'rgba(6, 6, 10, 0.0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 256, 256);
     return wrapThreeTexture(THREE, c, 1, 1, false, true, true);
   }
 
-  // 19. ソフトエッジ3D視線ビーム（256×256：縦減衰＋横両端も滑らかに0.0へ減衰）
+  // 18. ソフトエッジ3D視線ビーム（256×256）
   function generateGazeBeamTexture(THREE) {
     var c = makeCanvas(256, 256);
     var ctx = c.getContext('2d');
@@ -1088,7 +1468,7 @@
     return wrapThreeTexture(THREE, c, 1, 1, false, true, true);
   }
 
-  // 20. 太陽光ダスト粒グロー（64×64）
+  // 19. 太陽光ダスト粒グロー（64×64）
   function generateDustMoteTexture(THREE) {
     var c = makeCanvas(64, 64);
     var ctx = c.getContext('2d');
@@ -1101,7 +1481,7 @@
     return wrapThreeTexture(THREE, c, 1, 1, true, true, true);
   }
 
-  // 21. 夕暮れ空グラデーション天球（512×512）
+  // 20. 夕暮れ空グラデーション天球（512×512）
   function generateSkyGradientTexture(THREE) {
     var c = makeCanvas(512, 512);
     var ctx = c.getContext('2d');
@@ -1146,19 +1526,19 @@
     var denimTwill = generateFabricDenimTwill(THREE);
 
     var skins = generateSkinTonesSet(THREE);
-    var waterPrimary = generateWaterSurface(THREE, 0);
+    var waterPrimary = generateWaterSurface(THREE);
     var waterSecondary = clonePbrSetWithRepeat(THREE, waterPrimary, 6, 22);
     var gazeBeam = generateGazeBeamTexture(THREE);
 
     return {
-      floorLinoleum: generateFloorLinoleum(THREE),                            // 1024×1024 (3ゾーン床)
+      floorLinoleum: generateFloorLinoleum(THREE),                            // 1024×1024 重歩行長尺塩ビ床シート
       grassEarth: generateGrassEarth(THREE),                                  // 1024×1024
       seatMoquetteCrimson: generateSeatMoquetteCrimson(THREE),                // 1024×512
       woodWalnutTrimH: clonePbrSetWithRepeat(THREE, walnutBase, 8, 1),        // 512×512 横長窓台・鴨居用
       woodWalnutTrimV: clonePbrSetWithRepeat(THREE, walnutBase, 1, 2),        // 512×512 縦窓柱・袖仕切り用
       woodWalnut: walnutBase,                                                 // 512×512
       woodSleeper: makeTintedPbrVariant(THREE, walnutBase, [68, 46, 32], 76), // 512×512
-      wallWainscotPanel: generateWallWainscotPanel(THREE),                    // 512×512
+      wallWainscotPanel: generateWallWainscotPanel(THREE),                    // 512×512 (実寸1.05m×1.0m投影用 repeat 1×1)
       ceilingEnamel: generateCeilingEnamel(THREE),                            // 512×512
       metalPerforatedDark: generateMetalPerforatedDark(THREE),                // 512×512
       stoneBrick: generateStoneBrick(THREE),                                  // 512×512
@@ -1168,17 +1548,26 @@
       fabricCrispCotton: crispCotton,                                         // 512×512 細番手シャツ・コート布
       fabricDenimTwill: denimTwill,                                           // 512×512 綾織りパンツ・デニム布
       fabricClothLight: crispCotton,                                          // 512×512 旗ペナント織り布共有
-      fabricNavyUniform: makeTintedPbrVariant(THREE, denimTwill, [38, 54, 90], 205),                                         // 512×512 鉄道サージ制服布
+      fabricNavyUniform: makeTintedPbrVariant(THREE, denimTwill, [38, 54, 90], 205), // 512×512 鉄道サージ制服布
       metalStainless: metalSt,                                                // 512×512
       metalBrass: makeTintedPbrVariant(THREE, metalSt, [220, 176, 88], 218),  // 512×512
       waterRiver: waterPrimary,                                               // 512×512
       waterWaveSecondary: waterSecondary,                                     // 512×512
       leatherStrap: generateOrganicSurface(THREE, 'leather', [132, 74, 38]),  // 512×512
-      skinFair: skins.skinFair,                                               // 512×512
+      skinFair: skins.skinFair,                                               // 512×512 血色・部位別ラフネス対応
       skinWarm: skins.skinWarm,                                               // 512×512
       skinTan: skins.skinTan,                                                 // 512×512
+      skinSubsurfaceMap: skins.skinSubsurfaceMap,                             // 512×512
+      celluloidStrapRing: generateCelluloidStrapRing(THREE),                  // 256×256 専用セルロイド樹脂輪
+      hairStrandFlow: generateHairStrandFlow(THREE),                          // 256×256 専用異方性頭髪毛束
+      eyeIrisDetail: generateEyeIrisDetail(THREE),                            // 256×256 専用多層虹彩・瞳孔
+      houseWallTimberPlaster: generateHouseWallTimberPlaster(THREE),          // 512×512 漆喰×焼杉日本家屋壁
+      roofKawaraTile: generateRoofKawaraTile(THREE),                          // 512×512 桟瓦（和瓦）屋根
+      countryRoadAsphalt: generateCountryRoadAsphalt(THREE),                  // 512×512 県道アスファルト路面
+      corrugatedRustRoof: generateCorrugatedRustRoof(THREE),                  // 256×256 町工場・倉庫波板トタン屋根
       foliageTree: generateOrganicSurface(THREE, 'foliage', [196, 214, 188]), // 512×512
-      contactAO: generateContactAOTexture(THREE),                             // 256×256 円形AO
+      contactAO: generateContactAOTexture(THREE),                             // 256×256 楕円・円形接触AO
+      shoeSoleAO: generateShoeSoleAOTexture(THREE),                           // 128×256 靴底専用接地AO
       linearAO: generateLinearAOTexture(THREE),                               // 256×256 直線端AO
       gazeBeam: gazeBeam,                                                     // 256×256 ソフトエッジ視線ビーム
       gazeCone: gazeBeam,
