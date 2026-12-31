@@ -2,12 +2,12 @@
  * textures.js
  * 実行時プロシージャルPBRテクスチャ生成モジュール（外部画像・文字記号・室内外流用ゼロ）
  *
- * - LUT_SIZE = 512 + ピクセル等倍 hash2D 微細グレイン重畳 + anisotropy = 8
- * - Int32Array パック書き込み・低周波ワープ補間＋等倍ピクセル微細繊維合成により合計 250ms 以内で高速生成
- * - ノート紙面(1024×1024)・紙束72層断面(512×512)・板目カセドラル木目3種(1024×1024)・
- *   多層ラッカー塗装軸・削り杉木肌・サテン黒鉛・サブサーフェス透け消しゴム・3色幾何学厚紙スリーブ・
- *   肉厚透明ガラス・窓ガラス・素焼き鉢・屋外専用(樹皮/複葉/自然庭石/レンガ小道)・立体雲西日空ドーム・
- *   2段減衰接触影AO(round/rect/capsule) をプロシージャル生成する。
+ * - 3×3 Sobel 接空間法線マップ生成 (256×256 事前パック正規化LUT + Scratch ImageData プールにより超高速生成)
+ * - 学校机の無垢板5枚独立木目 (1024×512 × 5枚, 板目/追柾/柾目・非対称早晩材・接線異方性導管・重複ゼロ節3箇所・虎斑・手前摩耗艶)
+ * - 屋外樹木・低木用 RGBA アルファ抜き複葉枝スプリグ2種 (512×512, 空抜け率約36%, 葉先シルエット抜き, フリンジ防止RGBブリード)
+ * - 屋外3D草穂タフト (256×256 RGBA)、湿潤培養土、犬走り玉砂利、木漏れ日ロングシャドウ、ガラス筆洗コースティクス
+ * - 全接触影AO (round/rect/capsule/dapple) に fog:false, toneMapped:false を徹底し遠景白濁を完全根絶
+ * - Int32Array パック書き込み・Scratch ImageData 再利用・事前計算LUTにより全テクスチャ合計 350ms 以内で高速生成
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -19,18 +19,92 @@
   'use strict';
 
   var LUT_SIZE = 512;
-  var LUT_MASK = 511;
   var SIN_MASK = 1023;
   var fbmLut = null;
+  var poreLut = null;
   var grainLut = null;
   var hashByteLut = null;
   var powArchLut = null;
   var sinLut = null;
+  var sobelPackLut = null; // 256×256 Int32Array: (gyIdx << 8) | gxIdx -> packed normal RGB
+
+  // 解像度別 Scratch ImageData プール & 高さバッファプール（GCスパイク完全排除）
+  var scratchImgPool = Object.create(null);
+  var heightBufPool = Object.create(null);
+  var plankWorkGrids = null;
+
+  function getScratchSlot(w, h, slotIdx) {
+    var key = w + 'x' + h + '_' + (slotIdx || 0);
+    var entry = scratchImgPool[key];
+    if (!entry) {
+      var tmpCanvas = document.createElement('canvas');
+      tmpCanvas.width = w;
+      tmpCanvas.height = h;
+      var tmpCtx = tmpCanvas.getContext('2d');
+      var img = tmpCtx.createImageData(w, h);
+      entry = { img: img, i32: new Int32Array(img.data.buffer) };
+      scratchImgPool[key] = entry;
+    }
+    return entry;
+  }
+
+  function getHeightBuf(w, h) {
+    var key = w + 'x' + h;
+    var buf = heightBufPool[key];
+    if (!buf) {
+      buf = new Uint8Array(w * h);
+      heightBufPool[key] = buf;
+    }
+    return buf;
+  }
+
+  function allocSurface(w, h, slotIdx) {
+    var c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    var ctx = c.getContext('2d');
+    var slot = getScratchSlot(w, h, slotIdx || 0);
+    return { canvas: c, ctx: ctx, img: slot.img, i32: slot.i32 };
+  }
+
+  function commitSurface(THREE, surf, isColor, repeatX, repeatY, clampEdge) {
+    surf.ctx.putImageData(surf.img, 0, 0);
+    var tex = new THREE.CanvasTexture(surf.canvas);
+    tex.wrapS = clampEdge ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    tex.wrapT = clampEdge ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    tex.repeat.set(repeatX || 1, repeatY || 1);
+    tex.anisotropy = 8;
+    if (isColor) {
+      if ('colorSpace' in tex && THREE.SRGBColorSpace) {
+        tex.colorSpace = THREE.SRGBColorSpace;
+      } else if ('encoding' in tex && THREE.sRGBEncoding) {
+        tex.encoding = THREE.sRGBEncoding;
+      }
+    }
+    tex.needsUpdate = true;
+    return tex;
+  }
 
   function hash2D(ix, iy, seed) {
     var h = Math.imul(ix | 0, 374761393) ^ Math.imul(iy | 0, 668265263) ^ Math.imul(seed | 0, 1274126177);
     h = Math.imul(h ^ (h >>> 13), 1274126177);
     return ((h ^ (h >>> 16)) >>> 0) * 2.3283064365386963e-10;
+  }
+
+  function valNoise2D(x, y, seed) {
+    var xi = Math.floor(x) | 0;
+    var yi = Math.floor(y) | 0;
+    var xf = x - xi;
+    var yf = y - yi;
+    var u = xf * xf * (3.0 - 2.0 * xf);
+    var v = yf * yf * (3.0 - 2.0 * yf);
+    var n00 = hash2D(xi, yi, seed);
+    var n10 = hash2D(xi + 1, yi, seed);
+    var n01 = hash2D(xi, yi + 1, seed);
+    var n11 = hash2D(xi + 1, yi + 1, seed);
+    var nx0 = n00 + (n10 - n00) * u;
+    var nx1 = n01 + (n11 - n01) * u;
+    return nx0 + (nx1 - nx0) * v;
   }
 
   function smoothNoisePeriodicPow2(x, y, periodMask, seed) {
@@ -56,16 +130,32 @@
   function ensureLuts() {
     if (fbmLut) return;
     fbmLut = new Float32Array(LUT_SIZE * LUT_SIZE);
+    poreLut = new Float32Array(LUT_SIZE * LUT_SIZE);
     grainLut = new Float32Array(LUT_SIZE * LUT_SIZE);
     hashByteLut = new Int16Array(LUT_SIZE * LUT_SIZE);
     powArchLut = new Float32Array(256);
     sinLut = new Float32Array(1024);
+    sobelPackLut = new Int32Array(256 * 256);
 
     for (var i = 0; i < 256; i++) {
-      powArchLut[i] = Math.pow(i / 255.0, 0.62);
+      powArchLut[i] = Math.pow(i / 255.0, 0.55);
     }
     for (var s = 0; s < 1024; s++) {
       sinLut[s] = Math.sin((s / 1024.0) * 6.283185307179586);
+    }
+
+    // Sobel勾配 (-3.0 .. +3.0) を 0..255 に量子化した 256×256 法線ベクトル一発パックLUT (sqrt完全ゼロ化)
+    for (var sy = 0; sy < 256; sy++) {
+      var gy = (sy - 128) * (3.0 / 128.0);
+      var rowS = sy << 8;
+      for (var sx = 0; sx < 256; sx++) {
+        var gx = (sx - 128) * (3.0 / 128.0);
+        var invL = 127.5 / Math.sqrt(gx * gx + gy * gy + 1.0);
+        var nr = (-gx * invL + 127.5) | 0;
+        var ng = ( gy * invL + 127.5) | 0;
+        var nb = (     invL + 127.5) | 0;
+        sobelPackLut[rowS + sx] = 0xff000000 | (nb << 16) | (ng << 8) | nr;
+      }
     }
 
     var inv = 1.0 / LUT_SIZE;
@@ -81,6 +171,9 @@
           0.125 * smoothNoisePeriodicPow2(u * 16.0, v * 16.0, 15, 175) +
           0.075 * smoothNoisePeriodicPow2(u * 32.0, v * 32.0, 31, 212) +
           0.050 * smoothNoisePeriodicPow2(u * 64.0, v * 64.0, 63, 249);
+        poreLut[idx] =
+          0.64 * smoothNoisePeriodicPow2(u * 64.0, v * 128.0, 127, 521) +
+          0.36 * smoothNoisePeriodicPow2(u * 128.0, v * 256.0, 255, 677);
         var hRaw = hash2D(x, y, 911);
         grainLut[idx] = 0.56 * hRaw + 0.44 * smoothNoisePeriodicPow2(u * 128.0, v * 128.0, 127, 733);
         hashByteLut[idx] = ((hRaw - 0.5) * 256.0) | 0;
@@ -89,8 +182,8 @@
   }
 
   function sampleFbm(u, v) {
-    var fx = u * 512.0;
-    var fy = v * 512.0;
+    var fx = u * 512.0 + 65536.0;
+    var fy = v * 512.0 + 65536.0;
     var ix = fx | 0;
     var iy = fy | 0;
     var tx = fx - ix;
@@ -115,178 +208,419 @@
     return 0xff000000 | (bi << 16) | (gi << 8) | ri;
   }
 
+  function packRgba(r, g, b, a) {
+    var ri = r < 0 ? 0 : (r > 255 ? 255 : (r | 0));
+    var gi = g < 0 ? 0 : (g > 255 ? 255 : (g | 0));
+    var bi = b < 0 ? 0 : (b > 255 ? 255 : (b | 0));
+    var ai = a < 0 ? 0 : (a > 255 ? 255 : (a | 0));
+    return ((ai & 255) << 24) | (bi << 16) | (gi << 8) | ri;
+  }
+
   function packGray(v) {
     var vi = v < 0 ? 0 : (v > 255 ? 255 : (v | 0));
     return 0xff000000 | (vi * 0x010101);
   }
 
-  function allocSurface(w, h) {
-    var c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
-    var ctx = c.getContext('2d');
-    var img = ctx.createImageData(w, h);
-    var i32 = new Int32Array(img.data.buffer);
-    return { canvas: c, ctx: ctx, img: img, i32: i32 };
-  }
+  // -------------------------------------------------------------------------
+  // A. 3×3 Sobel 接空間法線マップ超高速生成ヘルパー (sobelPackLut によりピクセル毎 sqrt ゼロ)
+  // -------------------------------------------------------------------------
+  function buildNormalMapFromHeight(THREE, heightBuf, w, h, strength, repeatX, repeatY, clampEdge) {
+    ensureLuts();
+    var surf = allocSurface(w, h, 3);
+    var dst = surf.i32;
+    var lut = sobelPackLut;
+    var isFloat = (heightBuf instanceof Float32Array);
+    // gx = rawDiff * (strength / 255.0) を lut index = 128 + gx * (128 / 3.0) に変換する単一係数
+    var qScale = (isFloat ? 1.0 : 0.00392156862745098) * (strength || 2.0) * 42.6666667;
+    var wm1 = w - 1;
+    var hm1 = h - 1;
 
-  function commitSurface(THREE, surf, isColor, repeatX, repeatY, clampEdge) {
-    surf.ctx.putImageData(surf.img, 0, 0);
-    var tex = new THREE.CanvasTexture(surf.canvas);
-    tex.wrapS = clampEdge ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
-    tex.wrapT = clampEdge ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
-    tex.repeat.set(repeatX || 1, repeatY || 1);
-    tex.anisotropy = 8;
-    if (isColor) {
-      if ('colorSpace' in tex && THREE.SRGBColorSpace) {
-        tex.colorSpace = THREE.SRGBColorSpace;
-      } else if ('encoding' in tex && THREE.sRGBEncoding) {
-        tex.encoding = THREE.sRGBEncoding;
+    for (var y = 1; y < hm1; y++) {
+      var rPrev = (y - 1) * w;
+      var rCurr = y * w;
+      var rNext = (y + 1) * w;
+      for (var x = 1; x < wm1; x++) {
+        var iPrev = rPrev + x;
+        var iCurr = rCurr + x;
+        var iNext = rNext + x;
+        var tl = heightBuf[iPrev - 1], tc = heightBuf[iPrev], tr = heightBuf[iPrev + 1];
+        var ml = heightBuf[iCurr - 1],                        mr = heightBuf[iCurr + 1];
+        var bl = heightBuf[iNext - 1], bc = heightBuf[iNext], br = heightBuf[iNext + 1];
+
+        var ix = (((tr + mr + mr + br) - (tl + ml + ml + bl)) * qScale + 128.5) | 0;
+        var iy = (((bl + bc + bc + br) - (tl + tc + tc + tr)) * qScale + 128.5) | 0;
+        if (ix < 0) ix = 0; else if (ix > 255) ix = 255;
+        if (iy < 0) iy = 0; else if (iy > 255) iy = 255;
+        dst[iCurr] = lut[(iy << 8) | ix];
       }
     }
-    tex.needsUpdate = true;
-    return tex;
+
+    var botDst = hm1 * w, botSrc = (hm1 - 1) * w;
+    for (var bx = 1; bx < wm1; bx++) {
+      dst[bx] = dst[w + bx];
+      dst[botDst + bx] = dst[botSrc + bx];
+    }
+    for (var by = 0; by < h; by++) {
+      var row = by * w;
+      dst[row] = dst[row + 1];
+      dst[row + wm1] = dst[row + wm1 - 1];
+    }
+
+    return commitSurface(THREE, surf, false, repeatX, repeatY, clampEdge);
   }
 
   // -------------------------------------------------------------------------
-  // 1. 教室の石・テラゾー床タイル (1024×1024, 室内床専用)
+  // 1. 教室の石・テラゾー床タイル (512×512, 室内床専用 + Sobel法線)
   // -------------------------------------------------------------------------
   function generateFloorStoneTextures(THREE) {
     ensureLuts();
-    var w = 1024, h = 1024;
-    var sM = allocSurface(w, h), sB = allocSurface(w, h), sR = allocSurface(w, h);
-    var dM = sM.i32, dB = sB.i32, dR = sR.i32;
+    var w = 512, h = 512;
+    var sM = allocSurface(w, h, 0), sR = allocSurface(w, h, 1);
+    var hBuf = getHeightBuf(w, h);
+    var dM = sM.i32, dR = sR.i32;
     var p = 0;
     for (var y = 0; y < h; y++) {
-      var ty = y & 255;
-      var mortarY = (ty < 6 || ty > 249);
-      var gyRow = (y & 511) << 9;
-      var f1Row = (y >> 1) << 9;
+      var ty = y & 127;
+      var mortarY = (ty < 3 || ty > 124);
+      var gyRow = y << 9;
+      var f1Row = y << 9;
       var f2Row = ((y * 5) & 511) << 9;
       var hyRow = ((y * 3 + 71) & 511) << 9;
       for (var x = 0; x < w; x++, p++) {
-        var tx = x & 255;
-        var xm = x & 511;
-        var gr = grainLut[gyRow + xm] + hashByteLut[hyRow + ((x * 7 + 19) & 511)] * 0.0012;
-        if (mortarY || tx < 6 || tx > 249) {
+        var tx = x & 127;
+        var gr = grainLut[gyRow + x] + hashByteLut[hyRow + ((x * 7 + 19) & 511)] * 0.0012;
+        if (mortarY || tx < 3 || tx > 124) {
           var mg = gr * 15;
-          dM[p] = packRgb(58 + mg, 53 + mg, 48 + mg);
-          dB[p] = packGray(42 + gr * 22);
+          dM[p] = packRgb(52 + mg, 47 + mg, 42 + mg);
+          hBuf[p] = (40 + gr * 22) | 0;
           dR[p] = packGray(238);
         } else {
-          var f1 = fbmLut[f1Row + (x >> 1)];
+          var f1 = fbmLut[f1Row + x];
           var f2 = fbmLut[f2Row + ((x * 5) & 511)];
           var chip = f2 > 0.65 ? 24 : (f2 < 0.31 ? -20 : 0);
           var gOff = (gr - 0.5) * 16;
-          dM[p] = packRgb(114 + f1 * 32 + chip + gOff, 105 + f1 * 28 + chip * 0.86 + gOff, 93 + f1 * 24 + chip * 0.72 + gOff);
-          dB[p] = packGray(148 + f2 * 52 + gr * 26);
-          dR[p] = packGray(152 + (1.0 - f1) * 52);
+          dM[p] = packRgb(112 + f1 * 32 + chip + gOff, 103 + f1 * 28 + chip * 0.86 + gOff, 91 + f1 * 24 + chip * 0.72 + gOff);
+          var hv = (148 + f2 * 52 + gr * 26) | 0;
+          hBuf[p] = hv < 0 ? 0 : (hv > 255 ? 255 : hv);
+          dR[p] = packGray(150 + (1.0 - f1) * 52);
         }
       }
     }
     return {
       map: commitSurface(THREE, sM, true, 5, 5, false),
-      bumpMap: commitSurface(THREE, sB, false, 5, 5, false),
+      normalMap: buildNormalMapFromHeight(THREE, hBuf, w, h, 2.2, 5, 5, false),
       roughnessMap: commitSurface(THREE, sR, false, 5, 5, false)
     };
   }
 
   // -------------------------------------------------------------------------
-  // 2. 学校机の無垢板木目：板目カセドラル・アーチ年輪＋導管微細孔＋小節 (1024×1024, 3色調一括生成)
+  // 2. 学校机の無垢板5枚独立木目 (1024×512 × 5枚, ClampToEdgeWrapping)
   // -------------------------------------------------------------------------
-  function generateDeskWoodPlankSet(THREE) {
-    ensureLuts();
-    var w = 1024, h = 1024;
-    var sM0 = allocSurface(w, h), sM1 = allocSurface(w, h), sM2 = allocSurface(w, h);
-    var sB = allocSurface(w, h), sR = allocSurface(w, h);
-    var dM0 = sM0.i32, dM1 = sM1.i32, dM2 = sM2.i32, dB = sB.i32, dR = sR.i32;
+  function getPlankWorkGrids(size) {
+    if (!plankWorkGrids) {
+      plankWorkGrids = {
+        ring: new Float32Array(size),
+        knotShade: new Float32Array(size),
+        knotRim: new Float32Array(size),
+        ray: new Float32Array(size),
+        fiberShift: new Float32Array(size),
+        sapGrad: new Float32Array(size),
+        wear: new Float32Array(size),
+        smudge: new Float32Array(size)
+      };
+    }
+    return plankWorkGrids;
+  }
 
-    // 低周波楕円距離＋ワープ＋小節迂回を 257×257 グリッドで事前計算し4px補間（sqrtを1/16に削減）
-    var gSize = 257;
-    var rGrid = new Float32Array(gSize * gSize);
-    var kGrid = new Float32Array(gSize * gSize);
-    var cx = 0.52, cy = 0.48, kx = 0.27, ky = 0.68;
-    for (var gy = 0; gy < gSize; gy++) {
-      var gv = gy / 256.0;
-      var dv = (gv - cy) * 1.35;
-      var dvSq = dv * dv;
-      var kdy = (gv - ky) * 2.35;
-      var kdySq = kdy * kdy;
-      var gOff = gy * gSize;
-      for (var gx = 0; gx < gSize; gx++) {
-        var gu = gx / 256.0;
-        var warp = sampleFbm(gu * 1.35, gv * 2.4) - 0.5;
-        var kdx = (gu - kx) * 1.45;
-        var kDistSq = kdx * kdx + kdySq;
-        var knotDeflect = 0.0034 / (kDistSq + 0.012);
-        var du = (gu - cx) * 0.42;
-        rGrid[gOff + gx] = Math.sqrt(du * du + dvSq) + warp * 0.28 + knotDeflect;
-        kGrid[gOff + gx] = kDistSq < 0.0065 ? (1.0 - kDistSq * 153.8) * 0.58 : 0.0;
+  function generateSingleDeskPlankMaps(THREE, spec) {
+    ensureLuts();
+    var w = 1024, h = 512;
+    var sM = allocSurface(w, h, 0), sR = allocSurface(w, h, 1);
+    var hBuf = getHeightBuf(w, h);
+    var dM = sM.i32, dR = sR.i32;
+
+    var gw = 257, gh = 129;
+    var wg = getPlankWorkGrids(gw * gh);
+    var ringGrid = wg.ring;
+    var knotShadeGrid = wg.knotShade;
+    var knotRimGrid = wg.knotRim;
+    var rayGrid = wg.ray;
+    var fiberShiftGrid = wg.fiberShift;
+    var sapGradGrid = wg.sapGrad;
+    var wearGrid = wg.wear;
+    var smudgeGrid = wg.smudge;
+
+    var seed = spec.seed;
+    var offU = spec.offU, offV = spec.offV;
+    var hasKnot = spec.hasKnot;
+
+    for (var gy = 0; gy < gh; gy++) {
+      var v = gy * 0.0078125;
+      var gRow = gy * gw;
+      for (var gx = 0; gx < gw; gx++) {
+        var u = gx * 0.00390625;
+        var idx = gRow + gx;
+
+        var w1 = sampleFbm(u * 1.37 + offU, v * 0.79 + offV) - 0.5;
+        var w2 = sampleFbm(u * 2.71 + offU * 1.7 + w1 * 0.21, v * 1.53 + offV * 1.3 - w1 * 0.16) - 0.5;
+        var warp = w1 * 0.68 + w2 * 0.32;
+
+        var kDeflect = 0.0, kCore = 0.0, kRim = 0.0, kFiberBend = 0.0;
+        if (hasKnot) {
+          var kdx = (u - spec.kx) * 1.65;
+          var kdy = (v - spec.ky) * 1.05;
+          var kDistSq = kdx * kdx + kdy * kdy;
+          var krSq = spec.kr * spec.kr;
+          kDeflect = (krSq * 1.85) / (kDistSq + krSq * 1.45);
+          kFiberBend = (kdy / (kDistSq + krSq * 1.8)) * krSq * 18.0;
+          if (kDistSq < krSq * 1.35) {
+            var kn = Math.sqrt(kDistSq / krSq);
+            if (kn < 1.0) {
+              var swirl = 0.5 + 0.5 * Math.sin(kn * 18.0 + w2 * 4.0);
+              kCore = (1.0 - kn * kn * 0.75) * (0.58 + 0.18 * swirl);
+              if (spec.isDead && kn > 0.72) {
+                kRim = Math.sin(((kn - 0.72) / 0.28) * 3.14159) * 0.88;
+              }
+            }
+          }
+        }
+
+        var du = (u - spec.cx) * spec.anisoU;
+        var dv = (v - spec.cy) * spec.anisoV;
+        var r = Math.sqrt(du * du + dv * dv) + (u - 0.5) * spec.taperU + warp * spec.warpAmp + kDeflect;
+
+        var rc = r * spec.rings;
+        rc += spec.modAmp * Math.sin(rc * 1.17 + spec.modPhase) +
+              (spec.modAmp * 0.55) * Math.cos(rc * 2.43 - spec.modPhase * 0.7);
+        if (spec.extraSinAmp) {
+          rc += spec.extraSinAmp * spec.rings * Math.sin(r * 19.0 + 0.4);
+        }
+
+        ringGrid[idx] = rc;
+        knotShadeGrid[idx] = kCore;
+        knotRimGrid[idx] = kRim;
+        fiberShiftGrid[idx] = warp * 18.0 + kFiberBend;
+
+        if (spec.rayStrength > 0.0) {
+          var rn1 = valNoise2D(u * 13.4 + w1 * 2.4, v * 2.9 - u * 1.7 + offV * 5.0, seed + 41);
+          var rn2 = valNoise2D(u * 27.3 - w2 * 1.8, v * 5.4 + u * 2.1, seed + 83);
+          var rayRaw = rn1 * 0.65 + rn2 * 0.35;
+          rayGrid[idx] = rayRaw > 0.63 ? Math.min(1.0, (rayRaw - 0.63) * 3.1) * spec.rayStrength : 0.0;
+        } else {
+          rayGrid[idx] = 0.0;
+        }
+
+        var sap = sampleFbm(u * 0.62 + offU * 0.5, v * 0.48 + offV * 0.5);
+        sapGradGrid[idx] = Math.max(0.0, Math.min(1.0, sap * 0.7 + (1.0 - Math.abs(v - spec.sapCenterV)) * 0.35 - 0.15));
+
+        var wear = 0.0;
+        if (spec.wearAmount > 0.0) {
+          var wx = (u - spec.wearU) * 2.38;
+          var wy = (v - spec.wearV) * 2.08;
+          var wd = wx * wx + wy * wy;
+          if (wd < 1.3) wear = Math.max(0.0, 1.0 - wd * 0.77) * spec.wearAmount;
+        }
+        wearGrid[idx] = wear;
+
+        var sm = 0.0;
+        if (spec.smudgeU >= 0.0) {
+          var sdx = (u - spec.smudgeU) * 5.5;
+          var sdy = (v - spec.smudgeV) * 18.0 + w2 * 1.2;
+          var sd2 = sdx * sdx + sdy * sdy;
+          if (sd2 < 1.0) sm = (1.0 - sd2) * 0.16;
+        }
+        smudgeGrid[idx] = sm;
       }
     }
+
+    var baseRDark = spec.darkRgb[0], baseGDark = spec.darkRgb[1], baseBDark = spec.darkRgb[2];
+    var spanR = spec.lightRgb[0] - baseRDark;
+    var spanG = spec.lightRgb[1] - baseGDark;
+    var spanB = spec.lightRgb[2] - baseBDark;
+    var seedOffX = (seed * 37) & 511;
+    var seedOffY = (seed * 73) & 511;
+    var poreShiftX = (seed % 97) * 5.13 + 32768.0;
+    var poreShiftY = (seed % 89) * 3.71 + 32768.0;
+    var pLut = poreLut;
+    var hbLut = hashByteLut;
+    var paLut = powArchLut;
 
     var p = 0;
     for (var y = 0; y < h; y++) {
       var gy0 = y >> 2;
       var ty = (y & 3) * 0.25;
-      var rRow0 = gy0 * gSize;
-      var rRow1 = rRow0 + gSize;
-      var cellLen = 10 + ((hashByteLut[y & 511] + 128) >> 5);
-      var gyRow = (y & 511) << 9;
-      var fineRow = ((y * 11) & 511) << 9;
-      var poreRow = ((y * 17 + 43) & 511) << 9;
+      var r0 = gy0 * gw;
+      var r1 = r0 + gw;
+      var hRow = ((y + seedOffY) & 511) << 9;
 
       for (var gx2 = 0; gx2 < 256; gx2++) {
-        var rL = rGrid[rRow0 + gx2] + (rGrid[rRow1 + gx2] - rGrid[rRow0 + gx2]) * ty;
-        var rR = rGrid[rRow0 + gx2 + 1] + (rGrid[rRow1 + gx2 + 1] - rGrid[rRow0 + gx2 + 1]) * ty;
-        var dr = (rR - rL) * 0.25;
-        var kL = kGrid[rRow0 + gx2] + (kGrid[rRow1 + gx2] - kGrid[rRow0 + gx2]) * ty;
+        var i00 = r0 + gx2, i10 = i00 + 1, i01 = r1 + gx2, i11 = i01 + 1;
+
+        var rcL = ringGrid[i00] + (ringGrid[i01] - ringGrid[i00]) * ty;
+        var dRc = (ringGrid[i10] + (ringGrid[i11] - ringGrid[i10]) * ty - rcL) * 0.25;
+
+        var ksL = knotShadeGrid[i00] + (knotShadeGrid[i01] - knotShadeGrid[i00]) * ty;
+        var dKs = (knotShadeGrid[i10] + (knotShadeGrid[i11] - knotShadeGrid[i10]) * ty - ksL) * 0.25;
+
+        var krL = knotRimGrid[i00] + (knotRimGrid[i01] - knotRimGrid[i00]) * ty;
+        var dKr = (knotRimGrid[i10] + (knotRimGrid[i11] - knotRimGrid[i10]) * ty - krL) * 0.25;
+
+        var ryL = rayGrid[i00] + (rayGrid[i01] - rayGrid[i00]) * ty;
+        var dRy = (rayGrid[i10] + (rayGrid[i11] - rayGrid[i10]) * ty - ryL) * 0.25;
+
+        var fsL = fiberShiftGrid[i00] + (fiberShiftGrid[i01] - fiberShiftGrid[i00]) * ty;
+        var dFs = (fiberShiftGrid[i10] + (fiberShiftGrid[i11] - fiberShiftGrid[i10]) * ty - fsL) * 0.25;
+
+        var sapShift = ((sapGradGrid[i00] + (sapGradGrid[i01] - sapGradGrid[i00]) * ty) - 0.45) * 15.0;
+        var wrL = wearGrid[i00] + (wearGrid[i01] - wearGrid[i00]) * ty;
+        var smL = smudgeGrid[i00] + (smudgeGrid[i01] - smudgeGrid[i00]) * ty;
+
         var xBase = gx2 << 2;
 
         for (var sub = 0; sub < 4; sub++, p++) {
           var x = xBase + sub;
-          var r = rL + dr * sub;
-          var fine = fbmLut[fineRow + ((x * 3) & 511)];
-          var ringRaw = 0.5 + 0.5 * sinLut[((r * 15872.0) | 0) & SIN_MASK];
-          var ring = powArchLut[(ringRaw * 255.0) | 0];
-          var lateBand = ringRaw < 0.22 ? (0.22 - ringRaw) * 2.1 : 0.0;
+          var rcVal = rcL + dRc * sub;
+          var kCoreVal = ksL + dKs * sub;
+          var kRimVal = krL + dKr * sub;
+          var rayVal = ryL + dRy * sub;
+          var fShift = fsL + dFs * sub;
 
-          var segX = (x / cellLen) | 0;
-          var remX = x - segX * cellLen;
-          var isPore = (remX > 1 && remX < cellLen - 1) && (hashByteLut[poreRow + (segX & 511)] > 106);
+          var microHash = hbLut[hRow + ((x + seedOffX) & 511)] * 0.00390625;
+          var fyIdx = (((y + fShift) * 1.63 + poreShiftY) | 0) & 511;
+          var fxIdx = ((x * 0.147 + fShift * 0.31 + poreShiftX) | 0) & 511;
+          var fineStreak = pLut[(fyIdx << 9) | fxIdx] - 0.5;
 
-          var gr = (grainLut[gyRow + (x & 511)] - 0.5) + hashByteLut[gyRow + ((x * 5 + 9) & 511)] * 0.0015;
-          var t = ring * 0.78 + fine * 0.17 + gr * 0.07 - lateBand * 0.34;
-          if (t < 0.0) t = 0.0; else if (t > 1.0) t = 1.0;
+          var rcJittered = rcVal + fineStreak * 0.072 + 1024.0;
+          var ringPhase = rcJittered - (rcJittered | 0);
 
-          var kShade = 1.0 - kL;
-          var cr = (54.0 + 94.0 * t) * kShade;
-          var cg = (28.0 + 60.0 * t) * kShade;
-          var cb = (13.0 + 29.0 * t) * kShade;
+          var arch = paLut[(ringPhase * 255.0) | 0];
+          var lateSharp = ringPhase > 0.85 ? ((ringPhase - 0.85) * 6.6667) : (ringPhase < 0.045 ? ((0.045 - ringPhase) * 14.44) : 0.0);
+          var woodT = arch * (1.0 - lateSharp * 0.78) + fineStreak * 0.16 + microHash * 0.05;
+          if (woodT < 0.0) woodT = 0.0; else if (woodT > 1.0) woodT = 1.0;
 
-          if (isPore) {
-            cr -= 28.0; cg -= 22.0; cb -= 16.0;
-            dB[p] = packGray(45);
-            dR[p] = packGray(232);
-          } else {
-            dB[p] = packGray(132 + t * 58 + (fine - 0.5) * 26 - kL * 60);
-            dR[p] = packGray(166 + (1.0 - t) * 56 + lateBand * 24);
+          // 年輪早材帯 (ringPhase < 0.34) の接線方向異方性導管（曲線座標2点補間で高速・非格子化）
+          var poreDepth = 0.0;
+          if (ringPhase < 0.35 && kCoreVal < 0.25) {
+            var earlyWeight = ringPhase < 0.24 ? 1.0 : ((0.35 - ringPhase) * 9.09);
+            var pxF = x * 0.215 + fShift * 0.42 + poreShiftX;
+            var pyF = rcVal * 98.0 + (y + fShift) * 1.18 + poreShiftY;
+            var pix = pxF | 0, piy = pyF | 0;
+            var pty = pyF - piy;
+            var pr0 = (piy & 511) << 9, pr1 = ((piy + 1) & 511) << 9;
+            var px0 = pix & 511;
+            var pComb = pLut[pr0 + px0] * (1.0 - pty) + pLut[pr1 + px0] * pty;
+            var pThresh = 0.715 - earlyWeight * 0.095;
+            if (pComb > pThresh) {
+              poreDepth = (pComb - pThresh) * 6.8 * earlyWeight;
+              if (poreDepth > 1.0) poreDepth = 1.0;
+            }
           }
 
-          dM0[p] = packRgb(cr, cg, cb);
-          dM1[p] = packRgb(cr * 0.89, cg * 0.88, cb * 0.89);
-          dM2[p] = packRgb(cr * 1.09, cg * 1.06, cb * 1.01);
+          var cr = baseRDark + spanR * woodT + sapShift * 1.15 + rayVal * 28.0;
+          var cg = baseGDark + spanG * woodT + sapShift * 0.72 + rayVal * 19.0;
+          var cb = baseBDark + spanB * woodT + sapShift * 0.36 + rayVal * 9.0;
+
+          if (lateSharp > 0.0) {
+            var ls = lateSharp * 0.55;
+            var oml = 1.0 - ls;
+            cr = cr * oml + 42.0 * ls;
+            cg = cg * oml + 21.0 * ls;
+            cb = cb * oml + 9.0 * ls;
+          }
+          if (kCoreVal > 0.0) {
+            var km = 1.0 - kCoreVal * 0.72;
+            cr *= km; cg *= km * 0.94; cb *= km * 0.88;
+          }
+          if (kRimVal > 0.0) {
+            var omk = 1.0 - kRimVal;
+            cr = cr * omk + 24.0 * kRimVal;
+            cg = cg * omk + 12.0 * kRimVal;
+            cb = cb * omk + 6.0 * kRimVal;
+          }
+          if (smL > 0.0) {
+            var oms = 1.0 - smL;
+            cr = cr * oms + 48.0 * smL;
+            cg = cg * oms + 50.0 * smL;
+            cb = cb * oms + 54.0 * smL;
+          }
+
+          var hVal = 136.0 + woodT * 42.0 + lateSharp * 14.0 + fineStreak * 20.0 - kCoreVal * 46.0 - kRimVal * 72.0;
+          var rVal = 117.0 - wrL * 38.0 + (1.0 - woodT) * 18.0 - rayVal * 16.0 + (kRimVal > 0.1 ? 88.0 * kRimVal : 0.0);
+
+          if (poreDepth > 0.0) {
+            cr -= 26.0 * poreDepth;
+            cg -= 20.0 * poreDepth;
+            cb -= 13.0 * poreDepth;
+            hVal -= 86.0 * poreDepth;
+            rVal = rVal * (1.0 - poreDepth) + 224.0 * poreDepth;
+          }
+
+          dM[p] = packRgb(cr, cg, cb);
+          var hi = hVal | 0;
+          hBuf[p] = hi < 0 ? 0 : (hi > 255 ? 255 : hi);
+          var ri = rVal | 0;
+          if (ri < 0) ri = 0; else if (ri > 255) ri = 255;
+          dR[p] = 0xff000000 | (ri * 0x010101);
         }
       }
     }
 
-    var bumpTex = commitSurface(THREE, sB, false, 1, 1, false);
-    var roughTex = commitSurface(THREE, sR, false, 1, 1, false);
-    return [
-      { map: commitSurface(THREE, sM0, true, 1, 1, false), bumpMap: bumpTex, roughnessMap: roughTex },
-      { map: commitSurface(THREE, sM1, true, 1, 1, false), bumpMap: bumpTex, roughnessMap: roughTex },
-      { map: commitSurface(THREE, sM2, true, 1, 1, false), bumpMap: bumpTex, roughnessMap: roughTex }
+    return {
+      map: commitSurface(THREE, sM, true, 1, 1, true),
+      normalMap: buildNormalMapFromHeight(THREE, hBuf, w, h, 2.2, 1, 1, true),
+      roughnessMap: commitSurface(THREE, sR, false, 1, 1, true)
+    };
+  }
+
+  function generateDeskWoodPlankSet(THREE) {
+    var plankSpecs = [
+      {
+        seed: 1103, cx: 0.34, cy: -0.28, anisoU: 0.34, anisoV: 0.96, taperU: 0.10,
+        rings: 9.5, warpAmp: 0.19, modAmp: 0.28, modPhase: 0.6, extraSinAmp: 0.0,
+        hasKnot: true, kx: 0.76, ky: 0.62, kr: 0.036, isDead: false,
+        rayStrength: 0.05, offU: 0.13, offV: 0.27, sapCenterV: 0.25,
+        darkRgb: [74, 39, 18], lightRgb: [152, 98, 51],
+        wearAmount: 0.18, wearU: 0.52, wearV: 0.75, smudgeU: -1, smudgeV: -1
+      },
+      {
+        seed: 2207, cx: -0.85, cy: 1.45, anisoU: 0.31, anisoV: 0.92, taperU: 0.06,
+        rings: 13.0, warpAmp: 0.14, modAmp: 0.22, modPhase: 1.9, extraSinAmp: 0.0,
+        hasKnot: false, kx: 0, ky: 0, kr: 0.01, isDead: false,
+        rayStrength: 0.26, offU: 1.41, offV: 0.83, sapCenterV: 0.60,
+        darkRgb: [70, 36, 16], lightRgb: [146, 93, 47],
+        wearAmount: 0.24, wearU: 0.48, wearV: 0.65, smudgeU: -1, smudgeV: -1
+      },
+      {
+        seed: 3319, cx: 0.61, cy: 1.22, anisoU: 0.36, anisoV: 0.95, taperU: -0.11,
+        rings: 8.2, warpAmp: 0.21, modAmp: 0.31, modPhase: 3.1, extraSinAmp: 0.0,
+        hasKnot: true, kx: 0.19, ky: 0.38, kr: 0.052, isDead: false,
+        rayStrength: 0.06, offU: 2.67, offV: 1.54, sapCenterV: 0.45,
+        darkRgb: [77, 41, 19], lightRgb: [156, 101, 53],
+        wearAmount: 0.45, wearU: 0.56, wearV: 0.62, smudgeU: 0.83, smudgeV: 0.54
+      },
+      {
+        seed: 4441, cx: 1.42, cy: -1.15, anisoU: 0.25, anisoV: 1.05, taperU: -0.07,
+        rings: 15.5, warpAmp: 0.13, modAmp: 0.24, modPhase: 4.4, extraSinAmp: 0.045,
+        hasKnot: false, kx: 0, ky: 0, kr: 0.01, isDead: false,
+        rayStrength: 0.17, offU: 3.89, offV: 2.31, sapCenterV: 0.72,
+        darkRgb: [72, 38, 17], lightRgb: [149, 96, 49],
+        wearAmount: 0.72, wearU: 0.55, wearV: 0.68, smudgeU: 0.76, smudgeV: 0.42
+      },
+      {
+        seed: 5563, cx: 0.44, cy: 0.18, anisoU: 0.19, anisoV: 1.16, taperU: 0.13,
+        rings: 10.4, warpAmp: 0.18, modAmp: 0.27, modPhase: 5.2, extraSinAmp: 0.0,
+        hasKnot: true, kx: 0.84, ky: 0.44, kr: 0.032, isDead: true,
+        rayStrength: 0.07, offU: 5.17, offV: 3.09, sapCenterV: 0.35,
+        darkRgb: [75, 40, 19], lightRgb: [154, 99, 52],
+        wearAmount: 1.0, wearU: 0.54, wearV: 0.76, smudgeU: 0.66, smudgeV: 0.64
+      }
     ];
+
+    var sets = [];
+    for (var i = 0; i < 5; i++) {
+      sets.push(generateSingleDeskPlankMaps(THREE, plankSpecs[i]));
+    }
+    return sets;
   }
 
   function generateWoodGrainTextures(THREE) {
@@ -294,17 +628,17 @@
   }
 
   // -------------------------------------------------------------------------
-  // 3. ノート紙面 (1024×1024): アイボリー RGB(234,226,209)・繊維±19・20本罫線＋上端赤茶二重線
+  // 3. ノート紙面 (1024×1024) + Sobel法線
   // -------------------------------------------------------------------------
   function generateNotebookPaperTextures(THREE) {
     ensureLuts();
     var w = 1024, h = 1024;
-    var sM = allocSurface(w, h), sB = allocSurface(w, h), sR = allocSurface(w, h);
-    var dM = sM.i32, dB = sB.i32, dR = sR.i32;
+    var sM = allocSurface(w, h, 0), sR = allocSurface(w, h, 1);
+    var hBuf = getHeightBuf(w, h);
+    var dM = sM.i32, dR = sR.i32;
     var inv = 1.0 / 1024.0;
     var ruleStep = (0.920 - 0.125) / 19.0;
 
-    // X方向の経年減光 LUT を事前計算
     var xAgeLut = new Float32Array(1024);
     for (var xi = 0; xi < 1024; xi++) {
       var ux = xi * inv;
@@ -373,25 +707,29 @@
         }
 
         dM[p] = packRgb(r, g, b);
-        dB[p] = packGray(128 + fiberDelta * 2.4);
-        dR[p] = packGray(228 + (0.5 - longFiber) * 22 + micro * 0.12);
+        var hv = (128 + fiberDelta * 2.4) | 0;
+        hBuf[p] = hv < 0 ? 0 : (hv > 255 ? 255 : hv);
+        var rv = (228 + (0.5 - longFiber) * 22 + micro * 0.12) | 0;
+        if (rv < 0) rv = 0; else if (rv > 255) rv = 255;
+        dR[p] = 0xff000000 | (rv * 0x010101);
       }
     }
     return {
       map: commitSurface(THREE, sM, true, 1, 1, true),
-      bumpMap: commitSurface(THREE, sB, false, 1, 1, true),
+      normalMap: buildNormalMapFromHeight(THREE, hBuf, w, h, 1.4, 1, 1, true),
       roughnessMap: commitSurface(THREE, sR, false, 1, 1, true)
     };
   }
 
   // -------------------------------------------------------------------------
-  // 4. 【新規】ノート紙束の側面積層断面：v方向に72層ストライプ (512×512)
+  // 4. ノート紙束の側面積層断面：v方向に72層ストライプ (512×512) + Sobel法線
   // -------------------------------------------------------------------------
   function generateNotebookPageEdgeTextures(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sM = allocSurface(w, h), sB = allocSurface(w, h), sR = allocSurface(w, h);
-    var dM = sM.i32, dB = sB.i32, dR = sR.i32;
+    var sM = allocSurface(w, h, 0), sR = allocSurface(w, h, 1);
+    var hBuf = getHeightBuf(w, h);
+    var dM = sM.i32, dR = sR.i32;
     var inv = 1.0 / 512.0;
     var p = 0;
     for (var y = 0; y < h; y++) {
@@ -405,25 +743,26 @@
         var t = wave * 0.82 + 0.18 + gr * 0.16;
         if (t < 0.0) t = 0.0; else if (t > 1.0) t = 1.0;
         dM[p] = packRgb(162 + 64 * t, 150 + 67 * t, 132 + 66 * t);
-        dB[p] = packGray(72 + t * 145);
+        var hv = (72 + t * 145) | 0;
+        hBuf[p] = hv < 0 ? 0 : (hv > 255 ? 255 : hv);
         dR[p] = packGray(226 + (1.0 - t) * 24);
       }
     }
     return {
       map: commitSurface(THREE, sM, true, 2, 1, false),
-      bumpMap: commitSurface(THREE, sB, false, 2, 1, false),
+      normalMap: buildNormalMapFromHeight(THREE, hBuf, w, h, 2.4, 2, 1, false),
       roughnessMap: commitSurface(THREE, sR, false, 2, 1, false)
     };
   }
 
   // -------------------------------------------------------------------------
-  // 5. 鉛筆の厚塗りラッカー塗装軸＋文字なし幾何学装飾帯＋下端白プライマー層 (512×512)
+  // 5. 鉛筆の厚塗りラッカー塗装軸 (512×512)
   // -------------------------------------------------------------------------
   function generateBothPencilLacquerTextures(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sMP = allocSurface(w, h), sMF = allocSurface(w, h);
-    var sB = allocSurface(w, h), sR = allocSurface(w, h);
+    var sMP = allocSurface(w, h, 0), sMF = allocSurface(w, h, 1);
+    var sB = allocSurface(w, h, 2), sR = allocSurface(w, h, 3);
     var dMP = sMP.i32, dMF = sMF.i32, dB = sB.i32, dR = sR.i32;
     var inv = 1.0 / 512.0;
     var p = 0;
@@ -494,7 +833,7 @@
   function generateCedarConeTextures(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sM = allocSurface(w, h), sB = allocSurface(w, h), sR = allocSurface(w, h);
+    var sM = allocSurface(w, h, 0), sB = allocSurface(w, h, 1), sR = allocSurface(w, h, 2);
     var dM = sM.i32, dB = sB.i32, dR = sR.i32;
     var inv = 1.0 / 512.0;
     var p = 0;
@@ -523,13 +862,13 @@
   }
 
   // -------------------------------------------------------------------------
-  // 7. 黒鉛芯と筆跡3種一括生成（自機・相手・黒塗り, 512×512）
+  // 7. 黒鉛芯と筆跡3種一括生成 (512×512)
   // -------------------------------------------------------------------------
   function generateAllGraphiteSets(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sMP = allocSurface(w, h), sMF = allocSurface(w, h), sMB = allocSurface(w, h);
-    var sB = allocSurface(w, h), sR = allocSurface(w, h), sMt = allocSurface(w, h);
+    var sMP = allocSurface(w, h, 0), sMF = allocSurface(w, h, 1), sMB = allocSurface(w, h, 2);
+    var sB = allocSurface(w, h, 3), sR = allocSurface(w, h, 4), sMt = allocSurface(w, h, 5);
     var dMP = sMP.i32, dMF = sMF.i32, dMB = sMB.i32, dB = sB.i32, dR = sR.i32, dMt = sMt.i32;
     var inv = 1.0 / 512.0;
     var p = 0;
@@ -551,9 +890,9 @@
         var keepB = 1.0 - peekBlk;
         var shAdd = sheen * 34.0;
 
-        dMP[p] = packRgb((34 + shAdd) * keep + 228 * peek, (42 + shAdd) * keep + 220 * peek, (52 + shAdd) * keep + 204 * peek);
-        dMF[p] = packRgb((78 + shAdd) * keep + 228 * peek, (32 + shAdd) * keep + 220 * peek, (34 + shAdd) * keep + 204 * peek);
-        dMB[p] = packRgb((20 + shAdd) * keepB + 228 * peekBlk, (22 + shAdd) * keepB + 220 * peekBlk, (26 + shAdd) * keepB + 204 * peekBlk);
+        dMP[p] = packRgb((30 + shAdd) * keep + 228 * peek, (38 + shAdd) * keep + 220 * peek, (48 + shAdd) * keep + 204 * peek);
+        dMF[p] = packRgb((86 + shAdd) * keep + 228 * peek, (28 + shAdd) * keep + 220 * peek, (30 + shAdd) * keep + 204 * peek);
+        dMB[p] = packRgb((18 + shAdd) * keepB + 228 * peekBlk, (20 + shAdd) * keepB + 220 * peekBlk, (24 + shAdd) * keepB + 204 * peekBlk);
         dB[p] = packGray(96 + sheen * 116 + (gr - 0.5) * 26);
         dR[p] = packGray((155 + (1.0 - sheen) * 75) * keep + 245 * peek);
         dMt[p] = packGray((205 + sheen * 50) * keep);
@@ -580,8 +919,8 @@
   function generateAllRubberSets(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sME = allocSurface(w, h), sMC = allocSurface(w, h), sMP = allocSurface(w, h);
-    var sB = allocSurface(w, h), sR = allocSurface(w, h), sEm = allocSurface(256, 256);
+    var sME = allocSurface(w, h, 0), sMC = allocSurface(w, h, 1), sMP = allocSurface(w, h, 2);
+    var sB = allocSurface(w, h, 3), sR = allocSurface(w, h, 4), sEm = allocSurface(256, 256, 0);
     var dME = sME.i32, dMC = sMC.i32, dMP = sMP.i32, dB = sB.i32, dR = sR.i32;
     var inv = 1.0 / 512.0;
     var p = 0;
@@ -644,8 +983,8 @@
   function generateBothEraserSleeveSets(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sMP = allocSurface(w, h), sMF = allocSurface(w, h);
-    var sB = allocSurface(w, h), sR = allocSurface(w, h);
+    var sMP = allocSurface(w, h, 0), sMF = allocSurface(w, h, 1);
+    var sB = allocSurface(w, h, 2), sR = allocSurface(w, h, 3);
     var dMP = sMP.i32, dMF = sMF.i32, dB = sB.i32, dR = sR.i32;
     var inv = 1.0 / 512.0;
     var p = 0;
@@ -689,14 +1028,15 @@
   }
 
   // -------------------------------------------------------------------------
-  // 10. 織り布4種一括生成 (512×512)
+  // 10. 織り布4種一括生成 (512×512) + Sobel法線マップ
   // -------------------------------------------------------------------------
   function generateAllClothSets(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sCov = allocSurface(w, h), sPou = allocSurface(w, h), sLin = allocSurface(w, h), sCur = allocSurface(w, h);
-    var sB = allocSurface(w, h), sR = allocSurface(w, h);
-    var dCov = sCov.i32, dPou = sPou.i32, dLin = sLin.i32, dCur = sCur.i32, dB = sB.i32, dR = sR.i32;
+    var sCov = allocSurface(w, h, 0), sPou = allocSurface(w, h, 1), sLin = allocSurface(w, h, 2), sCur = allocSurface(w, h, 4);
+    var sR = allocSurface(w, h, 5);
+    var hBuf = getHeightBuf(w, h);
+    var dCov = sCov.i32, dPou = sPou.i32, dLin = sLin.i32, dCur = sCur.i32, dR = sR.i32;
     var p = 0;
 
     for (var y = 0; y < h; y++) {
@@ -711,22 +1051,25 @@
         var gr = (grainLut[gyRow + x] - 0.5) * 9.0;
         var shade = 0.74 + checker * 0.32 + (f - 0.5) * 0.16;
 
-        dCov[p] = packRgb(26 * shade + gr, 68 * shade + gr, 74 * shade + gr);
-        dPou[p] = packRgb(36 * shade + gr, 56 * shade + gr, 96 * shade + gr);
-        dLin[p] = packRgb(16 * shade + gr * 0.5, 22 * shade + gr * 0.5, 40 * shade + gr * 0.5);
+        dCov[p] = packRgb(24 * shade + gr, 66 * shade + gr, 72 * shade + gr);
+        dPou[p] = packRgb(34 * shade + gr, 54 * shade + gr, 94 * shade + gr);
+        dLin[p] = packRgb(13 * shade + gr * 0.4, 18 * shade + gr * 0.4, 34 * shade + gr * 0.4);
         dCur[p] = packRgb(228 * shade * 0.96 + gr, 218 * shade * 0.96 + gr, 198 * shade * 0.96 + gr);
-        dB[p] = packGray(94 + checker * 116 + gr * 2.0);
+        var hv = (94 + checker * 116 + gr * 2.0) | 0;
+        hBuf[p] = hv < 0 ? 0 : (hv > 255 ? 255 : hv);
         dR[p] = packGray(216 - checker * 24);
       }
     }
 
-    var bTex2 = commitSurface(THREE, sB, false, 2, 2, false);
+    var nTex2 = buildNormalMapFromHeight(THREE, hBuf, w, h, 1.8, 2, 2, false);
     var rTex2 = commitSurface(THREE, sR, false, 2, 2, false);
+    var nTex3 = nTex2.clone(); nTex3.repeat.set(3, 3); nTex3.needsUpdate = true;
+    var rTex3 = rTex2.clone(); rTex3.repeat.set(3, 3); rTex3.needsUpdate = true;
     return {
-      cover: { map: commitSurface(THREE, sCov, true, 2, 2, false), bumpMap: bTex2, roughnessMap: rTex2 },
-      pouch: { map: commitSurface(THREE, sPou, true, 2, 2, false), bumpMap: bTex2, roughnessMap: rTex2 },
-      lining: { map: commitSurface(THREE, sLin, true, 3, 3, false), bumpMap: bTex2, roughnessMap: rTex2 },
-      curtain: { map: commitSurface(THREE, sCur, true, 3, 3, false), bumpMap: bTex2, roughnessMap: rTex2 }
+      cover: { map: commitSurface(THREE, sCov, true, 2, 2, false), normalMap: nTex2, roughnessMap: rTex2 },
+      pouch: { map: commitSurface(THREE, sPou, true, 2, 2, false), normalMap: nTex2, roughnessMap: rTex2 },
+      lining: { map: commitSurface(THREE, sLin, true, 3, 3, false), normalMap: nTex3, roughnessMap: rTex3 },
+      curtain: { map: commitSurface(THREE, sCur, true, 3, 3, false), normalMap: nTex3, roughnessMap: rTex3 }
     };
   }
 
@@ -740,8 +1083,8 @@
   function generateBothMetalSets(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sMS = allocSurface(w, h), sMB = allocSurface(w, h);
-    var sB = allocSurface(w, h), sR = allocSurface(w, h), sMt = allocSurface(w, h);
+    var sMS = allocSurface(w, h, 0), sMB = allocSurface(w, h, 1);
+    var sB = allocSurface(w, h, 2), sR = allocSurface(w, h, 3), sMt = allocSurface(w, h, 4);
     var dMS = sMS.i32, dMB = sMB.i32, dB = sB.i32, dR = sR.i32, dMt = sMt.i32;
     var p = 0;
 
@@ -775,12 +1118,12 @@
   }
 
   // -------------------------------------------------------------------------
-  // 12. 水面・窓ガラス・素焼き鉢・木製定規
+  // 12. 水面・窓ガラス・素焼き鉢・木製定規・湿潤培養土・玉砂利・ガラスコースティクス
   // -------------------------------------------------------------------------
   function generateWaterRippleTextures(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sM = allocSurface(w, h), sB = allocSurface(w, h), sR = allocSurface(w, h);
+    var sM = allocSurface(w, h, 0), sB = allocSurface(w, h, 1), sR = allocSurface(w, h, 2);
     var dM = sM.i32, dB = sB.i32, dR = sR.i32;
     var inv = 1.0 / 512.0;
     var p = 0;
@@ -811,7 +1154,7 @@
   function generateWindowGlassTextures(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sM = allocSurface(w, h), sB = allocSurface(w, h), sR = allocSurface(w, h);
+    var sM = allocSurface(w, h, 0), sB = allocSurface(w, h, 1), sR = allocSurface(w, h, 2);
     var dM = sM.i32, dB = sB.i32, dR = sR.i32;
     var inv = 1.0 / 512.0;
     var p = 0;
@@ -838,8 +1181,9 @@
   function generateCeramicPotTextures(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sM = allocSurface(w, h), sB = allocSurface(w, h), sR = allocSurface(w, h);
-    var dM = sM.i32, dB = sB.i32, dR = sR.i32;
+    var sM = allocSurface(w, h, 0), sR = allocSurface(w, h, 1);
+    var hBuf = getHeightBuf(w, h);
+    var dM = sM.i32, dR = sR.i32;
     var inv = 1.0 / 512.0;
     var p = 0;
     for (var y = 0; y < h; y++) {
@@ -859,13 +1203,14 @@
         var bg = 92 + (f1 - 0.5) * 16 + rib * 5 + gr * 10;
         var bb = 62 + (f1 - 0.5) * 12 + rib * 4 + gr * 8;
         dM[p] = packRgb(br * (1.0 - calc) + 224 * calc, bg * (1.0 - calc) + 216 * calc, bb * (1.0 - calc) + 202 * calc);
-        dB[p] = packGray(112 + rib * 42 + f2 * 48 + gr * 34);
+        var hv = (112 + rib * 42 + f2 * 48 + gr * 34) | 0;
+        hBuf[p] = hv < 0 ? 0 : (hv > 255 ? 255 : hv);
         dR[p] = packGray(222 + calc * 24 + gr * 14);
       }
     }
     return {
       map: commitSurface(THREE, sM, true, 1, 1, false),
-      bumpMap: commitSurface(THREE, sB, false, 1, 1, false),
+      normalMap: buildNormalMapFromHeight(THREE, hBuf, w, h, 2.2, 1, 1, false),
       roughnessMap: commitSurface(THREE, sR, false, 1, 1, false)
     };
   }
@@ -873,7 +1218,7 @@
   function generateWoodenRulerTextures(THREE) {
     ensureLuts();
     var w = 512, h = 128;
-    var sM = allocSurface(w, h), sB = allocSurface(w, h), sR = allocSurface(w, h);
+    var sM = allocSurface(w, h, 0), sB = allocSurface(w, h, 1), sR = allocSurface(w, h, 2);
     var dM = sM.i32, dB = sB.i32, dR = sR.i32;
     var p = 0;
     for (var y = 0; y < h; y++) {
@@ -906,15 +1251,147 @@
     };
   }
 
+  function generatePottingSoilTextures(THREE) {
+    ensureLuts();
+    var w = 256, h = 256;
+    var sM = allocSurface(w, h, 0), sR = allocSurface(w, h, 1);
+    var hBuf = getHeightBuf(w, h);
+    var dM = sM.i32, dR = sR.i32;
+    var p = 0;
+    for (var y = 0; y < h; y++) {
+      var v = y / 256.0;
+      for (var x = 0; x < w; x++, p++) {
+        var u = x / 256.0;
+        var w1 = sampleFbm(u * 1.7 + 0.21, v * 1.7 + 0.47) - 0.5;
+        var macro = sampleFbm(u * 3.1 + w1 * 0.25, v * 3.1 - w1 * 0.22);
+        var crumb = sampleFbm(u * 7.3 - w1 * 0.18 + 0.37, v * 7.1 + w1 * 0.19 + 0.13);
+        var fine = hash2D(x >> 1, y >> 1, 4391);
+        var micro = hash2D(x, y, 4423) - 0.5;
+        var akadama = (crumb > 0.54 && fine > 0.36) ? Math.min(1.0, (crumb - 0.54) * 2.8 * fine) : 0.0;
+        var perlite = (fine > 0.968 && micro > 0.15) ? 0.65 : 0.0;
+
+        var r = 34 + macro * 18 + micro * 13;
+        var g = 24 + macro * 13 + micro * 10;
+        var b = 17 + macro * 10 + micro * 8;
+        if (akadama > 0.0) {
+          r = r * (1.0 - akadama) + 76 * akadama;
+          g = g * (1.0 - akadama) + 50 * akadama;
+          b = b * (1.0 - akadama) + 31 * akadama;
+        }
+        if (perlite > 0.0) {
+          r = r * (1.0 - perlite) + 154 * perlite;
+          g = g * (1.0 - perlite) + 146 * perlite;
+          b = b * (1.0 - perlite) + 132 * perlite;
+        }
+        dM[p] = packRgb(r, g, b);
+        var hv = (70 + crumb * 108 + fine * 44 + micro * 32 + perlite * 36) | 0;
+        hBuf[p] = hv < 0 ? 0 : (hv > 255 ? 255 : hv);
+        dR[p] = packGray(232 + (1.0 - macro) * 20);
+      }
+    }
+    return {
+      map: commitSurface(THREE, sM, true, 2, 2, false),
+      normalMap: buildNormalMapFromHeight(THREE, hBuf, w, h, 2.6, 2, 2, false),
+      roughnessMap: commitSurface(THREE, sR, false, 2, 2, false)
+    };
+  }
+
+  function generatePebbleGravelTextures(THREE) {
+    ensureLuts();
+    var w = 256, h = 256;
+    var sM = allocSurface(w, h, 0), sR = allocSurface(w, h, 1);
+    var hBuf = getHeightBuf(w, h);
+    var dM = sM.i32, dR = sR.i32;
+
+    var jx = new Float32Array(256), jy = new Float32Array(256), tone = new Float32Array(256);
+    for (var k = 0; k < 256; k++) {
+      jx[k] = 0.22 + hash2D(k & 15, k >> 4, 6101) * 0.56;
+      jy[k] = 0.22 + hash2D(k & 15, k >> 4, 6133) * 0.56;
+      tone[k] = hash2D(k & 15, k >> 4, 6173);
+    }
+
+    var p = 0;
+    for (var y = 0; y < h; y++) {
+      var gv = (y / 256.0) * 16.0;
+      var cj = gv | 0;
+      var gyRow = (y << 1) << 9;
+      for (var x = 0; x < w; x++, p++) {
+        var gu = (x / 256.0) * 16.0;
+        var ci = gu | 0;
+        var bestD2 = 9.0, secondD2 = 9.0, bestT = 0.5;
+        for (var oy = -1; oy <= 1; oy++) {
+          var nj = (cj + oy) & 15;
+          for (var ox = -1; ox <= 1; ox++) {
+            var ni = (ci + ox) & 15;
+            var key = (nj << 4) | ni;
+            var dx = (ci + ox + jx[key]) - gu;
+            var dy = (cj + oy + jy[key]) - gv;
+            var d2 = dx * dx + dy * dy;
+            if (d2 < bestD2) {
+              secondD2 = bestD2; bestD2 = d2; bestT = tone[key];
+            } else if (d2 < secondD2) {
+              secondD2 = d2;
+            }
+          }
+        }
+        var gap = Math.sqrt(secondD2) - Math.sqrt(bestD2);
+        var dome = Math.max(0.0, Math.min(1.0, gap * 2.8)) * Math.max(0.2, 1.0 - bestD2 * 1.4);
+        var gr = (grainLut[gyRow + (x << 1)] - 0.5) * 16.0;
+        var base = 76 + bestT * 58;
+        var warm = (bestT > 0.65) ? 12 : 0;
+        var mul = 0.42 + 0.64 * dome;
+
+        dM[p] = packRgb((base + warm + gr) * mul, (base + warm * 0.6 + gr) * mul, (base - warm * 0.3 + gr) * mul);
+        var hv = (38 + dome * 188 + gr) | 0;
+        hBuf[p] = hv < 0 ? 0 : (hv > 255 ? 255 : hv);
+        dR[p] = packGray(232 - dome * 46);
+      }
+    }
+    return {
+      map: commitSurface(THREE, sM, true, 14, 2, false),
+      normalMap: buildNormalMapFromHeight(THREE, hBuf, w, h, 2.8, 14, 2, false),
+      roughnessMap: commitSurface(THREE, sR, false, 14, 2, false)
+    };
+  }
+
+  function generateGlassCausticTexture(THREE) {
+    ensureLuts();
+    var size = 256;
+    var surf = allocSurface(size, size, 0);
+    var d = surf.i32;
+    var p = 0;
+    for (var y = 0; y < size; y++) {
+      var ny = (y / 255.0) * 2.0 - 1.0;
+      for (var x = 0; x < size; x++, p++) {
+        var nx = (x / 255.0) * 2.0 - 1.0;
+        var r = Math.sqrt(nx * nx * 0.85 + ny * ny * 1.25);
+        if (r >= 0.98) {
+          d[p] = 0;
+          continue;
+        }
+        var cDx = nx - 0.18;
+        var cR = Math.sqrt(cDx * cDx * 0.9 + ny * ny * 1.15);
+        var crescent = Math.exp(-Math.pow((cR - 0.52) / 0.13, 2)) * Math.max(0.0, 0.55 + nx * 0.85);
+        var innerCusp = Math.exp(-Math.pow((nx + 0.08 - ny * ny * 0.65) / 0.16, 2)) * Math.exp(-ny * ny * 3.2) * 0.72;
+        var ripple = 0.78 + 0.22 * sinLut[(((nx * 5.0 + ny * 4.0) * 512.0) | 0) & SIN_MASK];
+        var env = Math.max(0.0, 1.0 - r * r);
+        var inten = Math.min(1.0, (crescent * 0.95 + innerCusp * 0.8 + env * 0.18) * ripple * env * 1.45);
+        d[p] = packRgba(255, 224 + inten * 24, 152 + inten * 46, (inten * 245.0) | 0);
+      }
+    }
+    return commitSurface(THREE, surf, true, 1, 1, true);
+  }
+
   // -------------------------------------------------------------------------
-  // 13. レンガ2種(室内腰壁/屋外小道)一括 ＆ 漆喰袖壁 (512×512)
+  // 13. レンガ2種(室内腰壁/屋外小道)一括 ＆ 漆喰袖壁 (512×512) + Sobel法線
   // -------------------------------------------------------------------------
   function generateBothBrickSets(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sMW = allocSurface(w, h), sMP = allocSurface(w, h);
-    var sB = allocSurface(w, h), sR = allocSurface(w, h);
-    var dMW = sMW.i32, dMP = sMP.i32, dB = sB.i32, dR = sR.i32;
+    var sMW = allocSurface(w, h, 0), sMP = allocSurface(w, h, 1);
+    var sR = allocSurface(w, h, 2);
+    var hBuf = getHeightBuf(w, h);
+    var dMW = sMW.i32, dMP = sMP.i32, dR = sR.i32;
     var p = 0;
 
     for (var y = 0; y < h; y++) {
@@ -931,28 +1408,30 @@
         var noise = fbmLut[fRow + ((x * 6) & 511)];
         if (mortarY || cx < 5 || cx > 122) {
           var mg = (gr - 0.5) * 22;
-          dMW[p] = packRgb(142 + mg, 132 + mg, 116 + mg);
-          dMP[p] = packRgb(156 + mg, 146 + mg, 128 + mg);
-          dB[p] = packGray(52 + gr * 30);
+          dMW[p] = packRgb(138 + mg, 128 + mg, 112 + mg);
+          dMP[p] = packRgb(152 + mg, 142 + mg, 124 + mg);
+          var hm = (50 + gr * 30) | 0;
+          hBuf[p] = hm < 0 ? 0 : (hm > 255 ? 255 : hm);
           dR[p] = packGray(238);
         } else {
           var colIdx = (xs >> 7) & 7;
           var bHash = hashByteLut[(rowIdx << 9) + (colIdx * 37)] * 0.0039;
           var nz = (noise - 0.5) * 32 + (gr - 0.5) * 14;
           dMW[p] = packRgb(138 + bHash * 28 + nz, 72 + bHash * 16 + nz * 0.65, 52 + bHash * 12 + nz * 0.55);
-          dMP[p] = packRgb(152 + bHash * 26 + nz, 92 + bHash * 16 + nz * 0.65, 68 + bHash * 12 + nz * 0.55);
-          dB[p] = packGray(152 + noise * 56 + gr * 30);
+          dMP[p] = packRgb(154 + bHash * 28 + nz, 90 + bHash * 16 + nz * 0.65, 66 + bHash * 12 + nz * 0.55);
+          var hb = (154 + noise * 56 + gr * 30) | 0;
+          hBuf[p] = hb < 0 ? 0 : (hb > 255 ? 255 : hb);
           dR[p] = packGray(196 + (1.0 - noise) * 38);
         }
       }
     }
-    var bW = commitSurface(THREE, sB, false, 4, 2, false);
+    var nW = buildNormalMapFromHeight(THREE, hBuf, w, h, 2.8, 4, 2, false);
     var rW = commitSurface(THREE, sR, false, 4, 2, false);
-    var bP = bW.clone(); bP.repeat.set(10, 2); bP.needsUpdate = true;
+    var nP = nW.clone(); nP.repeat.set(10, 2); nP.needsUpdate = true;
     var rP = rW.clone(); rP.repeat.set(10, 2); rP.needsUpdate = true;
     return {
-      wall: { map: commitSurface(THREE, sMW, true, 4, 2, false), bumpMap: bW, roughnessMap: rW },
-      walkway: { map: commitSurface(THREE, sMP, true, 10, 2, false), bumpMap: bP, roughnessMap: rP }
+      wall: { map: commitSurface(THREE, sMW, true, 4, 2, false), normalMap: nW, roughnessMap: rW },
+      walkway: { map: commitSurface(THREE, sMP, true, 10, 2, false), normalMap: nP, roughnessMap: rP }
     };
   }
 
@@ -963,7 +1442,7 @@
   function generatePlasterWallTextures(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sM = allocSurface(w, h), sB = allocSurface(w, h), sR = allocSurface(w, h);
+    var sM = allocSurface(w, h, 0), sB = allocSurface(w, h, 1), sR = allocSurface(w, h, 2);
     var dM = sM.i32, dB = sB.i32, dR = sR.i32;
     var p = 0;
     for (var y = 0; y < h; y++) {
@@ -988,43 +1467,50 @@
   }
 
   // -------------------------------------------------------------------------
-  // 14. 屋外専用4素材：芝土・樹皮・複葉クラスター・自然庭石 (各 512×512)
+  // 14. 屋外専用素材：芝土・樹皮・RGBAアルファ抜き複葉枝スプリグ2種(空抜け36%)・3D草穂タフト・自然庭石
   // -------------------------------------------------------------------------
   function generateGrassFoliageTextures(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sM = allocSurface(w, h), sB = allocSurface(w, h), sR = allocSurface(w, h);
-    var dM = sM.i32, dB = sB.i32, dR = sR.i32;
+    var sM = allocSurface(w, h, 0), sR = allocSurface(w, h, 1);
+    var hBuf = getHeightBuf(w, h);
+    var dM = sM.i32, dR = sR.i32;
     var p = 0;
     for (var y = 0; y < h; y++) {
       var gyRow = y << 9;
-      var f1Row = ((y * 4) & 511) << 9;
-      var f2Row = ((y * 16 + 50) & 511) << 9;
+      var f1Row = ((y * 3) & 511) << 9;
+      var f2Row = ((y * 13 + 50) & 511) << 9;
       for (var x = 0; x < w; x++, p++) {
-        var f1 = fbmLut[f1Row + ((x * 4) & 511)];
-        var f2 = fbmLut[f2Row + ((x * 16 + 180) & 511)];
+        var f1 = fbmLut[f1Row + ((x * 3) & 511)];
+        var f2 = fbmLut[f2Row + ((x * 13 + 180) & 511)];
         var blade = grainLut[gyRow + x];
-        var soilMix = f1 < 0.30 ? (0.30 - f1) * 2.1 : 0.0;
-        var gr = 48 + f2 * 46 + blade * 20;
-        var gg = 92 + f2 * 60 + blade * 24;
-        var gb = 34 + f2 * 24 + blade * 12;
-        dM[p] = packRgb(gr * (1.0 - soilMix) + (92 + blade * 22) * soilMix, gg * (1.0 - soilMix) + (68 + blade * 16) * soilMix, gb * (1.0 - soilMix) + (44 + blade * 12) * soilMix);
-        dB[p] = packGray(96 + f2 * 96 + blade * 46);
+        var soilMix = f1 < 0.28 ? (0.28 - f1) * 2.0 : 0.0;
+        var gr = 44 + f2 * 48 + blade * 20;
+        var gg = 86 + f2 * 62 + blade * 24;
+        var gb = 32 + f2 * 24 + blade * 12;
+        dM[p] = packRgb(
+          gr * (1.0 - soilMix) + (86 + blade * 20) * soilMix,
+          gg * (1.0 - soilMix) + (64 + blade * 15) * soilMix,
+          gb * (1.0 - soilMix) + (42 + blade * 11) * soilMix
+        );
+        var hv = (92 + f2 * 96 + blade * 52) | 0;
+        hBuf[p] = hv < 0 ? 0 : (hv > 255 ? 255 : hv);
         dR[p] = packGray(192 + soilMix * 46);
       }
     }
     return {
-      map: commitSurface(THREE, sM, true, 6, 4, false),
-      bumpMap: commitSurface(THREE, sB, false, 6, 4, false),
-      roughnessMap: commitSurface(THREE, sR, false, 6, 4, false)
+      map: commitSurface(THREE, sM, true, 7, 5, false),
+      normalMap: buildNormalMapFromHeight(THREE, hBuf, w, h, 2.2, 7, 5, false),
+      roughnessMap: commitSurface(THREE, sR, false, 7, 5, false)
     };
   }
 
   function generateTreeBarkTextures(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sM = allocSurface(w, h), sB = allocSurface(w, h), sR = allocSurface(w, h);
-    var dM = sM.i32, dB = sB.i32, dR = sR.i32;
+    var sM = allocSurface(w, h, 0), sR = allocSurface(w, h, 1);
+    var hBuf = getHeightBuf(w, h);
+    var dM = sM.i32, dR = sR.i32;
     var inv = 1.0 / 512.0;
     var p = 0;
     for (var y = 0; y < h; y++) {
@@ -1042,99 +1528,332 @@
         var t = ridge * 0.72 + plate * 0.28 + gr * 0.08;
         if (t < 0.0) t = 0.0; else if (t > 1.0) t = 1.0;
 
-        var r = 42 + 62 * t, g = 32 + 52 * t, b = 24 + 42 * t;
+        var r = 38 + 64 * t, g = 29 + 52 * t, b = 22 + 40 * t;
         var moss = fbmLut[mRow + ((x * 7 + 190) & 511)];
         if (moss > 0.66 && ridge > 0.35) {
           var mMix = Math.min(0.75, (moss - 0.66) * 3.2);
-          r = r * (1.0 - mMix) + 88 * mMix;
-          g = g * (1.0 - mMix) + 112 * mMix;
-          b = b * (1.0 - mMix) + 74 * mMix;
+          r = r * (1.0 - mMix) + 84 * mMix;
+          g = g * (1.0 - mMix) + 108 * mMix;
+          b = b * (1.0 - mMix) + 70 * mMix;
         }
         dM[p] = packRgb(r, g, b);
-        dB[p] = packGray(40 + ridge * 175 + plate * 32);
+        var hv = (34 + ridge * 182 + plate * 34) | 0;
+        hBuf[p] = hv < 0 ? 0 : (hv > 255 ? 255 : hv);
         dR[p] = packGray(228 + (1.0 - ridge) * 24);
       }
     }
     return {
       map: commitSurface(THREE, sM, true, 2, 2, false),
-      bumpMap: commitSurface(THREE, sB, false, 2, 2, false),
+      normalMap: buildNormalMapFromHeight(THREE, hBuf, w, h, 3.4, 2, 2, false),
       roughnessMap: commitSurface(THREE, sR, false, 2, 2, false)
+    };
+  }
+
+  function generateAlphaFoliageBoughTextures(THREE) {
+    ensureLuts();
+    var w = 512, h = 512;
+
+    var leafEnvLut = new Float32Array(256);
+    var leafDomeLut = new Float32Array(256);
+    var midribLut = new Float32Array(256);
+    for (var k = 0; k < 256; k++) {
+      var tk = k / 255.0;
+      leafEnvLut[k] = Math.sin(Math.pow(tk, 0.66) * 3.14159265) * (1.0 - 0.16 * tk * tk);
+      leafDomeLut[k] = Math.sqrt(Math.max(0.0, 1.0 - tk * tk * 0.82));
+      midribLut[k] = Math.exp(-tk * tk * 18.0);
+    }
+
+    // 3つの独立した小枝房（左枝・中上冠枝・右枝）に分かれ、内部にも明確な木漏れ日空抜け窓を持つ24枚複葉スプレー（空抜け率約36〜39%）
+    var leafSpecs = [
+      // 根元の小葉2枚
+      [246, 474, -2.55, 138, 74], [266, 474, -0.59, 138, 74],
+      // ① 左分岐スプリグ（中央との間に空抜けギャップを残す）
+      [196, 416, -2.84, 152, 82], [182, 396, -2.18, 156, 84],
+      [138, 366, -2.72, 142, 78], [134, 344, -1.94, 154, 84],
+      [104, 294, -2.28, 136, 74], [144, 286, -1.52, 146, 78],
+      // ② 右分岐スプリグ（中央との間に空抜けギャップを残す）
+      [316, 412, -0.30, 152, 82], [330, 392, -0.96, 156, 84],
+      [374, 362, -0.42, 142, 78], [378, 340, -1.20, 154, 84],
+      [408, 290, -0.86, 136, 74], [368, 282, -1.62, 146, 78],
+      // ③ 左上小枝スプリグ（中段に木漏れ日窓を空けて上部に展開）
+      [188, 214, -2.46, 152, 82], [166, 186, -1.92, 154, 82], [206, 174, -1.48, 148, 78],
+      // ④ 右上小枝スプリグ
+      [324, 210, -0.68, 152, 82], [346, 182, -1.22, 154, 82], [306, 170, -1.66, 148, 78],
+      // ⑤ 中央主枝のまばらなアクセント葉（懐の太枝と青空が透けるよう間隔を空ける）
+      [246, 366, -2.02, 136, 74], [266, 336, -1.12, 136, 74],
+      [244, 156, -1.78, 142, 78], [268, 154, -1.36, 142, 78]
+    ];
+
+    function buildSingleBoughVariant(isShadeVariant, seedBase) {
+      var sM = allocSurface(w, h, 0);
+      var sR = allocSurface(w, h, 1);
+      var hBuf = getHeightBuf(w, h);
+      var dM = sM.i32;
+      var dR = sR.i32;
+
+      dM.fill(packRgba(34, 66, 28, 0));
+      dR.fill(packGray(148));
+      hBuf.fill(60);
+
+      var twigs = [
+        [256, 488, 253, 296, 255, 82, 4.0, 1.4],
+        [255, 442, 166, 344, 78, 224, 3.2, 1.3],
+        [256, 432, 346, 336, 434, 218, 3.2, 1.3],
+        [253, 304, 174, 200, 110, 96, 2.5, 1.1],
+        [255, 294, 338, 194, 402, 94, 2.5, 1.1]
+      ];
+
+      for (var tw = 0; tw < twigs.length; tw++) {
+        var tg = twigs[tw];
+        for (var st = 0; st <= 72; st++) {
+          var tt = st / 72.0;
+          var omt = 1.0 - tt;
+          var bx = omt * omt * tg[0] + 2.0 * omt * tt * tg[2] + tt * tt * tg[4];
+          var by = omt * omt * tg[1] + 2.0 * omt * tt * tg[3] + tt * tt * tg[5];
+          var rad = tg[6] + (tg[7] - tg[6]) * tt;
+          var radSq = rad * rad;
+          var rCeil = (rad + 1.5) | 0;
+          var ix0 = Math.max(5, (bx - rCeil) | 0), ix1 = Math.min(w - 6, (bx + rCeil) | 0);
+          var iy0 = Math.max(5, (by - rCeil) | 0), iy1 = Math.min(h - 6, (by + rCeil) | 0);
+          for (var py = iy0; py <= iy1; py++) {
+            var dy = py - by;
+            var dy2 = dy * dy;
+            var rowOff = py << 9;
+            for (var px = ix0; px <= ix1; px++) {
+              var dx = px - bx;
+              var d2 = dx * dx + dy2;
+              if (d2 <= radSq) {
+                var cyl = 1.0 - d2 / radSq;
+                var idx = rowOff + px;
+                dM[idx] = packRgba(46 + cyl * 34, 31 + cyl * 24, 20 + cyl * 15, 255);
+                var ht = (115 + cyl * 75) | 0;
+                if (ht > hBuf[idx]) hBuf[idx] = ht;
+                dR[idx] = packGray(218);
+              }
+            }
+          }
+        }
+      }
+
+      for (var li = 0; li < leafSpecs.length; li++) {
+        var ls = leafSpecs[li];
+        var jAng = (hash2D(li, 3, seedBase) - 0.5) * 0.14;
+        var jScale = 1.18 + hash2D(li, 7, seedBase) * 0.12;
+        var bx0 = ls[0] + (hash2D(li, 11, seedBase) - 0.5) * 8.0;
+        var by0 = ls[1] + (hash2D(li, 13, seedBase) - 0.5) * 8.0;
+        var ang = ls[2] + jAng;
+        var len = ls[3] * jScale;
+        var wid = ls[4] * jScale * 0.5;
+
+        var ca = Math.cos(ang), sa = Math.sin(ang);
+        var rawTipX = bx0 + ca * len, rawTipY = by0 + sa * len;
+        if (rawTipX < 14 || rawTipX > 497 || rawTipY < 14 || rawTipY > 497) {
+          var sLim = 1.0;
+          if (ca < -0.01) sLim = Math.min(sLim, (bx0 - 14) / (-ca * len));
+          if (ca > 0.01)  sLim = Math.min(sLim, (497 - bx0) / (ca * len));
+          if (sa < -0.01) sLim = Math.min(sLim, (by0 - 14) / (-sa * len));
+          if (sa > 0.01)  sLim = Math.min(sLim, (497 - by0) / (sa * len));
+          len *= Math.max(0.55, sLim);
+        }
+        var tipX = bx0 + ca * len, tipY = by0 + sa * len;
+        var pad = wid + 3.0;
+        var minX = Math.max(6, (Math.min(bx0, tipX) - pad) | 0);
+        var maxX = Math.min(w - 7, (Math.max(bx0, tipX) + pad + 1) | 0);
+        var minY = Math.max(6, (Math.min(by0, tipY) - pad) | 0);
+        var maxY = Math.min(h - 7, (Math.max(by0, tipY) + pad + 1) | 0);
+
+        var hTone = hash2D(li, 19, seedBase);
+        var hAmber = hash2D(li, 29, seedBase);
+        var baseR, baseG, baseB;
+        if (!isShadeVariant) {
+          baseR = 36 + hTone * 76 + (hAmber > 0.74 ? 44 : 0);
+          baseG = 78 + hTone * 84 + (hAmber > 0.74 ? 14 : 0);
+          baseB = 26 + hTone * 26;
+        } else {
+          baseR = 28 + hTone * 58 + (hAmber > 0.68 ? 58 : 0);
+          baseG = 62 + hTone * 64 + (hAmber > 0.68 ? 24 : 0);
+          baseB = 25 + hTone * 24;
+        }
+
+        var invLen = 1.0 / len;
+        var invWid = 1.0 / Math.max(1.0, wid);
+        var liShift = (li % 5) * 7;
+
+        for (var py2 = minY; py2 <= maxY; py2++) {
+          var dy2 = py2 - by0;
+          var rowOff2 = py2 << 9;
+          for (var px2 = minX; px2 <= maxX; px2++) {
+            var dx2 = px2 - bx0;
+            var uL = (dx2 * ca + dy2 * sa) * invLen;
+            if (uL < 0.0 || uL >= 1.0) continue;
+            var vPx = -dx2 * sa + dy2 * ca;
+            var absV = vPx < 0 ? -vPx : vPx;
+            if (absV > wid * 1.06) continue;
+
+            var tIdx = (uL * 255.0) | 0;
+            var serration = sinLut[((tIdx * 34 + li * 87) & SIN_MASK)] * 0.044;
+            var halfW = wid * (leafEnvLut[tIdx] + serration);
+            if (absV > halfW || halfW < 0.5) continue;
+
+            var normV = absV / halfW;
+            var bladeDome = leafDomeLut[(normV * 255.0) | 0];
+            var midrib = midribLut[(absV * invWid * 255.0) | 0] * (1.0 - uL * 0.45);
+
+            var latPhase = uL * 8.5 - normV * 1.45 + 4.0;
+            var latFrac = latPhase - (latPhase | 0);
+            var latDist = latFrac > 0.5 ? (1.0 - latFrac) : latFrac;
+            var latVein = (latDist < 0.13 && normV > 0.08 && normV < 0.92) ? ((0.13 - latDist) * 5.0) : 0.0;
+            var veinSum = midrib * 0.85 + latVein * 0.52;
+            if (veinSum > 1.0) veinSum = 1.0;
+
+            var gr = hashByteLut[rowOff2 + px2] * 0.045;
+            var tipWarm = uL * uL * 18.0;
+
+            var lr = baseR * (0.76 + 0.34 * bladeDome) + veinSum * 26.0 + tipWarm + gr;
+            var lg = baseG * (0.78 + 0.32 * bladeDome) + veinSum * 30.0 + tipWarm * 0.75 + gr;
+            var lb = baseB * (0.80 + 0.26 * bladeDome) + veinSum * 10.0 + gr * 0.5;
+
+            var idx2 = rowOff2 + px2;
+            dM[idx2] = packRgba(lr, lg, lb, 255);
+            var hLeaf = (96 + bladeDome * 78 + midrib * 48 + latVein * 32 - normV * 14 + liShift) | 0;
+            hBuf[idx2] = hLeaf < 0 ? 0 : (hLeaf > 255 ? 255 : hLeaf);
+            dR[idx2] = packGray(112 + (1.0 - bladeDome) * 44 + veinSum * 52);
+          }
+        }
+      }
+
+      for (var by2 = 1; by2 < h - 1; by2++) {
+        var rOff = by2 << 9;
+        for (var bx2 = 1; bx2 < w - 1; bx2++) {
+          var cIdx = rOff + bx2;
+          if ((dM[cIdx] >>> 24) === 0) {
+            var nCol = 0;
+            if ((dM[cIdx - 1] >>> 24) === 255) nCol = dM[cIdx - 1];
+            else if ((dM[cIdx + 1] >>> 24) === 255) nCol = dM[cIdx + 1];
+            else if ((dM[cIdx - w] >>> 24) === 255) nCol = dM[cIdx - w];
+            else if ((dM[cIdx + w] >>> 24) === 255) nCol = dM[cIdx + w];
+            if (nCol !== 0) dM[cIdx] = nCol & 0x00ffffff;
+          }
+        }
+      }
+
+      return {
+        map: commitSurface(THREE, sM, true, 1, 1, true),
+        normalMap: buildNormalMapFromHeight(THREE, hBuf, w, h, 2.0, 1, 1, true),
+        roughnessMap: commitSurface(THREE, sR, false, 1, 1, true)
+      };
+    }
+
+    return {
+      sun: buildSingleBoughVariant(false, 7103),
+      shade: buildSingleBoughVariant(true, 8317)
+    };
+  }
+
+  function generateGrassTuftAlphaTexture(THREE) {
+    ensureLuts();
+    var w = 256, h = 256;
+    var sM = allocSurface(w, h, 0);
+    var hBuf = getHeightBuf(w, h);
+    var dM = sM.i32;
+
+    dM.fill(packRgba(34, 58, 24, 0));
+    hBuf.fill(64);
+
+    var bladeCount = 14;
+    for (var b = 0; b < bladeCount; b++) {
+      var frac = b / (bladeCount - 1);
+      var spread = (frac - 0.5) * 2.0;
+      var x0 = 128 + spread * 46.0 + (hash2D(b, 1, 9203) - 0.5) * 10.0;
+      var y0 = 251;
+      var hBlade = 152 + hash2D(b, 2, 9203) * 76.0;
+      var bend = spread * (42.0 + hash2D(b, 3, 9203) * 34.0) + (hash2D(b, 4, 9203) - 0.5) * 18.0;
+      var cx = x0 + bend * 0.36;
+      var cy = y0 - hBlade * 0.58;
+      var x1 = x0 + bend;
+      var y1 = Math.max(10, y0 - hBlade);
+      var baseHalfW = 5.6 + hash2D(b, 5, 9203) * 2.4;
+      var hueShift = hash2D(b, 6, 9203);
+
+      var steps = 84;
+      for (var s = 0; s <= steps; s++) {
+        var t = s / steps;
+        var omt = 1.0 - t;
+        var bx = omt * omt * x0 + 2.0 * omt * t * cx + t * t * x1;
+        var by = omt * omt * y0 + 2.0 * omt * t * cy + t * t * y1;
+        var hw = baseHalfW * (1.0 - t * 0.88);
+        var hwSq = hw * hw;
+        var rCeil = (hw + 1.5) | 0;
+        var ix0 = Math.max(3, (bx - rCeil) | 0), ix1 = Math.min(w - 4, (bx + rCeil) | 0);
+        var iy0 = Math.max(3, (by - rCeil) | 0), iy1 = Math.min(h - 4, (by + rCeil) | 0);
+
+        var cr = 29 + 95 * t + hueShift * 18.0;
+        var cg = 51 + 112 * t + hueShift * 14.0;
+        var cb = 22 + 40 * t;
+
+        for (var py = iy0; py <= iy1; py++) {
+          var dy = py - by;
+          var dy2 = dy * dy;
+          var rowOff = py << 8;
+          for (var px = ix0; px <= ix1; px++) {
+            var dx = px - bx;
+            var d2 = dx * dx + dy2;
+            if (d2 <= hwSq) {
+              var ridge = 1.0 - d2 / Math.max(0.2, hwSq);
+              var idx = rowOff + px;
+              dM[idx] = packRgba(cr * (0.82 + 0.28 * ridge), cg * (0.82 + 0.28 * ridge), cb * (0.82 + 0.24 * ridge), 255);
+              var hb = (96 + ridge * 115) | 0;
+              if (hb > hBuf[idx]) hBuf[idx] = hb;
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      map: commitSurface(THREE, sM, true, 1, 1, true),
+      normalMap: buildNormalMapFromHeight(THREE, hBuf, w, h, 1.8, 1, 1, true)
     };
   }
 
   function generateBothFoliageLeafSets(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sM0 = allocSurface(w, h), sM1 = allocSurface(w, h);
-    var sB = allocSurface(w, h), sR = allocSurface(w, h);
-    var dM0 = sM0.i32, dM1 = sM1.i32, dB = sB.i32, dR = sR.i32;
+    var sM0 = allocSurface(w, h, 0), sR = allocSurface(w, h, 1);
+    var hBuf = getHeightBuf(w, h);
+    var dM0 = sM0.i32, dR = sR.i32;
     var inv = 1.0 / 512.0;
-
-    // セルごとのランダム位置・回転角テーブル(32×32)を事前計算し、格子模様を完全に排除した自然複葉クラスターを生成
-    var jxLut = new Float32Array(1024), jyLut = new Float32Array(1024);
-    var caLut = new Float32Array(1024), saLut = new Float32Array(1024);
-    for (var k = 0; k < 1024; k++) {
-      jxLut[k] = (hash2D(k & 31, k >> 5, 2503) - 0.5) * 0.62;
-      jyLut[k] = (hash2D(k & 31, k >> 5, 2551) - 0.5) * 0.62;
-      var ang = hash2D(k & 31, k >> 5, 2593) * 6.2831853;
-      caLut[k] = Math.cos(ang);
-      saLut[k] = Math.sin(ang);
-    }
-
     var p = 0;
+
     for (var y = 0; y < h; y++) {
       var v = y * inv;
       var gyRow = y << 9;
       var f1Row = y << 9;
       var f2Row = (((y * 3) + 113) & 511) << 9;
-
       for (var x = 0; x < w; x++, p++) {
         var u = x * inv;
-        var warpU = (fbmLut[f1Row + x] - 0.5) * 0.18;
-        var warpV = (fbmLut[f2Row + (((x * 3) + 79) & 511)] - 0.5) * 0.18;
-
-        var bestH = 0.0;
-        var vein = 0.0;
-        for (var layer = 0; layer < 3; layer++) {
-          var freq = layer === 0 ? 8.0 : (layer === 1 ? 12.0 : 16.0);
-          var gu = (u + warpU + layer * 0.37) * freq;
-          var gv = (v + warpV + layer * 0.29) * freq;
-          var ci = gu | 0;
-          var cj = gv | 0;
-          var key = (((cj + layer * 11) & 31) << 5) | ((ci + layer * 7) & 31);
-          var fu = gu - ci - 0.5 + jxLut[key];
-          var fv = gv - cj - 0.5 + jyLut[key];
-          var ca = caLut[key], sa = saLut[key];
-          var lu = (fu * ca + fv * sa) * 1.25;
-          var lv = (-fu * sa + fv * ca) * 2.05;
-          var d2 = lu * lu + lv * lv;
-          if (d2 < 0.62) {
-            var hVal = (0.62 - d2) * 1.62;
-            if (hVal > bestH) {
-              bestH = hVal;
-              vein = (Math.abs(lv) < 0.10 && Math.abs(lu) < 0.55) ? 0.16 : 0.0;
-            }
-          }
-        }
-
+        var du = Math.abs(u - 0.5);
+        var midrib = du < 0.08 ? (1.0 - du * 12.5) : 0.0;
+        var lat = sinLut[(((v * 14.0 - du * 9.0) * 512.0) | 0) & SIN_MASK];
+        var vein = midrib * 0.65 + (lat > 0.82 ? (lat - 0.82) * 2.2 : 0.0);
         var macro = fbmLut[f1Row + x];
         var meso = fbmLut[f2Row + (((x * 3) + 79) & 511)];
         var gr = grainLut[gyRow + x] - 0.5;
-        var t = bestH * 0.54 + macro * 0.28 + meso * 0.18 + vein + gr * 0.07;
+        var t = macro * 0.48 + meso * 0.26 + vein * 0.26 + gr * 0.07;
         if (t < 0.0) t = 0.0; else if (t > 1.0) t = 1.0;
 
-        var lr = 26 + 62 * t, lg = 58 + 80 * t, lb = 24 + 24 * t;
-        dM0[p] = packRgb(lr, lg, lb);
-        dM1[p] = packRgb(lr * 1.52, lg * 1.48, lb * 1.45);
-        dB[p] = packGray(56 + bestH * 155 + vein * 140);
-        dR[p] = packGray(178 + (1.0 - t) * 58);
+        dM0[p] = packRgb(34 + 62 * t, 74 + 78 * t, 28 + 26 * t);
+        var hv = (92 + t * 96 + vein * 58) | 0;
+        hBuf[p] = hv < 0 ? 0 : (hv > 255 ? 255 : hv);
+        dR[p] = packGray(148 + (1.0 - t) * 58);
       }
     }
-    var bTex = commitSurface(THREE, sB, false, 2, 2, false);
-    var rTex = commitSurface(THREE, sR, false, 2, 2, false);
+    var nTex = buildNormalMapFromHeight(THREE, hBuf, w, h, 2.0, 1, 1, false);
+    var rTex = commitSurface(THREE, sR, false, 1, 1, false);
+    var mTex = commitSurface(THREE, sM0, true, 1, 1, false);
     return {
-      standard: { map: commitSurface(THREE, sM0, true, 2, 2, false), bumpMap: bTex, roughnessMap: rTex },
-      instanced: { map: commitSurface(THREE, sM1, true, 2, 2, false), bumpMap: bTex, roughnessMap: rTex }
+      standard: { map: mTex, normalMap: nTex, roughnessMap: rTex },
+      instanced: { map: mTex, normalMap: nTex, roughnessMap: rTex }
     };
   }
 
@@ -1145,8 +1864,9 @@
   function generateGardenRockTextures(THREE) {
     ensureLuts();
     var w = 512, h = 512;
-    var sM = allocSurface(w, h), sB = allocSurface(w, h), sR = allocSurface(w, h);
-    var dM = sM.i32, dB = sB.i32, dR = sR.i32;
+    var sM = allocSurface(w, h, 0), sR = allocSurface(w, h, 1);
+    var hBuf = getHeightBuf(w, h);
+    var dM = sM.i32, dR = sR.i32;
     var inv = 1.0 / 512.0;
     var p = 0;
     for (var y = 0; y < h; y++) {
@@ -1179,13 +1899,14 @@
           b = b * (1.0 - moss) + 48 * moss;
         }
         dM[p] = packRgb(r, g, b);
-        dB[p] = packGray(92 + meso * 96 + spec * 1.6);
+        var hv = (92 + meso * 96 + spec * 1.6) | 0;
+        hBuf[p] = hv < 0 ? 0 : (hv > 255 ? 255 : hv);
         dR[p] = packGray(212 + damp * 28 - (cry > 98 ? 24 : 0));
       }
     }
     return {
       map: commitSurface(THREE, sM, true, 1, 1, false),
-      bumpMap: commitSurface(THREE, sB, false, 1, 1, false),
+      normalMap: buildNormalMapFromHeight(THREE, hBuf, w, h, 2.8, 1, 1, false),
       roughnessMap: commitSurface(THREE, sR, false, 1, 1, false)
     };
   }
@@ -1196,12 +1917,11 @@
   function generateSkyGradientTexture(THREE) {
     ensureLuts();
     var w = 1024, h = 512;
-    var surf = allocSurface(w, h);
+    var surf = allocSurface(w, h, 0);
     var d = surf.i32;
     var sunU = 0.28;
     var sunV = 0.43;
 
-    // 雲密度と雲陰影を 257×129 で評価し滑らかに双線形補間（ブロックノイズゼロ＋16倍高速）
     var cw = 257, ch = 129;
     var cAlphaGrid = new Float32Array(cw * ch);
     var cLitGrid = new Float32Array(cw * ch);
@@ -1242,10 +1962,10 @@
       var skyR, skyG, skyB;
       if (v < 0.26) {
         var t0 = v / 0.26;
-        skyR = 27 + 50 * t0; skyG = 59 + 71 * t0; skyB = 102 + 82 * t0;
+        skyR = 25 + 50 * t0; skyG = 57 + 71 * t0; skyB = 102 + 82 * t0;
       } else if (v < 0.47) {
         var t1 = (v - 0.26) / 0.21;
-        skyR = 77 + 119 * t1; skyG = 130 + 34 * t1; skyB = 184 - 32 * t1;
+        skyR = 75 + 121 * t1; skyG = 128 + 36 * t1; skyB = 184 - 32 * t1;
       } else if (v < 0.56) {
         var t2 = (v - 0.47) / 0.09;
         skyR = 196 + 30 * t2; skyG = 164 - 4 * t2; skyB = 152 - 54 * t2;
@@ -1295,17 +2015,17 @@
   }
 
   // -------------------------------------------------------------------------
-  // 16. 接触影（Contact AO）2段減衰テクスチャ（'rect' / 'round' / 'capsule'）
+  // 16. 接触影（Contact AO）2段減衰テクスチャ ＆ 中庭西日木漏れ日ロングシャドウ
   // -------------------------------------------------------------------------
   function generateContactAOTexture(THREE, shapeType, innerRatioX, innerRatioZ) {
     var size = 256;
-    var surf = allocSurface(size, size);
+    var surf = allocSurface(size, size, 0);
     var d = surf.i32;
     var irx = typeof innerRatioX === 'number' ? innerRatioX : (shapeType === 'rect' ? 0.82 : (shapeType === 'capsule' ? 0.36 : 0.52));
     var irz = typeof innerRatioZ === 'number' ? innerRatioZ : (shapeType === 'rect' ? 0.82 : (shapeType === 'capsule' ? 0.80 : 0.52));
     var denomX = Math.max(0.01, 1.0 - irx);
-    var denomZ = Math.max(0.01, 1.0 - irz);
     var capScaleY = 1.0 / Math.max(0.05, 1.0 - irz);
+    var denomZ = Math.max(0.01, 1.0 - irz);
     var invMax = 2.0 / 255.0;
     var p = 0;
 
@@ -1342,8 +2062,40 @@
     return tex;
   }
 
+  function generateTreeDappleShadowTexture(THREE) {
+    ensureLuts();
+    var size = 256;
+    var surf = allocSurface(size, size, 0);
+    var d = surf.i32;
+    var p = 0;
+    for (var y = 0; y < size; y++) {
+      var v = y / 255.0;
+      var ny = v * 2.0 - 1.0;
+      for (var x = 0; x < size; x++, p++) {
+        var u = x / 255.0;
+        var nx = u * 2.0 - 1.0;
+        var crownSpread = v < 0.65 ? (1.0 - Math.pow((0.35 - v) * 1.5, 2) * 0.6) : (0.38 + (1.0 - v) * 1.6);
+        var rx = nx / Math.max(0.22, crownSpread);
+        var rad = Math.sqrt(rx * rx + ny * ny);
+        if (rad >= 1.0) {
+          d[p] = 0;
+          continue;
+        }
+        var f1 = sampleFbm(u * 2.4 + 0.17, v * 2.1 + 0.31);
+        var f2 = sampleFbm(u * 5.3 + 0.61, v * 4.7 + 0.19);
+        var dapple = f1 * 0.55 + f2 * 0.45;
+        var trunkBand = (v > 0.55 && Math.abs(nx) < 0.18) ? (1.0 - Math.abs(nx) / 0.18) * 0.85 : 0.0;
+        var canopyMask = (dapple > 0.42) ? Math.min(1.0, (dapple - 0.36) * 2.3) : 0.12;
+        var falloff = (1.0 - rad) * Math.sqrt(1.0 - rad);
+        var alpha = Math.min(1.0, Math.max(trunkBand * falloff, canopyMask * falloff * (0.48 + 0.52 * (1.0 - v * 0.35))));
+        d[p] = packRgba(12, 18, 10, (alpha * 215.0) | 0);
+      }
+    }
+    return commitSurface(THREE, surf, false, 1, 1, true);
+  }
+
   // -------------------------------------------------------------------------
-  // 全マテリアルセット一括生成（250ms以内・室内外異種流用ゼロ）
+  // 全マテリアルセット一括生成（350ms以内・室内外異種流用ゼロ）
   // -------------------------------------------------------------------------
   function createAllMaterialSets(THREE) {
     var floorMaps = generateFloorStoneTextures(THREE);
@@ -1351,12 +2103,12 @@
     var deskWoodPlanks = plankMapSets.map(function (pm) {
       return new THREE.MeshStandardMaterial({
         map: pm.map,
-        bumpMap: pm.bumpMap,
-        bumpScale: 0.024,
+        normalMap: pm.normalMap,
+        normalScale: new THREE.Vector2(0.42, 0.42),
         roughnessMap: pm.roughnessMap,
-        roughness: 0.44,
+        roughness: 0.52,
         metalness: 0.02,
-        envMapIntensity: 0.72
+        envMapIntensity: 0.78
       });
     });
 
@@ -1374,17 +2126,23 @@
     var windowGlassMaps = generateWindowGlassTextures(THREE);
     var ceramicPotMaps = generateCeramicPotTextures(THREE);
     var rulerMaps = generateWoodenRulerTextures(THREE);
+    var pottingSoilMaps = generatePottingSoilTextures(THREE);
+    var pebbleGravelMaps = generatePebbleGravelTextures(THREE);
+    var glassCausticTex = generateGlassCausticTexture(THREE);
 
     var brickSets = generateBothBrickSets(THREE);
     var plasterMaps = generatePlasterWallTextures(THREE);
     var grassMaps = generateGrassFoliageTextures(THREE);
     var treeBarkMaps = generateTreeBarkTextures(THREE);
     var foliageSets = generateBothFoliageLeafSets(THREE);
+    var alphaBoughSets = generateAlphaFoliageBoughTextures(THREE);
+    var grassTuftSets = generateGrassTuftAlphaTexture(THREE);
     var gardenRockMaps = generateGardenRockTextures(THREE);
 
     var aoRoundTex = generateContactAOTexture(THREE, 'round', 0.52, 0.52);
     var aoRectTex = generateContactAOTexture(THREE, 'rect', 0.82, 0.82);
     var aoCapsuleTex = generateContactAOTexture(THREE, 'capsule', 0.36, 0.80);
+    var dappleShadowTex = generateTreeDappleShadowTexture(THREE);
     var skyTex = generateSkyGradientTexture(THREE);
 
     var coloredHexes = [0x2454A4, 0xE29C24, 0xC8382B, 0x3C8846, 0x6E4998, 0xB67C32, 0x3B92B8];
@@ -1394,21 +2152,36 @@
         bumpMap: lacquerSets.player.bumpMap,
         bumpScale: 0.004,
         roughnessMap: lacquerSets.player.roughnessMap,
-        roughness: 0.22,
+        roughness: 0.20,
         metalness: 0.04,
         envMapIntensity: 1.15
+      });
+    });
+    var coloredWaxLeadMaterials = coloredHexes.map(function (hex) {
+      return new THREE.MeshStandardMaterial({
+        color: hex,
+        bumpMap: graphiteSets.player.bumpMap,
+        bumpScale: 0.010,
+        roughness: 0.56,
+        metalness: 0.0,
+        envMapIntensity: 0.30
       });
     });
 
     var materials = {
       floorStone: new THREE.MeshStandardMaterial({
-        map: floorMaps.map, bumpMap: floorMaps.bumpMap, bumpScale: 0.028,
+        map: floorMaps.map, normalMap: floorMaps.normalMap, normalScale: new THREE.Vector2(0.45, 0.45),
         roughnessMap: floorMaps.roughnessMap, roughness: 0.78, metalness: 0.04, envMapIntensity: 0.38
       }),
       deskWood: deskWoodPlanks[0],
       deskWoodPlanks: deskWoodPlanks,
       deskGrooveDark: new THREE.MeshStandardMaterial({
-        map: plankMapSets[1].map, color: 0x382012, roughness: 0.92, metalness: 0.0, envMapIntensity: 0.12
+        map: plankMapSets[0].map, normalMap: plankMapSets[0].normalMap, normalScale: new THREE.Vector2(0.35, 0.35),
+        color: 0x3B2213, roughness: 0.72, metalness: 0.0, envMapIntensity: 0.24
+      }),
+      deskUnderDark: new THREE.MeshStandardMaterial({
+        map: plankMapSets[1].map, normalMap: plankMapSets[1].normalMap, normalScale: new THREE.Vector2(0.35, 0.35),
+        color: 0x5E3E26, roughness: 0.68, metalness: 0.0, envMapIntensity: 0.22
       }),
       cedarCone: new THREE.MeshStandardMaterial({
         map: cedarMaps.map, bumpMap: cedarMaps.bumpMap, bumpScale: 0.032,
@@ -1427,15 +2200,15 @@
         roughnessMap: lacquerSets.foe.roughnessMap, roughness: 0.19, metalness: 0.04, envMapIntensity: 1.20
       }),
       notebookPaper: new THREE.MeshStandardMaterial({
-        map: paperMaps.map, bumpMap: paperMaps.bumpMap, bumpScale: 0.030,
+        map: paperMaps.map, normalMap: paperMaps.normalMap, normalScale: new THREE.Vector2(0.24, 0.24),
         roughnessMap: paperMaps.roughnessMap, roughness: 0.92, metalness: 0.0, envMapIntensity: 0.22
       }),
       notebookPageEdge: new THREE.MeshStandardMaterial({
-        map: pageEdgeMaps.map, bumpMap: pageEdgeMaps.bumpMap, bumpScale: 0.038,
+        map: pageEdgeMaps.map, normalMap: pageEdgeMaps.normalMap, normalScale: new THREE.Vector2(0.45, 0.45),
         roughnessMap: pageEdgeMaps.roughnessMap, roughness: 0.94, metalness: 0.0, envMapIntensity: 0.20
       }),
       brickWall: new THREE.MeshStandardMaterial({
-        map: brickSets.wall.map, bumpMap: brickSets.wall.bumpMap, bumpScale: 0.055,
+        map: brickSets.wall.map, normalMap: brickSets.wall.normalMap, normalScale: new THREE.Vector2(0.55, 0.55),
         roughnessMap: brickSets.wall.roughnessMap, roughness: 0.86, metalness: 0.02, envMapIntensity: 0.22
       }),
       plasterWall: new THREE.MeshStandardMaterial({
@@ -1443,45 +2216,68 @@
         roughnessMap: plasterMaps.roughnessMap, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.20
       }),
       walkwayBrick: new THREE.MeshStandardMaterial({
-        map: brickSets.walkway.map, bumpMap: brickSets.walkway.bumpMap, bumpScale: 0.050,
+        map: brickSets.walkway.map, normalMap: brickSets.walkway.normalMap, normalScale: new THREE.Vector2(0.55, 0.55),
         roughnessMap: brickSets.walkway.roughnessMap, roughness: 0.86, metalness: 0.02, envMapIntensity: 0.24
       }),
       courtyardGrass: new THREE.MeshStandardMaterial({
-        map: grassMaps.map, bumpMap: grassMaps.bumpMap, bumpScale: 0.075,
+        map: grassMaps.map, normalMap: grassMaps.normalMap, normalScale: new THREE.Vector2(0.50, 0.50),
         roughnessMap: grassMaps.roughnessMap, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.24
       }),
+      pottingSoil: new THREE.MeshStandardMaterial({
+        map: pottingSoilMaps.map, normalMap: pottingSoilMaps.normalMap, normalScale: new THREE.Vector2(0.48, 0.48),
+        roughnessMap: pottingSoilMaps.roughnessMap, roughness: 0.95, metalness: 0.0, envMapIntensity: 0.14
+      }),
+      pebbleGravel: new THREE.MeshStandardMaterial({
+        map: pebbleGravelMaps.map, normalMap: pebbleGravelMaps.normalMap, normalScale: new THREE.Vector2(0.62, 0.62),
+        roughnessMap: pebbleGravelMaps.roughnessMap, roughness: 0.84, metalness: 0.02, envMapIntensity: 0.22
+      }),
       treeBark: new THREE.MeshStandardMaterial({
-        map: treeBarkMaps.map, bumpMap: treeBarkMaps.bumpMap, bumpScale: 0.085,
+        map: treeBarkMaps.map, normalMap: treeBarkMaps.normalMap, normalScale: new THREE.Vector2(0.75, 0.75),
         roughnessMap: treeBarkMaps.roughnessMap, roughness: 0.93, metalness: 0.0, envMapIntensity: 0.18
       }),
       foliageLeaf: new THREE.MeshStandardMaterial({
-        map: foliageSets.standard.map, bumpMap: foliageSets.standard.bumpMap, bumpScale: 0.065,
-        roughnessMap: foliageSets.standard.roughnessMap, roughness: 0.58, metalness: 0.0, envMapIntensity: 0.45,
+        map: foliageSets.standard.map, normalMap: foliageSets.standard.normalMap, normalScale: new THREE.Vector2(0.38, 0.38),
+        roughnessMap: foliageSets.standard.roughnessMap, roughness: 0.52, metalness: 0.0, envMapIntensity: 0.45,
         side: THREE.DoubleSide
       }),
       foliageLeafInstBase: new THREE.MeshStandardMaterial({
-        map: foliageSets.instanced.map, bumpMap: foliageSets.instanced.bumpMap, bumpScale: 0.065,
-        roughnessMap: foliageSets.instanced.roughnessMap, roughness: 0.58, metalness: 0.0, envMapIntensity: 0.45
+        map: foliageSets.instanced.map, normalMap: foliageSets.instanced.normalMap, normalScale: new THREE.Vector2(0.38, 0.38),
+        roughnessMap: foliageSets.instanced.roughnessMap, roughness: 0.54, metalness: 0.0, envMapIntensity: 0.45
+      }),
+      foliageBoughSun: new THREE.MeshStandardMaterial({
+        map: alphaBoughSets.sun.map, normalMap: alphaBoughSets.sun.normalMap, normalScale: new THREE.Vector2(0.38, 0.38),
+        roughnessMap: alphaBoughSets.sun.roughnessMap, roughness: 0.52, metalness: 0.0, envMapIntensity: 0.48,
+        alphaTest: 0.44, transparent: false, side: THREE.DoubleSide
+      }),
+      foliageBoughShade: new THREE.MeshStandardMaterial({
+        map: alphaBoughSets.shade.map, normalMap: alphaBoughSets.shade.normalMap, normalScale: new THREE.Vector2(0.38, 0.38),
+        roughnessMap: alphaBoughSets.shade.roughnessMap, roughness: 0.56, metalness: 0.0, envMapIntensity: 0.40,
+        alphaTest: 0.44, transparent: false, side: THREE.DoubleSide
+      }),
+      grassTuftAlpha: new THREE.MeshStandardMaterial({
+        map: grassTuftSets.map, normalMap: grassTuftSets.normalMap, normalScale: new THREE.Vector2(0.32, 0.32),
+        roughness: 0.68, metalness: 0.0, envMapIntensity: 0.34,
+        alphaTest: 0.42, transparent: false, side: THREE.DoubleSide
       }),
       gardenRock: new THREE.MeshStandardMaterial({
-        map: gardenRockMaps.map, bumpMap: gardenRockMaps.bumpMap, bumpScale: 0.060,
+        map: gardenRockMaps.map, normalMap: gardenRockMaps.normalMap, normalScale: new THREE.Vector2(0.55, 0.55),
         roughnessMap: gardenRockMaps.roughnessMap, roughness: 0.86, metalness: 0.02, envMapIntensity: 0.24
       }),
       notebookCoverCloth: new THREE.MeshStandardMaterial({
-        map: clothSets.cover.map, bumpMap: clothSets.cover.bumpMap, bumpScale: 0.024,
+        map: clothSets.cover.map, normalMap: clothSets.cover.normalMap, normalScale: new THREE.Vector2(0.32, 0.32),
         roughnessMap: clothSets.cover.roughnessMap, roughness: 0.84, metalness: 0.02, envMapIntensity: 0.28
       }),
       penPouchCloth: new THREE.MeshStandardMaterial({
-        map: clothSets.pouch.map, bumpMap: clothSets.pouch.bumpMap, bumpScale: 0.030,
+        map: clothSets.pouch.map, normalMap: clothSets.pouch.normalMap, normalScale: new THREE.Vector2(0.32, 0.32),
         roughnessMap: clothSets.pouch.roughnessMap, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.24
       }),
       pouchLiningCloth: new THREE.MeshStandardMaterial({
-        map: clothSets.lining.map, bumpMap: clothSets.lining.bumpMap, bumpScale: 0.020,
+        map: clothSets.lining.map, normalMap: clothSets.lining.normalMap, normalScale: new THREE.Vector2(0.32, 0.32),
         roughnessMap: clothSets.lining.roughnessMap, roughness: 0.94, metalness: 0.0, envMapIntensity: 0.08,
         side: THREE.DoubleSide
       }),
       curtainFabric: new THREE.MeshStandardMaterial({
-        map: clothSets.curtain.map, bumpMap: clothSets.curtain.bumpMap, bumpScale: 0.022,
+        map: clothSets.curtain.map, normalMap: clothSets.curtain.normalMap, normalScale: new THREE.Vector2(0.32, 0.32),
         roughnessMap: clothSets.curtain.roughnessMap, roughness: 0.86, metalness: 0.0,
         emissive: new THREE.Color(0xFFE3B8), emissiveIntensity: 0.12,
         envMapIntensity: 0.24, side: THREE.DoubleSide
@@ -1504,6 +2300,10 @@
         roughnessMap: metalSets.brass.roughnessMap, metalnessMap: metalSets.brass.metalnessMap,
         roughness: 0.22, metalness: 0.90, envMapIntensity: 1.35
       }),
+      castIronMetal: new THREE.MeshStandardMaterial({
+        map: metalSets.silver.map, bumpMap: metalSets.silver.bumpMap, bumpScale: 0.012,
+        color: 0x262A2F, roughness: 0.48, metalness: 0.72, envMapIntensity: 0.75
+      }),
       rinseGlassCup: new THREE.MeshStandardMaterial({
         color: 0xDCF0F7, bumpMap: windowGlassMaps.bumpMap, bumpScale: 0.004,
         roughnessMap: windowGlassMaps.roughnessMap,
@@ -1515,13 +2315,17 @@
         roughnessMap: waterMaps.roughnessMap, roughness: 0.05, metalness: 0.08,
         envMapIntensity: 1.50, transparent: true, opacity: 0.78
       }),
+      wetBrushBristle: new THREE.MeshStandardMaterial({
+        map: clothSets.cover.map, color: 0x16383E,
+        roughness: 0.24, metalness: 0.06, envMapIntensity: 0.90
+      }),
       windowGlass: new THREE.MeshStandardMaterial({
         map: windowGlassMaps.map, roughnessMap: windowGlassMaps.roughnessMap,
         color: 0xE6F2FA, transparent: true, opacity: 0.13, roughness: 0.07, metalness: 0.10,
         envMapIntensity: 1.45, depthWrite: false
       }),
       ceramicPot: new THREE.MeshStandardMaterial({
-        map: ceramicPotMaps.map, bumpMap: ceramicPotMaps.bumpMap, bumpScale: 0.040,
+        map: ceramicPotMaps.map, normalMap: ceramicPotMaps.normalMap, normalScale: new THREE.Vector2(0.45, 0.45),
         roughnessMap: ceramicPotMaps.roughnessMap, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.22
       }),
       rulerWood: new THREE.MeshStandardMaterial({
@@ -1529,6 +2333,7 @@
         roughnessMap: rulerMaps.roughnessMap, roughness: 0.52, metalness: 0.02, envMapIntensity: 0.50
       }),
       coloredPencilMaterials: coloredPencilMaterials,
+      coloredWaxLeadMaterials: coloredWaxLeadMaterials,
       eraserRubber: new THREE.MeshStandardMaterial({
         map: rubberSets.eraser.map, bumpMap: rubberSets.eraser.bumpMap, bumpScale: 0.022,
         roughnessMap: rubberSets.eraser.roughnessMap, roughness: 0.68, metalness: 0.0,
@@ -1563,10 +2368,24 @@
         roughness: 0.22, metalness: 0.58, envMapIntensity: 1.15
       }),
       distantBuildingWall: new THREE.MeshStandardMaterial({
-        map: plasterMaps.map, color: 0x9E968C, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.18
+        map: plasterMaps.map, color: 0xA89F92, roughness: 0.86, metalness: 0.0, envMapIntensity: 0.20
+      }),
+      distantBuildingTrim: new THREE.MeshStandardMaterial({
+        map: plasterMaps.map, color: 0xCBC2B4, roughness: 0.80, metalness: 0.0, envMapIntensity: 0.22
+      }),
+      distantBuildingWindow: new THREE.MeshStandardMaterial({
+        color: 0x24303C, roughness: 0.18, metalness: 0.24, envMapIntensity: 0.85
       }),
       distantBuildingRoof: new THREE.MeshStandardMaterial({
-        map: gardenRockMaps.map, color: 0x566070, roughness: 0.76, metalness: 0.06, envMapIntensity: 0.25
+        map: gardenRockMaps.map, normalMap: gardenRockMaps.normalMap, normalScale: new THREE.Vector2(0.30, 0.30),
+        color: 0x525C6C, roughness: 0.74, metalness: 0.06, envMapIntensity: 0.26
+      }),
+      distantEaveShadow: new THREE.MeshStandardMaterial({
+        color: 0x2B241E, roughness: 0.94, metalness: 0.0, envMapIntensity: 0.08
+      }),
+      midForestRidge: new THREE.MeshStandardMaterial({
+        map: foliageSets.standard.map, normalMap: foliageSets.standard.normalMap, normalScale: new THREE.Vector2(0.28, 0.28),
+        color: 0x456247, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.18
       }),
       distantHillRidge: new THREE.MeshStandardMaterial({
         map: foliageSets.standard.map, color: 0x5E7A64, roughness: 0.90, metalness: 0.0, envMapIntensity: 0.16
@@ -1574,17 +2393,31 @@
       skyDome: new THREE.MeshBasicMaterial({
         map: skyTex, side: THREE.BackSide, fog: false
       }),
+      glassCaustic: new THREE.MeshBasicMaterial({
+        map: glassCausticTex, transparent: true, opacity: 0.26,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+        toneMapped: false, fog: false
+      }),
+      treeDappleShadow: new THREE.MeshBasicMaterial({
+        map: dappleShadowTex, transparent: true, depthWrite: false, opacity: 0.48,
+        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+        toneMapped: false, fog: false
+      }),
       contactAORound: new THREE.MeshBasicMaterial({
         map: aoRoundTex, transparent: true, depthWrite: false, opacity: 0.82,
-        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, toneMapped: false
+        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+        toneMapped: false, fog: false
       }),
       contactAORect: new THREE.MeshBasicMaterial({
         map: aoRectTex, transparent: true, depthWrite: false, opacity: 0.86,
-        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, toneMapped: false
+        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+        toneMapped: false, fog: false
       }),
       contactAOCapsule: new THREE.MeshBasicMaterial({
         map: aoCapsuleTex, transparent: true, depthWrite: false, opacity: 0.84,
-        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, toneMapped: false
+        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+        toneMapped: false, fog: false
       })
     };
 
@@ -1595,7 +2428,9 @@
   }
 
   return {
+    buildNormalMapFromHeight: buildNormalMapFromHeight,
     generateFloorStoneTextures: generateFloorStoneTextures,
+    generateDeskWoodPlankSet: generateDeskWoodPlankSet,
     generateWoodGrainTextures: generateWoodGrainTextures,
     generateNotebookPaperTextures: generateNotebookPaperTextures,
     generateNotebookPageEdgeTextures: generateNotebookPageEdgeTextures,
@@ -1604,6 +2439,11 @@
     generateBrickWallTextures: generateBrickWallTextures,
     generateGrassFoliageTextures: generateGrassFoliageTextures,
     generateTreeBarkTextures: generateTreeBarkTextures,
+    generateAlphaFoliageBoughTextures: generateAlphaFoliageBoughTextures,
+    generateGrassTuftAlphaTexture: generateGrassTuftAlphaTexture,
+    generatePottingSoilTextures: generatePottingSoilTextures,
+    generatePebbleGravelTextures: generatePebbleGravelTextures,
+    generateGlassCausticTexture: generateGlassCausticTexture,
     generateFoliageLeafTextures: generateFoliageLeafTextures,
     generateGardenRockTextures: generateGardenRockTextures,
     generateWovenClothTextures: generateWovenClothTextures,
@@ -1616,6 +2456,7 @@
     generateGraphiteLeadTextures: generateGraphiteLeadTextures,
     generateSkyGradientTexture: generateSkyGradientTexture,
     generateContactAOTexture: generateContactAOTexture,
+    generateTreeDappleShadowTexture: generateTreeDappleShadowTexture,
     createAllMaterialSets: createAllMaterialSets
   };
 });
