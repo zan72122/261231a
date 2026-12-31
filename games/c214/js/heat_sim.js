@@ -45,7 +45,7 @@
       ny: 26,
       worldWidth: 1.24,
       worldHeight: 0.92,
-      orientation: 'horizontal', // 1. 小さなシーツ（木製アイロン台上）
+      orientation: 'horizontal', // 1. 小さなシーツ（キルティング布張りアイロン台上）
       ironRadiusUV: 0.155,
       wrinkleAmp: 0.048,
       wrinkleFreq: 2.2,
@@ -201,6 +201,14 @@
     this.bunchedWaveMass = 0;
 
     var seed = 101 + idx * 73;
+    // 水平布用の4本の異方性折れ尾根パラメータ（長辺・斜め方向に走る立体的な布折れ構造）
+    var ridgeAxes = [
+      { ax: 2.25, ay: 0.78, ph: 0.42 + idx * 0.85, w: 0.36 },
+      { ax: -1.65, ay: 2.35, ph: 1.80 + idx * 1.15, w: 0.32 },
+      { ax: 3.10, ay: -1.42, ph: 2.95 + idx * 0.65, w: 0.27 },
+      { ax: 0.74, ay: 2.85, ph: 4.15 + idx * 1.25, w: 0.23 }
+    ];
+
     for (var j = 0; j < cfg.ny; j++) {
       var v = j / (cfg.ny - 1);
       for (var i = 0; i < cfg.nx; i++) {
@@ -209,22 +217,52 @@
 
         var h = 0;
         if (cfg.orientation === 'vertical') {
-          var pleat = Math.sin(u * Math.PI * 5.0 + 0.4 * Math.sin(v * Math.PI * 2.0)) * 0.55;
-          var wave1 = (valueNoise2D(u * cfg.wrinkleFreq * 1.4, v * cfg.wrinkleFreq * 2.0, seed) - 0.5) * 1.7;
-          var wave2 = Math.sin((u * 2.5 + v * 3.2) * Math.PI) * 0.38;
-          var topPin = smoothstep(0.0, 0.14, v);
-          h = (pleat * 0.42 + wave1 * 0.78 + wave2 * 0.35) * cfg.wrinkleAmp * (0.35 + 0.65 * topPin);
-        } else {
-          var n1 = (valueNoise2D(u * cfg.wrinkleFreq * 1.6, v * cfg.wrinkleFreq * 1.6, seed) - 0.5) * 2.0;
-          var n2 = (valueNoise2D(u * cfg.wrinkleFreq * 3.3 + 4.1, v * cfg.wrinkleFreq * 3.1 + 1.7, seed + 19) - 0.5) * 1.1;
-          var ridge = Math.sin((u * 2.1 - v * 1.7) * Math.PI) * 0.42 + Math.cos((u * 1.4 + v * 2.3) * Math.PI) * 0.32;
-          var edgeTaper = 0.55 + 0.45 * Math.sin(u * Math.PI) * Math.sin(v * Math.PI);
-          h = (n1 * 0.62 + n2 * 0.36 + ridge * 0.45) * cfg.wrinkleAmp * edgeTaper;
-        }
+          // 24個のカーテンリング周期に呼応する12山の縦プリーツ波＋横方向のたたみジワ尾根3本
+          var sway = (valueNoise2D(u * 2.4, v * 2.2, seed + 11) - 0.5) * 0.36;
+          var pleat12 = Math.cos((u * 24.0 + sway * 0.80) * Math.PI);
+          var headerPinch = 0.76 + 0.24 * smoothstep(0.0, 0.15, v);
+          var bottomFlare = 0.60 + 0.40 * smoothstep(0.08, 1.0, v);
+          var pleatWave = (0.28 + 0.44 * pleat12) * headerPinch * bottomFlare;
 
-        if (Math.abs(h) < cfg.wrinkleAmp * 0.18) {
-          var sign = ((i + j) % 2 === 0) ? 1 : -1;
-          h += sign * cfg.wrinkleAmp * 0.22 * (0.5 + 0.5 * Math.sin((u + v) * Math.PI * 3));
+          var fold1 = Math.exp(-Math.pow((v - 0.31 + sway * 0.06) / 0.075, 2)) * 0.34;
+          var fold2 = Math.exp(-Math.pow((v - 0.62 - sway * 0.05) / 0.085, 2)) * 0.31;
+          var fold3 = Math.exp(-Math.pow((v - 0.84 + sway * 0.04) / 0.070, 2)) * 0.25;
+
+          var billowV = valueNoise2D(u * cfg.wrinkleFreq * 1.35, v * cfg.wrinkleFreq * 1.45, seed + 29);
+          var rawV = (pleatWave * 0.74 + (fold1 + fold2 + fold3) + (billowV - 0.35) * 0.38) * cfg.wrinkleAmp;
+          if (Math.abs(rawV) < 0.0112) {
+            rawV = (rawV >= 0 ? 1 : -1) * (0.0112 + 0.0035 * billowV);
+          }
+          h = clamp(rawV, -0.024, 0.062);
+        } else {
+          // 水平布（Stage 0 / Stage 1）：台面に接する平坦気味の谷と方向性のある折れ尾根（0.0 <= h <= wrinkleAmp * 1.05）
+          var warpNoise = valueNoise2D(u * cfg.wrinkleFreq * 1.15, v * cfg.wrinkleFreq * 1.15, seed) - 0.5;
+          var warpNoise2 = valueNoise2D(u * cfg.wrinkleFreq * 2.15 + 5.3, v * cfg.wrinkleFreq * 2.0 + 2.7, seed + 17) - 0.5;
+
+          var ridgePeak = 0;
+          var ridgeBlend = 0;
+          for (var r = 0; r < 4; r++) {
+            var ra = ridgeAxes[r];
+            var phase = (u * ra.ax + v * ra.ay) * Math.PI + ra.ph + warpNoise * 2.2 + warpNoise2 * 0.85;
+            var ridgeN = Math.pow(0.5 + 0.5 * Math.cos(phase), 2.2);
+            ridgeBlend += ridgeN * ra.w;
+            if (ridgeN > ridgePeak) ridgePeak = ridgeN;
+          }
+
+          // 2オクターブの緩やかな布うねり
+          var billow1 = valueNoise2D(u * cfg.wrinkleFreq * 1.5 + 1.3, v * cfg.wrinkleFreq * 1.3 + 0.9, seed + 37);
+          var billow2 = valueNoise2D(u * cfg.wrinkleFreq * 2.9 + 7.1, v * cfg.wrinkleFreq * 2.6 + 4.2, seed + 53);
+          var billow = billow1 * 0.68 + billow2 * 0.32;
+
+          // 四隅のみ緩やかに減衰
+          var cornerDistX = Math.min(u, 1 - u);
+          var cornerDistY = Math.min(v, 1 - v);
+          var cornerDiag = Math.sqrt(cornerDistX * cornerDistX + cornerDistY * cornerDistY);
+          var cornerTaper = 0.72 + 0.28 * smoothstep(0.0, 0.22, cornerDiag);
+
+          // 谷は台面近く(0.08..0.18*wrinkleAmp)まで落ち着き、折れ尾根は高く(〜0.96*wrinkleAmp)立ち上がるコントラスト波形
+          var normH = (0.065 + ridgeBlend * 0.44 + ridgePeak * 0.31 + billow * 0.26) * cornerTaper;
+          h = clamp(normH, 0.0, 1.05) * cfg.wrinkleAmp;
         }
 
         this.height[k] = h;
@@ -303,7 +341,7 @@
       this.isPressing = false;
       this.ironSpeed = 0;
       this.stationaryDwell = 0;
-    this.bunchedWaveMass = 0;
+      this.bunchedWaveMass = 0;
       this.stateId = STATE_IDS.MISS_OFF_CLOTH;
       this._syncStructuralAndActionState();
       this.stepPhysics(dt, null);
@@ -399,7 +437,7 @@
       this.overheatedCellCount = 0;
       this.jammedCellCount = 0;
       this.stationaryDwell = 0;
-    this.bunchedWaveMass = 0;
+      this.bunchedWaveMass = 0;
       this.stateId = STATE_IDS.ACTIVE_IRONING;
       this._recomputeMetrics();
       this._syncStructuralAndActionState();
@@ -877,7 +915,7 @@
       inputDescription: 'onCloth=true, u=0.50, v=0.50, du=0.0, dv=0.0 (speed=0.0m/s 静止連続押下)',
       conditionExpr: 'speed < 0.04 && stationaryDwell >= 1.65 && nextTemp[k] >= 1.0 && moisture[k] < 0.08 -> overheatedCellCount > 0',
       reachedStateId: snap2.stateId,
-      structuralChange: 'safetyValvePopped=true, scorchHaloVisible=true, ironStatus=SAFETY_LOCKED, canDragCloth=false (水差しタップのみ有効)'
+      structuralChange: 'safetyValvePopped=true, scorchHaloVisible=true, ironStatus=SAFETY_LOCKED, canDragCloth=false (霧吹きタップのみ有効)'
     });
 
     // ケース3（高速逆方向入力 speed ≈ 2.48 m/s の外縁→中央への急激な押し込み）：目標不成立状態② STATE_CREASE_JAM_BREAKDOWN
@@ -902,9 +940,9 @@
     }
     results.push({
       inputDescription: 'onCloth=true, u:0.96->0.56, du=-0.04, dt=0.02s (speed=2.48m/s, inwardDot=+1.0 外縁から中央へ高速逆走)',
-      conditionExpr: 'speed > 1.85 && inwardDot > 0.55 && abs(nextHeight[k]) >= wrinkleAmp * 1.35 -> jammedCellCount > 0',
+      conditionExpr: 'speed > 1.85 && inwardDot > 0.55 && abs(nextHeight[k]) >= wrinkleAmp * 1.32 -> jammedCellCount > 0',
       reachedStateId: snap3.stateId,
-      structuralChange: 'creaseRidgeMeshActive=true, ironStatus=CREASE_BLOCKED, 二重折れジワ尾根メッシュ隆起（スチームタップまで平滑化不可）'
+      structuralChange: 'creaseRidgeMeshActive=true, ironStatus=CREASE_BLOCKED, 布頂点の二重折れピンチ尾根隆起（スチームタップまで平滑化不可）'
     });
 
     return {
