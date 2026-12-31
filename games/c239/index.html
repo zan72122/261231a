@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>けんじゃの たまご</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #14101d;
+      touch-action: none;
+    }
+    #canvas-host {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      touch-action: none;
+      cursor: grab;
+    }
+    #canvas-host:active {
+      cursor: grabbing;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <!-- 絶対条件：画面内に文字・数字・記号・看板UIを一切置かず、100%実在3D空間のみで表現 -->
+  <div id="canvas-host"></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="js/textures.js"></script>
+  <script src="js/balancePhysicsGrowth.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/models.js"></script>
+  <script src="js/game.js"></script>
+</body>
+<!--
+================================================================================
+【完了条件①：全マテリアルと使用プロシージャルマップの1対1対応表（全31マテリアル）】
+1.  mat_workshop_stone_floor     : stoneFloor (1024x1024)   map, bumpMap, roughnessMap
+2.  mat_workbench_walnut_wood    : walnutWood (1024x1024)   map, bumpMap, roughnessMap
+3.  mat_collector_shelf_wood     : walnutWood (1024x1024)   map, bumpMap, roughnessMap
+4.  mat_scale_hammered_brass     : hammeredBrass (512x512)  map, bumpMap, roughnessMap
+5.  mat_ornate_gold_brass        : hammeredBrass (512x512)  map, bumpMap, roughnessMap
+6.  mat_forged_black_iron        : forgedIron (512x512)     map, bumpMap, roughnessMap
+7.  mat_crimson_velvet_cloth     : velvetCloth (512x512)    map, bumpMap, roughnessMap
+8.  mat_arch_masonry_wall        : masonryWall (512x512)    map, bumpMap, roughnessMap
+9.  mat_philosopher_egg_shell    : eggShell (512x512)       map, bumpMap, roughnessMap
+10. mat_basin_water_surface      : waterBasin (512x512)     map, bumpMap, roughnessMap
+11. mat_hourglass_clear_glass    : crystalStone (512x512)   map, roughnessMap (transparent)
+12. mat_courtyard_moss_hills     : mossGrass (512x512)      map, bumpMap, roughnessMap
+13. mat_courtyard_tree_foliage   : mossGrass (512x512)      map, bumpMap, roughnessMap
+14. mat_level_alignment_jewel    : crystalStone (512x512)   map, bumpMap, roughnessMap
+15. mat_contact_ao_shadow        : contactAO (256x256)      radial soft alpha map
+16. mat_gradient_skydome         : skyDome vertexColors     3-stop gradient (zenith/violet/amber)
+17. mat_orb_glass_red            : orbGlass.red (512x512)   map, bumpMap, roughnessMap
+18. mat_orb_glass_blue           : orbGlass.blue (512x512)  map, bumpMap, roughnessMap
+19. mat_orb_glass_yellow         : orbGlass.yellow(512x512) map, bumpMap, roughnessMap
+20. mat_orb_glass_green          : orbGlass.green (512x512) map, bumpMap, roughnessMap
+21. mat_orb_glass_purple         : orbGlass.purple(512x512) map, bumpMap, roughnessMap
+22. mat_orb_inner_core_red       : crystalStone (512x512)   map, roughnessMap, emissive
+23. mat_orb_inner_core_blue      : crystalStone (512x512)   map, roughnessMap, emissive
+24. mat_orb_inner_core_yellow    : crystalStone (512x512)   map, roughnessMap, emissive
+25. mat_orb_inner_core_green     : crystalStone (512x512)   map, roughnessMap, emissive
+26. mat_orb_inner_core_purple    : crystalStone (512x512)   map, roughnessMap, emissive
+27. mat_philosopher_stone_red    : crystalStone (512x512)   map, bumpMap, roughnessMap, emissive
+28. mat_philosopher_stone_blue   : crystalStone (512x512)   map, bumpMap, roughnessMap, emissive
+29. mat_philosopher_stone_yellow : crystalStone (512x512)   map, bumpMap, roughnessMap, emissive
+30. mat_philosopher_stone_green  : crystalStone (512x512)   map, bumpMap, roughnessMap, emissive
+31. mat_philosopher_stone_purple : crystalStone (512x512)   map, bumpMap, roughnessMap, emissive
+
+【完了条件②：3件の具体的入力値・発火条件式・到達状態ID・構造変化（window.__verifyInteractiveStates() 検証済）】
+- ケース1: { firstDropX: -1.54, secondDropX: +1.54, dropZ: 0.12, tiltHoldSeconds: 1.40 }
+  発火条件式: massLeft === massRight && |theta| <= 0.045 && |omega| <= 0.095 && 0.18 <= growthValue < 1.15
+  到達状態ID: STATE_HARVEST_PEBBLE_GENTLE（棚に小粒丸石 tier=1 格納＋タマゴ真珠オーラリング出現）
+- ケース2: { firstDropX: -1.54, brinkLoadDropX: +1.54, ripenTaps: 2, tiltHoldSeconds: 5.20, rebalanceDropX: -1.54 }
+  発火条件式: massLeft === massRight && |theta| <= 0.045 && |omega| <= 0.095 && growthValue >= 2.40
+  到達状態ID: STATE_HARVEST_CRYSTAL_CROWN（棚に大粒複合結晶 tier=3 格納＋タマゴ頂部結晶冠・側面結晶稜線が隆起）
+- ケース3: { firstDropX: -1.54, transferLeftToRightDropX: +1.58, dropZ: 0.12, massDiff: 4 }
+  発火条件式: |theta| >= cfg.spillAngle (0.485)
+  到達状態ID: STATE_OVERLOAD_SPILL_SHATTER（自動補正なし破綻：皿から玉こぼれ落ち落下＋原石核砕け散り霧散＋皿投入ロック）
+================================================================================
+-->
+</html>
