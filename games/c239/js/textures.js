@@ -1,11 +1,12 @@
 /**
  * js/textures.js
- * 実行時プロシージャルPBRテクスチャ＆Sobel法線マップ生成モジュール
- * （事前合成256^2/32^3周期FBM＋32bitパック書き込み＋1D三角関数LUTによる超高速版：<450ms）
+ * 実行時プロシージャルPBRテクスチャ＆Sobel法線マップ生成モジュール (v3 超高速・高密度・広ダイナミックレンジ版)
+ * （事前合成256^2/32^3周期FBM＋スクラッチバッファ再利用＋チェビシェフ多項式/LUT＋局所BBoxスタンプによる超高速生成：<480ms）
  * - ハイトフィールドからSobelフィルタで法線マップを生成する heightToNormalCanvas を実装
  * - 色玉5色を「吹きガラス・研磨ラピス鉱石・鍛金古金金属・半透光翡翠・紫水晶クリスタルガラス」の実在異素材へ分化
- * - 錬金作業机の4ゾーン（古木オーク板目・非反復金襴ベルベット敷布・水磨き黒粘板岩・黒檀スエード・蛇紋岩大理石・鍛金古銅）
- * - 天秤・飾り棚の多段階金属（古色鋳造青銅・旋盤磨き真鍮・鍛鉄黒鉄）、風化石灰岩、水面法線＋沈水石床、夕暮れ雲層を生成
+ * - 錬金作業机天板（2048x2048 不均等5枚板・虎斑・導管・生き節4箇所・実V溝・蜜蝋摩耗艶・試薬輪染み3箇所・コンパス細線）
+ * - 双翼キュリオ棚のダイヤモンド・タフティング深紅ダマスクビロード（512x512 repeat 3,3）
+ * - 金箔押し革装古書・非文字の幾何学天体図版羊皮紙・錫釉マヨリカ薬壺・遠景3D山岳岩肌・谷霧・二層雲を生成
  */
 (function (global) {
   'use strict';
@@ -19,14 +20,17 @@
       var sv = Math.sin((i / 2048.0) * 6.283185307179586);
       SIN_LUT[i] = sv;
       var r = 0.5 + 0.5 * sv;
-      RING_LUT[i] = Math.sqrt(r > 0.0 ? r : 0.0);
+      RING_LUT[i] = Math.pow(r > 0.0 ? r : 0.0, 0.42);
     }
   })();
+
   function fastSin01(turns) {
     return SIN_LUT[((turns * 2048.0) | 0) & 2047];
   }
+  function fastCos01(turns) {
+    return SIN_LUT[(((turns * 2048.0) | 0) + 512) & 2047];
+  }
 
-  // リトルエンディアン判定（Canvas ImageData への高速32bit一括書き込み用）
   var IS_LITTLE_ENDIAN = (function () {
     var b = new ArrayBuffer(4);
     new Uint32Array(b)[0] = 0x0a0b0c0d;
@@ -48,6 +52,15 @@
     return IS_LITTLE_ENDIAN
       ? (0xff000000 | (c << 16) | (c << 8) | c) >>> 0
       : ((c << 24) | (c << 16) | (c << 8) | 0xff) >>> 0;
+  }
+
+  // スクラッチハイトバッファのプール再利用（大容量TypedArrayのGC負荷をゼロ化）
+  var HEIGHT_POOL = {};
+  function getScratchHeight(len) {
+    if (!HEIGHT_POOL[len]) {
+      HEIGHT_POOL[len] = new Float32Array(len);
+    }
+    return HEIGHT_POOL[len];
   }
 
   function buildNoiseGrid(seed) {
@@ -81,7 +94,6 @@
     return a + (b - a) * sy;
   }
 
-  // 複数オクターブの周期FBMを256x256格子へ事前合成（1024x1024ループ内でのオクターブ反復を1回のバイリニア補間に短縮）
   function bakeFBM2D(seed, baseFreq, octaves) {
     var raw = buildNoiseGrid(seed);
     var baked = new Float32Array(GRID * GRID);
@@ -121,7 +133,20 @@
     return a + (b - a) * ty;
   }
 
-  // 3D球面サンプリング用の高速32^3周期ノイズ＆事前合成3D FBM（極のUV収束歪み防止）
+  // 1024px (shift=2) や 512px (shift=1) で 256x256 FBM を整数シフト補間する高速ヘルパー
+  function sample256Aligned1024(baked, x, y) {
+    var ix0 = (x >> 2) & 255;
+    var ix1 = (ix0 + 1) & 255;
+    var iy0 = (y >> 2) & 255;
+    var iy1 = (iy0 + 1) & 255;
+    var tx = (x & 3) * 0.25;
+    var ty = (y & 3) * 0.25;
+    var r0 = iy0 << 8, r1 = iy1 << 8;
+    var a = baked[r0 + ix0] + (baked[r0 + ix1] - baked[r0 + ix0]) * tx;
+    var b = baked[r1 + ix0] + (baked[r1 + ix1] - baked[r1 + ix0]) * tx;
+    return a + (b - a) * ty;
+  }
+
   var GRID3 = 32;
   var MASK3 = 31;
 
@@ -156,26 +181,24 @@
     var tx = px - ix;
     var ty = py - iy;
     var tz = pz - iz;
-    var sx = tx * tx * (3.0 - 2.0 * tx);
-    var sy = ty * ty * (3.0 - 2.0 * ty);
-    var sz = tz * tz * (3.0 - 2.0 * tz);
 
     var x0 = ix & MASK3, x1 = (ix + 1) & MASK3;
     var y0 = (iy & MASK3) << 5, y1 = ((iy + 1) & MASK3) << 5;
     var z0 = (iz & MASK3) << 10, z1 = ((iz + 1) & MASK3) << 10;
 
-    var c000 = grid3[z0 + y0 + x0], c100 = grid3[z0 + y0 + x1];
-    var c010 = grid3[z0 + y1 + x0], c110 = grid3[z0 + y1 + x1];
-    var c001 = grid3[z1 + y0 + x0], c101 = grid3[z1 + y0 + x1];
-    var c011 = grid3[z1 + y1 + x0], c111 = grid3[z1 + y1 + x1];
+    var z0y0 = z0 + y0, z0y1 = z0 + y1, z1y0 = z1 + y0, z1y1 = z1 + y1;
+    var c000 = grid3[z0y0 + x0];
+    var x00 = c000 + (grid3[z0y0 + x1] - c000) * tx;
+    var c010 = grid3[z0y1 + x0];
+    var x10 = c010 + (grid3[z0y1 + x1] - c010) * tx;
+    var c001 = grid3[z1y0 + x0];
+    var x01 = c001 + (grid3[z1y0 + x1] - c001) * tx;
+    var c011 = grid3[z1y1 + x0];
+    var x11 = c011 + (grid3[z1y1 + x1] - c011) * tx;
 
-    var x00 = c000 + (c100 - c000) * sx;
-    var x10 = c010 + (c110 - c010) * sx;
-    var x01 = c001 + (c101 - c001) * sx;
-    var x11 = c011 + (c111 - c011) * sx;
-    var y0v = x00 + (x10 - x00) * sy;
-    var y1v = x01 + (x11 - x01) * sy;
-    return y0v + (y1v - y0v) * sz;
+    var y0v = x00 + (x10 - x00) * ty;
+    var y1v = x01 + (x11 - x01) * ty;
+    return y0v + (y1v - y0v) * tz;
   }
 
   function bakeFBM3D(seed, octaves) {
@@ -263,10 +286,12 @@
         for (var x = 0; x < w; x++) {
           var xm = (x - 1) & wMask;
           var xp = (x + 1) & wMask;
-          var dX = (heightFloatArray[rPrev + xp] + 2.0 * heightFloatArray[rCurr + xp] + heightFloatArray[rNext + xp]) -
-                   (heightFloatArray[rPrev + xm] + 2.0 * heightFloatArray[rCurr + xm] + heightFloatArray[rNext + xm]);
-          var dY = (heightFloatArray[rNext + xm] + 2.0 * heightFloatArray[rNext + x] + heightFloatArray[rNext + xp]) -
-                   (heightFloatArray[rPrev + xm] + 2.0 * heightFloatArray[rPrev + x] + heightFloatArray[rPrev + xp]);
+          var hPP = heightFloatArray[rPrev + xp], hPM = heightFloatArray[rPrev + xm];
+          var hNP = heightFloatArray[rNext + xp], hNM = heightFloatArray[rNext + xm];
+          var dX = (hPP + 2.0 * heightFloatArray[rCurr + xp] + hNP) -
+                   (hPM + 2.0 * heightFloatArray[rCurr + xm] + hNM);
+          var dY = (hNM + 2.0 * heightFloatArray[rNext + x] + hNP) -
+                   (hPM + 2.0 * heightFloatArray[rPrev + x] + hPP);
           var nx = -dX * s;
           var ny = dY * s;
           var invLen = 127.0 / Math.sqrt(nx * nx + ny * ny + 1.0);
@@ -299,14 +324,14 @@
     return cNorm;
   }
 
-  function allocPBRBuffers(size, needMetal) {
+  function allocPBRBuffers(size, needMetal, poolSlot) {
     var cMap = makeCanvas(size, size);
     var cRough = makeCanvas(size, size);
     var ctxMap = cMap.getContext('2d');
     var ctxRough = cRough.getContext('2d');
     var imgMap = ctxMap.createImageData(size, size);
     var imgRough = ctxRough.createImageData(size, size);
-    var height = new Float32Array(size * size);
+    var height = getScratchHeight((size * size) + (poolSlot || 0));
 
     var cMetal = null, ctxMetal = null, imgMetal = null, m32 = null;
     if (needMetal) {
@@ -357,6 +382,8 @@
     var sinT = new Float32Array(size);
     var sinP = new Float32Array(size);
     var cosP = new Float32Array(size);
+    var nxGrid = new Float32Array(size * size);
+    var nzGrid = new Float32Array(size * size);
     var inv = 1.0 / size;
     for (var i = 0; i < size; i++) {
       var u = (i + 0.5) * inv;
@@ -367,31 +394,36 @@
       sinP[i] = Math.sin(phi);
       cosP[i] = Math.cos(phi);
     }
-    return { cosT: cosT, sinT: sinT, sinP: sinP, cosP: cosP };
+    for (var y = 0; y < size; y++) {
+      var sp = sinP[y];
+      var row = y * size;
+      for (var x = 0; x < size; x++) {
+        nxGrid[row + x] = sp * cosT[x];
+        nzGrid[row + x] = sp * sinT[x];
+      }
+    }
+    return { cosT: cosT, sinT: sinT, sinP: sinP, cosP: cosP, nxGrid: nxGrid, nzGrid: nzGrid };
   }
 
   // =========================================================================
-  // 4.1.1 色玉5色の異素材テクスチャセット（ガラス・石・金属の3物理素材クラス）
+  // 1. 色玉5色の異素材テクスチャセット（ガラス・石・金属の3物理素材クラス）
   // =========================================================================
 
-  // red: 深紅吹きガラス玉 (Ruby Blown Glass, 512x512)
   function createRubyBlownGlassOrbSet(size, trig) {
     var buf = allocPBRBuffers(size, false);
     var fbmA = bakeFBM3D(1301, 3);
     var rawB = buildNoiseGrid3D(1307);
+    var nxG = trig.nxGrid, nzG = trig.nzGrid, cosP = trig.cosP;
     for (var y = 0; y < size; y++) {
-      var sp = trig.sinP[y], cp = trig.cosP[y];
+      var ny = cosP[y] * 3.6;
+      var nyM = cosP[y] * 13.0;
       var pRow = y * size;
       for (var x = 0; x < size; x++) {
-        var nx = sp * trig.cosT[x];
-        var ny = cp;
-        var nz = sp * trig.sinT[x];
-
-        var veil = sampleGrid3DFast(fbmA, nx * 3.6, ny * 3.6, nz * 3.6);
-        var micro = sampleGrid3DFast(rawB, nx * 13.0, ny * 13.0, nz * 13.0);
-        var bubble = micro > 0.89 ? (micro - 0.89) * 8.5 : 0.0;
-
         var pIdx = pRow + x;
+        var nx = nxG[pIdx], nz = nzG[pIdx];
+        var veil = sampleGrid3DFast(fbmA, nx * 3.6, ny, nz * 3.6);
+        var micro = sampleGrid3DFast(rawB, nx * 13.0, nyM, nz * 13.0);
+        var bubble = micro > 0.89 ? (micro - 0.89) * 8.5 : 0.0;
         var density = 0.62 + 0.38 * veil;
         buf.c32[pIdx] = packRGBA(
           152 * density + 48 * veil + 68 * bubble,
@@ -406,25 +438,25 @@
     return finalizePBRSet(buf, 0.75, 1, 1, false);
   }
 
-  // blue: 研磨ラピスラズリ鉱石玉 (Polished Lapis Stone, 512x512)
   function createLapisStoneOrbSet(size, trig) {
     var buf = allocPBRBuffers(size, true);
     var fbmBase = bakeFBM3D(1409, 3);
     var fbmVein = bakeFBM3D(1423, 3);
     var rawPyrite = buildNoiseGrid3D(1439);
+    var nxG = trig.nxGrid, nzG = trig.nzGrid, cosP = trig.cosP;
 
     for (var y = 0; y < size; y++) {
-      var sp = trig.sinP[y], cp = trig.cosP[y];
+      var ny = cosP[y];
       var pRow = y * size;
       for (var x = 0; x < size; x++) {
-        var nx = sp * trig.cosT[x];
-        var ny = cp;
-        var nz = sp * trig.sinT[x];
+        var pIdx = pRow + x;
+        var nx = nxG[pIdx], nz = nzG[pIdx];
 
         var mineral = sampleGrid3DFast(fbmBase, nx * 4.8, ny * 4.8, nz * 4.8);
         var warp = (mineral - 0.5) * 1.4;
         var vField = sampleGrid3DFast(fbmVein, nx * 5.6 + warp, ny * 5.6 - warp, nz * 5.6 + warp * 0.7);
-        var calcite = (1.0 - smoothstep(0.0, 0.042, Math.abs(vField - 0.51))) * smoothstep(0.32, 0.65, mineral);
+        var vAbs = Math.abs(vField - 0.51);
+        var calcite = (vAbs < 0.042 && mineral > 0.32) ? (1.0 - vAbs / 0.042) * smoothstep(0.32, 0.65, mineral) : 0.0;
 
         var pyRaw = sampleGrid3DFast(rawPyrite, nx * 15.0, ny * 15.0, nz * 15.0);
         var pyrite = (pyRaw > 0.815 && vField > 0.43) ? smoothstep(0.815, 0.90, pyRaw) : 0.0;
@@ -434,16 +466,18 @@
         var g = 36 + deep * 56;
         var b = 96 + deep * 102;
 
-        var cMix = 0.82 * calcite;
-        r = r * (1.0 - cMix) + 214 * cMix;
-        g = g * (1.0 - cMix) + 220 * cMix;
-        b = b * (1.0 - cMix) + 232 * cMix;
+        if (calcite > 0.0) {
+          var cMix = 0.82 * calcite;
+          r = r * (1.0 - cMix) + 214 * cMix;
+          g = g * (1.0 - cMix) + 220 * cMix;
+          b = b * (1.0 - cMix) + 232 * cMix;
+        }
+        if (pyrite > 0.0) {
+          r = r * (1.0 - pyrite) + 234 * pyrite;
+          g = g * (1.0 - pyrite) + 194 * pyrite;
+          b = b * (1.0 - pyrite) + 92 * pyrite;
+        }
 
-        r = r * (1.0 - pyrite) + 234 * pyrite;
-        g = g * (1.0 - pyrite) + 194 * pyrite;
-        b = b * (1.0 - pyrite) + 92 * pyrite;
-
-        var pIdx = pRow + x;
         buf.c32[pIdx] = packRGBA(r, g, b, 255);
         buf.height[pIdx] = 0.5 + (mineral - 0.5) * 0.28 - calcite * 0.14 + pyrite * 0.16;
 
@@ -457,19 +491,18 @@
     return finalizePBRSet(buf, 1.9, 1, 1, false);
   }
 
-  // yellow: 鍛金古金・オーリカルクム金属玉 (Burnished Antique Gold Metal, 512x512)
   function createBurnishedGoldOrbSet(size, trig) {
     var buf = allocPBRBuffers(size, false);
     var rawDimple = buildNoiseGrid3D(1511);
     var rawScratch = buildNoiseGrid3D(1523);
+    var nxG = trig.nxGrid, nzG = trig.nzGrid, cosP = trig.cosP;
 
     for (var y = 0; y < size; y++) {
-      var sp = trig.sinP[y], cp = trig.cosP[y];
+      var ny = cosP[y];
       var pRow = y * size;
       for (var x = 0; x < size; x++) {
-        var nx = sp * trig.cosT[x];
-        var ny = cp;
-        var nz = sp * trig.sinT[x];
+        var pIdx = pRow + x;
+        var nx = nxG[pIdx], nz = nzG[pIdx];
 
         var d1 = sampleGrid3DFast(rawDimple, nx * 8.5, ny * 8.5, nz * 8.5);
         var d2 = sampleGrid3DFast(rawDimple, nx * 15.0 + 13.0, ny * 15.0 + 13.0, nz * 15.0 + 13.0);
@@ -480,7 +513,6 @@
 
         var t = clamp01(1.0 - patina * 0.88);
         var sc = scratch - 0.5;
-        var pIdx = pRow + x;
         buf.c32[pIdx] = packRGBA(
           89 + 145 * t + sc * 14,
           56 + 129 * t + sc * 11,
@@ -494,26 +526,24 @@
     return finalizePBRSet(buf, 2.6, 1, 1, false);
   }
 
-  // green: 半透光翡翠・ジェダイト玉 (Translucent Emerald Jade, 512x512)
   function createEmeraldJadeOrbSet(size, trig) {
     var buf = allocPBRBuffers(size, false);
     var fbmA = bakeFBM3D(1607, 3);
     var fbmB = bakeFBM3D(1619, 3);
+    var nxG = trig.nxGrid, nzG = trig.nzGrid, cosP = trig.cosP;
 
     for (var y = 0; y < size; y++) {
-      var sp = trig.sinP[y], cp = trig.cosP[y];
+      var ny = cosP[y];
       var pRow = y * size;
       for (var x = 0; x < size; x++) {
-        var nx = sp * trig.cosT[x];
-        var ny = cp;
-        var nz = sp * trig.sinT[x];
+        var pIdx = pRow + x;
+        var nx = nxG[pIdx], nz = nzG[pIdx];
 
         var cloud = sampleGrid3DFast(fbmA, nx * 4.5, ny * 4.5, nz * 4.5);
         var fiber = sampleGrid3DFast(fbmB, nx * 8.5 + cloud * 1.4, ny * 11.0 - cloud, nz * 8.5 + cloud);
         var wisp = smoothstep(0.32, 0.78, cloud * 0.6 + fiber * 0.4);
-        var celadon = smoothstep(0.62, 0.88, fiber);
+        var celadon = fiber > 0.62 ? smoothstep(0.62, 0.88, fiber) : 0.0;
 
-        var pIdx = pRow + x;
         buf.c32[pIdx] = packRGBA(
           14 + wisp * 26 + celadon * 76,
           82 + wisp * 84 + celadon * 46,
@@ -527,19 +557,18 @@
     return finalizePBRSet(buf, 1.0, 1, 1, false);
   }
 
-  // purple: 紫水晶クリスタルガラス玉 (Amethyst Crystal Glass, 512x512)
   function createAmethystGlassOrbSet(size, trig) {
     var buf = allocPBRBuffers(size, false);
     var fbmA = bakeFBM3D(1709, 3);
     var rawB = buildNoiseGrid3D(1723);
+    var nxG = trig.nxGrid, nzG = trig.nzGrid, cosP = trig.cosP;
 
     for (var y = 0; y < size; y++) {
-      var sp = trig.sinP[y], cp = trig.cosP[y];
+      var ny = cosP[y];
       var pRow = y * size;
       for (var x = 0; x < size; x++) {
-        var nx = sp * trig.cosT[x];
-        var ny = cp;
-        var nz = sp * trig.sinT[x];
+        var pIdx = pRow + x;
+        var nx = nxG[pIdx], nz = nzG[pIdx];
 
         var n = sampleGrid3DFast(fbmA, nx * 4.2, ny * 4.2, nz * 4.2);
         var planeCoord = ny * 3.2 + Math.abs(nx) * 1.35 + Math.abs(nz) * 1.15 + (n - 0.5) * 0.85;
@@ -547,7 +576,6 @@
         var inc = sampleGrid3DFast(rawB, nx * 13.0, ny * 13.0, nz * 13.0);
         var glint = inc > 0.88 ? (inc - 0.88) * 7.5 : 0.0;
 
-        var pIdx = pRow + x;
         buf.c32[pIdx] = packRGBA(
           64 + chevron * 64 + n * 24 + glint * 62,
           16 + chevron * 28 + n * 12 + glint * 45,
@@ -562,112 +590,700 @@
   }
 
   // =========================================================================
-  // 4.1.2 錬金作業机・4ゾーン専用テクスチャ群
+  // 2. 錬金作業机・キュリオ棚・書籍・陶器PBRテクスチャ群
   // =========================================================================
 
-  // agedOakPlanks: 机天板・挽物脚用古木オーク (1024x1024) — 幅広板目4枚・木釘ダボ跡・深彫り導管・油染み暗化
+  /**
+   * agedOakPlanks: 机天板・建具用古木オーク (2048x2048)
+   * - 不均等5枚板 [0.0, 0.17, 0.39, 0.60, 0.83, 1.0]・明度差 [0.85, 1.12, 0.93, 1.18, 0.88]・色温度シフト ±12
+   * - カテドラルアーチ板目年輪 ＋ 琥珀色の虎斑（メダラリーレイ）＋ 深い導管ピット ＋ 生き節4箇所 ＋ 実V溝ベベル＆木釘ダボ20箇所
+   * - 暗部 sRGB(34,20,12) 〜 早材/虎斑明部 sRGB(116,74,43)..(178,122,70)、手擦れ蜜蝋ワックス艶面 (roughness 0.26..0.34)、試薬輪染み3箇所
+   */
   function createAgedOakPlanksSet(size) {
-    size = size || 1024;
+    size = size || 2048;
     var buf = allocPBRBuffers(size, false);
+    var c32 = buf.c32, r32 = buf.r32, hArr = buf.height;
     var fbmWarp = bakeFBM2D(303, 4, 3);
+    var fbmRay = bakeFBM2D(347, 8, 3);
     var fbmFine = bakeFBM2D(404, 16, 2);
     var rawPore = buildNoiseGrid(409);
     var inv = 1.0 / size;
+    var fineShift = size >= 2048 ? 3 : (size >= 1024 ? 2 : 1);
 
-    var sinPlankU = new Float32Array(size * 4);
-    var duSqArr = new Float32Array(size);
-    for (var p = 0; p < 4; p++) {
-      var shift = p * 0.27;
-      var off = p * size;
-      for (var xi = 0; xi < size; xi++) {
-        var uu = xi * inv;
-        sinPlankU[off + xi] = Math.sin((uu + shift) * 6.2831853) * 0.42;
-        if (p === 0) {
-          var du = (uu - 0.5) * 1.65;
-          duSqArr[xi] = du * du;
-        }
+    var bounds = [0.0, 0.17, 0.39, 0.60, 0.83, 1.0];
+    var plankTones = [0.85, 1.12, 0.93, 1.18, 0.88];
+    var plankWarmShift = [-10.0, 11.0, -7.0, 12.0, -11.0];
+    var plankPhaseU = [0.04, 0.31, 0.63, 0.18, 0.49];
+    var plankRingFreq = [4980.0, 4420.0, 5260.0, 4610.0, 5110.0];
+    var plankCenterV = [0.46, 0.54, 0.44, 0.52, 0.48];
+
+    var sinPlankU = new Float32Array(size * 5);
+    var wearTrayU = new Float32Array(size);
+    var wearPanU = new Float32Array(size);
+    var poreUCoord = new Int32Array(size);
+    var warpUx = new Int32Array(size);
+    var warpUFrac = new Float32Array(size);
+    var uRayShift = new Float32Array(size);
+
+    for (var xi = 0; xi < size; xi++) {
+      var uu = xi * inv;
+      for (var p = 0; p < 5; p++) {
+        var archPhase = (uu + plankPhaseU[p]) * 6.2831853;
+        sinPlankU[p * size + xi] = Math.sin(archPhase) * 0.46 + Math.cos(archPhase * 0.5 + p) * 0.16;
       }
+      wearTrayU[xi] = smoothstep(0.18, 0.30, uu) * (1.0 - smoothstep(0.70, 0.82, uu));
+      var panL = smoothstep(0.22, 0.28, uu) * (1.0 - smoothstep(0.38, 0.44, uu));
+      var panR = smoothstep(0.56, 0.62, uu) * (1.0 - smoothstep(0.72, 0.78, uu));
+      wearPanU[xi] = panL > panR ? panL : panR;
+
+      poreUCoord[xi] = ((uu * 88.0) | 0) & 255;
+      var wfx = uu * 128.0;
+      warpUx[xi] = wfx | 0;
+      warpUFrac[xi] = wfx - (wfx | 0);
+      uRayShift[xi] = uu * 3.5;
     }
 
-    var dowels = [];
-    for (var pi = 0; pi < 4; pi++) {
-      var vc = (pi + 0.5) * 0.25;
-      dowels.push([0.055, vc - 0.065], [0.055, vc + 0.065], [0.945, vc - 0.065], [0.945, vc + 0.065]);
-    }
+    var knots = [
+      { u: 0.21, v: 0.088, rx: 0.020, ry: 0.032, plank: 0 },
+      { u: 0.77, v: 0.285, rx: 0.022, ry: 0.036, plank: 1 },
+      { u: 0.33, v: 0.715, rx: 0.019, ry: 0.031, plank: 3 },
+      { u: 0.83, v: 0.912, rx: 0.021, ry: 0.034, plank: 4 }
+    ];
 
+    // メイン木目パス（分岐最小化＋インライン32bitパック書き込み）
     for (var y = 0; y < size; y++) {
       var v = y * inv;
-      var plankIdx = (v * 4.0) | 0;
-      if (plankIdx > 3) plankIdx = 3;
-      var pv = (v * 4.0) - plankIdx;
-      var plankEdge = pv < 1.0 - pv ? pv : 1.0 - pv;
-      var seam = plankEdge < 0.011 ? (1.0 - plankEdge / 0.011) : 0.0;
-      var plankShift = plankIdx * 0.27;
-      var plankTone = (plankIdx === 1 ? 0.93 : (plankIdx === 2 ? 1.05 : (plankIdx === 3 ? 0.96 : 1.01)));
-      var pRow = y * size;
-      var dvCenter = (v - 0.5) * 1.45;
-      var dvSq = dvCenter * dvCenter;
+      var plankIdx = v < 0.17 ? 0 : (v < 0.39 ? 1 : (v < 0.60 ? 2 : (v < 0.83 ? 3 : 4)));
+      var bStart = bounds[plankIdx];
+      var bEnd = bounds[plankIdx + 1];
+      var pv = (v - bStart) / (bEnd - bStart);
+
+      var distVJoint = (v - bStart) < (bEnd - v) ? (v - bStart) : (bEnd - v);
+      var seam = distVJoint < 0.0042 ? (1.0 - distVJoint / 0.0042) : 0.0;
+      var seamSharp = seam * seam * (2.0 - seam);
+
+      var pTone = plankTones[plankIdx];
+      var pWarm = plankWarmShift[plankIdx];
+      var pShiftPx = ((plankPhaseU[plankIdx] * 256.0) | 0) & 255;
+      var ringFreq = plankRingFreq[plankIdx];
+      var pvTerm = (pv - plankCenterV[plankIdx]) * 2.45;
       var sinOff = plankIdx * size;
-      var pvTerm = (pv - 0.5) * 2.1;
-      var poreY = ((v * 220.0) | 0) & 255;
-      var poreRow = poreY << 8;
+      var pRow = y * size;
+
+      var wearTrayV = smoothstep(0.64, 0.72, v) * (1.0 - smoothstep(0.88, 0.95, v));
+      var wearPanV = smoothstep(0.38, 0.45, v) * (1.0 - smoothstep(0.59, 0.66, v));
+
+      var poreY0 = ((v * 680.0 + plankIdx * 43.0) | 0) & 255;
+      var poreRow0 = poreY0 << 8;
+      var poreRow1 = ((poreY0 + 1) & 255) << 8;
+      var poreShiftX = (plankIdx * 37) & 255;
+
+      var wfy = v * 128.0 + pShiftPx;
+      var wiy0 = (wfy | 0) & 255;
+      var wiy1 = (wiy0 + 1) & 255;
+      var wty = wfy - (wfy | 0);
+      var wRow0 = wiy0 << 8;
+      var wRow1 = wiy1 << 8;
+
+      var fineRow = ((y >> fineShift) & 255) << 8;
+      var rayBaseV = v * 95.0 + plankIdx * 7.3;
+
+      var activeKnot = null;
+      var kMinX = -1, kMaxX = -1, kInvRx = 0.0, kDvSq = 0.0, kU = 0.0;
+      for (var ki = 0; ki < 4; ki++) {
+        if (knots[ki].plank === plankIdx) {
+          var kdvTmp = (v - knots[ki].v) / knots[ki].ry;
+          if (Math.abs(kdvTmp) < 2.8) {
+            activeKnot = knots[ki];
+            kU = activeKnot.u;
+            kInvRx = 1.0 / activeKnot.rx;
+            kDvSq = kdvTmp * kdvTmp;
+            kMinX = Math.max(0, ((kU - activeKnot.rx * 2.8) * size) | 0);
+            kMaxX = Math.min(size - 1, ((kU + activeKnot.rx * 2.8) * size) | 0);
+            break;
+          }
+        }
+      }
+
+      var warmR = pWarm * 0.85, warmG = pWarm * 0.42, warmB = -pWarm * 0.20;
 
       for (var x = 0; x < size; x++) {
-        var u = x * inv;
         var pIdx = pRow + x;
 
-        var warp = sample256(fbmWarp, u * 0.5 + plankShift, v * 0.5 + plankShift);
-        var fine = fbmFine[((y >> 2) << 8) + (x >> 2)];
-        var radial = pvTerm + (warp - 0.5) * 1.35 + sinPlankU[sinOff + x];
-        var ring = RING_LUT[((radial * 4889.24) | 0) & 2047];
+        var wx0 = (warpUx[x] + pShiftPx) & 255;
+        var wx1 = (wx0 + 1) & 255;
+        var wtx = warpUFrac[x];
+        var wa = fbmWarp[wRow0 + wx0] + (fbmWarp[wRow0 + wx1] - fbmWarp[wRow0 + wx0]) * wtx;
+        var wb = fbmWarp[wRow1 + wx0] + (fbmWarp[wRow1 + wx1] - fbmWarp[wRow1 + wx0]) * wtx;
+        var warp = wa + (wb - wa) * wty;
 
-        var poreX = ((u * 48.0 + plankIdx * 17.0) | 0) & 255;
-        var poreSample = rawPore[poreRow + poreX];
-        var pore = poreSample > 0.77 ? (poreSample - 0.77) * 4.2 : 0.0;
+        var fine = fbmFine[fineRow + ((x >> fineShift) & 255)];
 
-        var oilWear = 1.0 - smoothstep(0.032, 0.60, duSqArr[x] + dvSq);
-
-        var dowelMask = 0.0, dowelRim = 0.0;
-        if (u < 0.085 || u > 0.915) {
-          for (var di = 0; di < dowels.length; di++) {
-            var dx = (u - dowels[di][0]) * 1.95;
-            var dy = v - dowels[di][1];
-            var drSq = dx * dx + dy * dy;
-            if (drSq < 0.000225) {
-              dowelMask = 1.0;
-              if (drSq > 0.000132) dowelRim = 1.0;
-              break;
+        var knotCore = 0.0;
+        var knotSwirl = 0.0;
+        if (x >= kMinX && x <= kMaxX) {
+          var kdu = (x * inv - kU) * kInvRx;
+          var kdSq = kdu * kdu + kDvSq;
+          if (kdSq < 7.8) {
+            knotSwirl = 0.78 / (0.28 + kdSq);
+            if (kdSq < 1.0) {
+              knotCore = (1.0 - kdSq) * (1.0 - kdSq);
             }
           }
         }
 
-        var grainMix = clamp01((0.32 + 0.68 * ring) * plankTone * (1.0 - 0.24 * oilWear) - pore * 0.22);
-        if (dowelMask > 0.0) grainMix = grainMix * 0.72 * (1.0 - 0.55 * dowelRim);
-        grainMix *= (1.0 - 0.78 * seam);
+        var radial = pvTerm + (warp - 0.5) * 1.42 + sinPlankU[sinOff + x] + knotSwirl;
+        var ring = RING_LUT[((radial * ringFreq) | 0) & 2047];
 
-        var fn = (fine - 0.5);
-        buf.c32[pIdx] = packRGBA(
-          36 + 62 * grainMix + fn * 8,
-          21 + 39 * grainMix + fn * 5,
-          13 + 23 * grainMix + fn * 4,
-          255
-        );
-        buf.height[pIdx] = clamp01((0.52 + ring * 0.22 - pore * 0.24 - dowelRim * 0.22) * (1.0 - 0.72 * seam));
+        // 虎斑（メダラリーレイ）
+        var rayField = fbmRay[wRow0 + ((wx0 << 1) & 255)];
+        var medullaryRay = 0.0;
+        if (rayField > 0.53) {
+          var rayWave = SIN_LUT[(((rayBaseV + warp * 4.2 + uRayShift[x]) * 2048.0) | 0) & 2047];
+          if (rayWave > 0.35) {
+            medullaryRay = (rayField - 0.53) * 2.12 * (rayWave - 0.35) * 0.48;
+          }
+        }
 
-        var roughF = 0.76 - ring * 0.14 - oilWear * 0.20 + pore * 0.12 + seam * 0.18;
-        if (roughF < 0.42) roughF = 0.42;
-        if (roughF > 0.84) roughF = 0.84;
-        buf.r32[pIdx] = packGray(roughF * 255.0);
+        // 導管ピット
+        var pxIdx = (poreUCoord[x] + poreShiftX) & 255;
+        var poreVal = (rawPore[poreRow0 + pxIdx] + rawPore[poreRow1 + pxIdx]) * 0.5;
+        var poreThreshold = 0.755 + ring * 0.055;
+        var pore = poreVal > poreThreshold ? (poreVal - poreThreshold) * 4.4 : 0.0;
+        if (pore > 1.0) pore = 1.0;
+
+        // 蜜蝋ワックス摩耗艶面
+        var wT = wearTrayU[x] * wearTrayV;
+        var wP = wearPanU[x] * wearPanV;
+        var wearMask = wT > wP ? wT : wP;
+
+        var baseGrain = (0.28 + 0.72 * ring) * pTone;
+        var waxBoost = 1.0 + 0.10 * wearMask;
+        var fn = (fine - 0.5) * 11.0;
+
+        var rCol = (46.0 + 96.0 * baseGrain + warmR + medullaryRay * 96.0) * waxBoost + fn;
+        var gCol = (27.0 + 62.0 * baseGrain + warmG + medullaryRay * 66.0) * waxBoost + fn * 0.68;
+        var bCol = (15.0 + 36.0 * baseGrain + warmB + medullaryRay * 34.0) * waxBoost + fn * 0.42;
+
+        if (pore > 0.0) {
+          var pm = pore * 0.74;
+          rCol += (34.0 - rCol) * pm;
+          gCol += (20.0 - gCol) * pm;
+          bCol += (12.0 - bCol) * pm;
+        }
+        if (knotCore > 0.0) {
+          var km = knotCore * 0.88;
+          rCol += (42.0 - rCol) * km;
+          gCol += (24.0 - gCol) * km;
+          bCol += (14.0 - bCol) * km;
+        }
+        if (seamSharp > 0.0) {
+          var jMix = seamSharp * 0.90;
+          rCol += (24.0 - rCol) * jMix;
+          gCol += (14.0 - gCol) * jMix;
+          bCol += (9.0 - bCol) * jMix;
+        }
+
+        var cr = rCol < 0 ? 0 : (rCol > 255 ? 255 : (rCol | 0));
+        var cg = gCol < 0 ? 0 : (gCol > 255 ? 255 : (gCol | 0));
+        var cb = bCol < 0 ? 0 : (bCol > 255 ? 255 : (bCol | 0));
+        c32[pIdx] = IS_LITTLE_ENDIAN
+          ? (0xff000000 | (cb << 16) | (cg << 8) | cr) >>> 0
+          : ((cr << 24) | (cg << 16) | (cb << 8) | 0xff) >>> 0;
+
+        var hVal = 0.55 + (ring - 0.5) * 0.22 + medullaryRay * 0.08 - pore * 0.30 - knotCore * 0.14;
+        if (seamSharp > 0.0) hVal += (0.06 - hVal) * seamSharp;
+        hArr[pIdx] = hVal < 0.0 ? 0.0 : (hVal > 1.0 ? 1.0 : hVal);
+
+        var roughBase = 0.74 - ring * 0.10 - medullaryRay * 0.12;
+        var roughWorn = 0.26 + (1.0 - ring) * 0.08;
+        var roughF = roughBase + (roughWorn - roughBase) * wearMask + pore * 0.18 + seamSharp * 0.22;
+        var rg = roughF < 0.24 ? 61 : (roughF > 0.94 ? 240 : ((roughF * 255.0) | 0));
+        r32[pIdx] = IS_LITTLE_ENDIAN
+          ? (0xff000000 | (rg << 16) | (rg << 8) | rg) >>> 0
+          : ((rg << 24) | (rg << 16) | (rg << 8) | 0xff) >>> 0;
       }
     }
-    var baseSet = finalizePBRSet(buf, 2.1, 1, 1, false);
+
+    // 局所BBoxスタンプ①：両端の木釘ダボ跡（5枚板 × 両端2個 = 計20箇所）
+    var u8Map = buf.imgMap.data;
+    var u8Rough = buf.imgRough.data;
+    for (var dpi = 0; dpi < 5; dpi++) {
+      var vm = (bounds[dpi] + bounds[dpi + 1]) * 0.5;
+      var vd = (bounds[dpi + 1] - bounds[dpi]) * 0.27;
+      var dList = [[0.052, vm - vd], [0.052, vm + vd], [0.948, vm - vd], [0.948, vm + vd]];
+      for (var dli = 0; dli < 4; dli++) {
+        var cuD = dList[dli][0], cvD = dList[dli][1];
+        var x0D = Math.max(0, ((cuD - 0.010) * size) | 0);
+        var x1D = Math.min(size - 1, ((cuD + 0.010) * size) | 0);
+        var y0D = Math.max(0, ((cvD - 0.017) * size) | 0);
+        var y1D = Math.min(size - 1, ((cvD + 0.017) * size) | 0);
+        for (var yd = y0D; yd <= y1D; yd++) {
+          var ddy = yd * inv - cvD;
+          var rOffD = yd * size;
+          for (var xd = x0D; xd <= x1D; xd++) {
+            var ddx = (xd * inv - cuD) * 1.95;
+            var drSq = ddx * ddx + ddy * ddy;
+            if (drSq < 0.00024) {
+              var idxD = rOffD + xd;
+              var bOffD = idxD << 2;
+              var rimFactor = drSq > 0.000145 ? 0.45 : 0.78;
+              u8Map[bOffD] = (u8Map[bOffD] * rimFactor) | 0;
+              u8Map[bOffD + 1] = (u8Map[bOffD + 1] * rimFactor) | 0;
+              u8Map[bOffD + 2] = (u8Map[bOffD + 2] * rimFactor) | 0;
+              if (drSq > 0.000145) {
+                hArr[idxD] = Math.max(0.04, hArr[idxD] - 0.24);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 局所BBoxスタンプ②：試薬輪染み3箇所（左水盤外周・右祭壇外周）とコンパス擦過細線
+    var stains = [
+      { u: 0.165, v: 0.36, r: 0.046, w: 0.0085 },
+      { u: 0.195, v: 0.44, r: 0.036, w: 0.0070 },
+      { u: 0.845, v: 0.47, r: 0.058, w: 0.0095 }
+    ];
+    for (var si = 0; si < 3; si++) {
+      var st = stains[si];
+      var radU = (st.r + st.w) / 1.65 + 0.005;
+      var radV = st.r + st.w + 0.005;
+      var sx0 = Math.max(0, ((st.u - radU) * size) | 0);
+      var sx1 = Math.min(size - 1, ((st.u + radU) * size) | 0);
+      var sy0 = Math.max(0, ((st.v - radV) * size) | 0);
+      var sy1 = Math.min(size - 1, ((st.v + radV) * size) | 0);
+      for (var ys = sy0; ys <= sy1; ys++) {
+        var sdv = ys * inv - st.v;
+        var rOffS = ys * size;
+        for (var xs = sx0; xs <= sx1; xs++) {
+          var sdu = (xs * inv - st.u) * 1.65;
+          var sr = Math.sqrt(sdu * sdu + sdv * sdv);
+          var rDiff = Math.abs(sr - st.r);
+          if (rDiff < st.w) {
+            var idxS = rOffS + xs;
+            var bOffS = idxS << 2;
+            var sm = (1.0 - rDiff / st.w) * 0.42;
+            u8Map[bOffS] = (u8Map[bOffS] * (1.0 - sm) + 38.0 * sm) | 0;
+            u8Map[bOffS + 1] = (u8Map[bOffS + 1] * (1.0 - sm) + 22.0 * sm) | 0;
+            u8Map[bOffS + 2] = (u8Map[bOffS + 2] * (1.0 - sm) + 14.0 * sm) | 0;
+            var nRg = Math.min(245, u8Rough[bOffS] + ((sm * 72.0) | 0));
+            u8Rough[bOffS] = u8Rough[bOffS + 1] = u8Rough[bOffS + 2] = nRg;
+          }
+        }
+      }
+    }
+
+    // 右前計測ゾーンのコンパス擦過細線
+    var cx0 = (0.73 * size) | 0, cx1 = (0.86 * size) | 0;
+    var cy0 = (0.66 * size) | 0, cy1 = (0.84 * size) | 0;
+    for (var yc = cy0; yc <= cy1; yc++) {
+      var cdv = yc * inv - 0.75;
+      var rOffC = yc * size;
+      for (var xc = cx0; xc <= cx1; xc++) {
+        var cdu = (xc * inv - 0.79) * 1.85;
+        var crDist = Math.sqrt(cdu * cdu + cdv * cdv);
+        if (Math.abs(crDist - 0.058) < 0.0013 || Math.abs(crDist - 0.084) < 0.0011) {
+          var idxC = rOffC + xc;
+          var bOffC = idxC << 2;
+          u8Map[bOffC] = Math.min(255, u8Map[bOffC] + 18);
+          u8Map[bOffC + 1] = Math.min(255, u8Map[bOffC + 1] + 12);
+          u8Map[bOffC + 2] = Math.min(255, u8Map[bOffC + 2] + 8);
+          hArr[idxC] = Math.max(0.05, hArr[idxC] - 0.16);
+        }
+      }
+    }
+
+    var baseSet = finalizePBRSet(buf, 2.85, 1, 1, false);
     baseSet.tiledMap = cloneTextureWithRepeat(baseSet.map, true, 2, 2);
     baseSet.tiledNormal = cloneTextureWithRepeat(baseSet.normalMap, false, 2, 2);
     baseSet.tiledRough = cloneTextureWithRepeat(baseSet.roughnessMap, false, 2, 2);
     return baseSet;
   }
 
-  // crimsonWovenRunner: 中央天秤下の深紅金襴タペストリー敷布 (1024x1024, repeat(1,1) 非反復固定)
+  /**
+   * tuftedDamaskVelvet: キュリオ棚背板用ダイヤモンド・タフティング深紅ダマスクビロード (512x512, repeat 3,3)
+   * - チェビシェフ多項式 cos(8θ) ＆ SIN_LUT による超高速演算
+   */
+  function createTuftedDamaskVelvetSet(size) {
+    size = size || 512;
+    var buf = allocPBRBuffers(size, false);
+    var fbmPile = bakeFBM2D(3109, 32, 2);
+    var fbmWarp = bakeFBM2D(3121, 8, 3);
+    var inv = 1.0 / size;
+
+    for (var y = 0; y < size; y++) {
+      var v = y * inv;
+      var pRow = y * size;
+      var gRow = ((y >> 1) & 255) << 8;
+      for (var x = 0; x < size; x++) {
+        var u = x * inv;
+        var pIdx = pRow + x;
+        var gIdx = gRow + ((x >> 1) & 255);
+
+        var pile = fbmPile[gIdx];
+        var warp = fbmWarp[gIdx] - 0.5;
+
+        // 45度回転 4x4 シームレスダイヤモンド格子
+        var du = (u + v) * 4.0 + warp * 0.045 + 8.0;
+        var dv = (u - v) * 4.0 - warp * 0.045 + 8.0;
+        var fu = du - (du | 0);
+        var fv = dv - (dv | 0);
+
+        var mu = (fu - 0.5) * 2.0;
+        var mv = (fv - 0.5) * 2.0;
+        var puff = (1.0 - mu * mu) * (1.0 - mv * mv);
+        var puffCurve = puff > 0.0 ? Math.sqrt(puff) : 0.0;
+
+        var edgeU = fu < 1.0 - fu ? fu : 1.0 - fu;
+        var edgeV = fv < 1.0 - fv ? fv : 1.0 - fv;
+        var dCrease = edgeU < edgeV ? edgeU : edgeV;
+        var crease = dCrease < 0.075 ? (1.0 - smoothstep(0.012, 0.075, dCrease)) : 0.0;
+
+        // ボタン留め凹みと放射8本皺（atan2/cos をチェビシェフ多項式 cos(8θ) へ置換）
+        var cx = fu < 0.5 ? fu : fu - 1.0;
+        var cy = fv < 0.5 ? fv : fv - 1.0;
+        var rSq = cx * cx + cy * cy;
+        var buttonDimple = 0.0;
+        var radialPleats = 0.0;
+        if (rSq < 0.23) {
+          var rBtn = Math.sqrt(rSq);
+          if (rBtn < 0.115) {
+            buttonDimple = 1.0 - smoothstep(0.035, 0.115, rBtn);
+          }
+          if (rBtn > 0.03 && rBtn < 0.48) {
+            var invR2 = 1.0 / rSq;
+            var c2 = (cx * cx - cy * cy) * invR2;
+            var s2 = 2.0 * cx * cy * invR2;
+            var c4 = c2 * c2 - s2 * s2;
+            var cos8 = 2.0 * c4 * c4 - 1.0;
+            var pleatWave = 0.5 + 0.5 * cos8;
+            var decay = 1.0 / (1.0 + rBtn * 5.2 + rSq * 14.0);
+            radialPleats = pleatWave * decay * smoothstep(0.055, 0.145, rBtn) * (1.0 - smoothstep(0.32, 0.48, rBtn));
+          }
+        }
+
+        // ダマスク唐草織り模様（SIN_LUT使用）
+        var damU = fastSin01(u * 12.0 + warp * 0.45);
+        var damV = fastCos01(v * 12.0 - warp * 0.45);
+        var scroll = fastSin01((u + v) * 6.0 + fastSin01(v * 6.0) * 0.25);
+        var damAbs = Math.abs(damU * damV * 0.65 + scroll * 0.35);
+        var damask = damAbs > 0.18 ? smoothstep(0.18, 0.52, damAbs) * (1.0 - crease * 0.85) * (1.0 - buttonDimple) : 0.0;
+
+        var h = 0.45 + puffCurve * 0.41 + radialPleats * 0.13 + damask * 0.045 + (pile - 0.5) * 0.035;
+        if (crease > 0.0) h += (0.12 - h) * (crease * 0.78);
+        if (buttonDimple > 0.0) h += (0.05 - h) * (buttonDimple * 0.90);
+        buf.height[pIdx] = clamp01(h);
+
+        var sheen = clamp01(puffCurve * 0.76 + radialPleats * 0.34 + damask * 0.24 + (pile - 0.5) * 0.12);
+        var darkFold = clamp01(crease * 0.86 + buttonDimple * 0.96);
+
+        var rC = 76.0 + 82.0 * sheen;
+        var gC = 12.0 + 23.0 * sheen;
+        var bC = 25.0 + 30.0 * sheen;
+
+        rC += (24.0 - rC) * darkFold;
+        gC += (4.0 - gC) * darkFold;
+        bC += (10.0 - bC) * darkFold;
+
+        buf.c32[pIdx] = packRGBA(rC, gC, bC, 255);
+
+        var rough = 0.84 - puffCurve * 0.16;
+        if (damask > 0.0) rough += (0.54 - rough) * (damask * 0.75);
+        if (darkFold > 0.0) rough += (0.96 - rough) * darkFold;
+        buf.r32[pIdx] = packGray(rough * 255.0);
+      }
+    }
+    return finalizePBRSet(buf, 2.7, 3, 3, false);
+  }
+
+  /**
+   * createBookAndCeramicDetailSets: 革装古書・非文字幾何学天体図版・錫釉マヨリカ薬壺の3種PBRセット (各 512x512)
+   */
+  function createBookAndCeramicDetailSets(size) {
+    size = size || 512;
+    var inv = 1.0 / size;
+
+    // ----- 1) 革装古書セット tooledLeather -----
+    var bufLeather = allocPBRBuffers(size, true);
+    var fbmGrain = bakeFBM2D(3203, 32, 3);
+    var fbmMottle = bakeFBM2D(3217, 8, 2);
+
+    for (var y = 0; y < size; y++) {
+      var v = y * inv;
+      var dvEdge = v < 1.0 - v ? v : 1.0 - v;
+      var cy = (v - 0.5) * 1.65;
+      var cySq = cy * cy;
+      var pRow = y * size;
+      var gRow = (y & 255) << 8;
+      var mRow = ((y >> 1) & 255) << 8;
+      for (var x = 0; x < size; x++) {
+        var u = x * inv;
+        var duEdge = u < 1.0 - u ? u : 1.0 - u;
+        var dBorder = duEdge < dvEdge ? duEdge : dvEdge;
+        var pIdx = pRow + x;
+
+        var pebble = fbmGrain[gRow + (x & 255)];
+        var mottle = fbmMottle[mRow + ((x >> 1) & 255)];
+
+        var goldFoil = 0.0;
+        if (dBorder >= 0.048 && dBorder <= 0.098) {
+          if (dBorder < 0.060 || dBorder > 0.088) {
+            goldFoil = 1.0;
+          } else if (dBorder >= 0.064 && dBorder <= 0.084) {
+            var wave = fastSin01((u + v) * 26.0) * fastCos01((u - v) * 26.0);
+            if (wave > 0.48) goldFoil = 0.88;
+          }
+        }
+
+        // 中央ロゼット空押し刻印（チェビシェフ cos(8θ) で atan2 不使用）
+        var blindStamp = 0.0;
+        var cx = (u - 0.5) * 2.0;
+        var rSq = cx * cx + cySq;
+        if (rSq < 0.11) {
+          var rad = Math.sqrt(rSq);
+          if (rad < 0.045 || Math.abs(rad - 0.14) < 0.013) {
+            blindStamp = 1.0;
+          } else {
+            var invR2 = 1.0 / (rSq + 1e-6);
+            var c2 = (cx * cx - cySq) * invR2;
+            var s2 = 2.0 * cx * cy * invR2;
+            var c4 = c2 * c2 - s2 * s2;
+            var cos8 = 2.0 * c4 * c4 - 1.0;
+            var petal8 = 0.24 + 0.055 * cos8;
+            if (Math.abs(rad - petal8) < 0.016) blindStamp = 1.0;
+          }
+          if (Math.abs(rad - 0.19) < 0.008 && goldFoil < 0.92) goldFoil = 0.92;
+        }
+        goldFoil *= (0.78 + 0.22 * pebble);
+
+        var sh = (0.82 + 0.24 * pebble + (mottle - 0.5) * 0.14) * (1.0 - blindStamp * 0.28);
+        var lr = 195.0 * sh * (1.0 - goldFoil) + 218.0 * goldFoil;
+        var lg = 182.0 * sh * (1.0 - goldFoil) + 174.0 * goldFoil;
+        var lb = 172.0 * sh * (1.0 - goldFoil) + 78.0 * goldFoil;
+
+        bufLeather.c32[pIdx] = packRGBA(lr, lg, lb, 255);
+        bufLeather.height[pIdx] = clamp01(0.54 + (pebble - 0.5) * 0.28 - blindStamp * 0.22 + goldFoil * 0.10);
+        bufLeather.r32[pIdx] = packGray(((0.62 + (1.0 - pebble) * 0.20 + blindStamp * 0.10) * (1.0 - goldFoil) + 0.24 * goldFoil) * 255.0);
+        bufLeather.m32[pIdx] = packGray((0.04 * (1.0 - goldFoil) + 0.90 * goldFoil) * 255.0);
+      }
+    }
+    var tooledLeather = finalizePBRSet(bufLeather, 2.3, 1, 1, true);
+
+    // ----- 2) 見開き天体図版羊皮紙 illuminatedPage (非文字100%：純粋幾何学天体軌道・六芒星・月輪太陽紋) -----
+    var bufPage = allocPBRBuffers(size, false);
+    var fbmPaper = bakeFBM2D(3301, 16, 3);
+    var fbmAge = bakeFBM2D(3319, 4, 3);
+
+    var diagCanvas = makeCanvas(size, size);
+    var dCtx = diagCanvas.getContext('2d');
+    dCtx.clearRect(0, 0, size, size);
+    var hc = size * 0.5;
+
+    dCtx.strokeStyle = 'rgba(148, 34, 38, 0.86)';
+    dCtx.lineWidth = 2.4;
+    dCtx.strokeRect(size * 0.07, size * 0.07, size * 0.86, size * 0.86);
+    dCtx.strokeStyle = 'rgba(32, 68, 118, 0.82)';
+    dCtx.lineWidth = 1.5;
+    dCtx.strokeRect(size * 0.092, size * 0.092, size * 0.816, size * 0.816);
+
+    var radii = [0.355, 0.325, 0.255, 0.198, 0.145, 0.090];
+    for (var ri = 0; ri < radii.length; ri++) {
+      dCtx.beginPath();
+      dCtx.arc(hc, hc, size * radii[ri], 0, Math.PI * 2);
+      dCtx.strokeStyle = (ri % 2 === 0) ? 'rgba(32, 68, 118, 0.84)' : 'rgba(148, 34, 38, 0.80)';
+      dCtx.lineWidth = (ri === 0 || ri === 2) ? 2.2 : 1.4;
+      dCtx.stroke();
+    }
+
+    dCtx.strokeStyle = 'rgba(32, 68, 118, 0.55)';
+    dCtx.lineWidth = 1.1;
+    for (var di2 = 0; di2 < 12; di2++) {
+      var a12 = (di2 / 12) * Math.PI * 2;
+      dCtx.beginPath();
+      dCtx.moveTo(hc + Math.cos(a12) * size * 0.145, hc + Math.sin(a12) * size * 0.145);
+      dCtx.lineTo(hc + Math.cos(a12) * size * 0.355, hc + Math.sin(a12) * size * 0.355);
+      dCtx.stroke();
+    }
+
+    for (var ti = 0; ti < 2; ti++) {
+      dCtx.beginPath();
+      for (var tv = 0; tv <= 3; tv++) {
+        var ta = (tv / 3) * Math.PI * 2 + ti * (Math.PI / 3) - Math.PI * 0.5;
+        var px = hc + Math.cos(ta) * size * 0.255;
+        var py = hc + Math.sin(ta) * size * 0.255;
+        if (tv === 0) dCtx.moveTo(px, py);
+        else dCtx.lineTo(px, py);
+      }
+      dCtx.strokeStyle = ti === 0 ? 'rgba(148, 34, 38, 0.85)' : 'rgba(204, 162, 68, 0.95)';
+      dCtx.lineWidth = 2.0;
+      dCtx.stroke();
+    }
+
+    var epicycles = [
+      [0.255, 0.4, 0.026, '#cca244'],
+      [0.255, 2.5, 0.022, '#204476'],
+      [0.198, -1.1, 0.020, '#942226'],
+      [0.325, 3.8, 0.024, '#cca244']
+    ];
+    for (var ei = 0; ei < epicycles.length; ei++) {
+      var ep = epicycles[ei];
+      dCtx.beginPath();
+      dCtx.arc(hc + Math.cos(ep[1]) * size * ep[0], hc + Math.sin(ep[1]) * size * ep[0], size * ep[2], 0, Math.PI * 2);
+      dCtx.fillStyle = ep[3];
+      dCtx.fill();
+    }
+
+    dCtx.beginPath();
+    dCtx.arc(hc, hc, size * 0.044, 0, Math.PI * 2);
+    dCtx.fillStyle = 'rgba(204, 162, 68, 0.95)';
+    dCtx.fill();
+
+    var corners = [[0.16, 0.16], [0.84, 0.16], [0.16, 0.84], [0.84, 0.84]];
+    for (var ci = 0; ci < 4; ci++) {
+      var ccx = size * corners[ci][0], ccy = size * corners[ci][1];
+      dCtx.beginPath();
+      dCtx.arc(ccx, ccy, size * 0.038, 0, Math.PI * 2);
+      dCtx.strokeStyle = 'rgba(204, 162, 68, 0.90)';
+      dCtx.lineWidth = 2.0;
+      dCtx.stroke();
+      dCtx.beginPath();
+      dCtx.arc(ccx, ccy, size * 0.016, 0, Math.PI * 2);
+      dCtx.fillStyle = 'rgba(148, 34, 38, 0.85)';
+      dCtx.fill();
+    }
+
+    var diagData = dCtx.getImageData(0, 0, size, size).data;
+
+    for (var yp = 0; yp < size; yp++) {
+      var vp = yp * inv;
+      var edgeV = smoothstep(0.35, 0.50, Math.abs(vp - 0.5));
+      var pRowP = yp * size;
+      var gRowP = ((yp >> 1) & 255) << 8;
+      for (var xp = 0; xp < size; xp++) {
+        var up = xp * inv;
+        var edgeU = smoothstep(0.36, 0.50, Math.abs(up - 0.5));
+        var edgeBurn = edgeU > edgeV ? edgeU : edgeV;
+        var pIdxP = pRowP + xp;
+        var gIdxP = gRowP + ((xp >> 1) & 255);
+
+        var fiber = fbmPaper[gIdxP];
+        var age = fbmAge[gIdxP];
+        var vellum = clamp01(0.80 + fiber * 0.14 + age * 0.12 - edgeBurn * 0.22);
+
+        var pr = 234.0 * vellum;
+        var pg = 211.0 * vellum;
+        var pb = 168.0 * vellum;
+
+        var dOff = pIdxP << 2;
+        var daByte = diagData[dOff + 3];
+        var da = 0.0, isGoldInk = 0.0;
+        if (daByte > 3) {
+          da = daByte * 0.0039215686;
+          pr = pr * (1.0 - da) + diagData[dOff] * da;
+          pg = pg * (1.0 - da) + diagData[dOff + 1] * da;
+          pb = pb * (1.0 - da) + diagData[dOff + 2] * da;
+          if (diagData[dOff] > 180 && diagData[dOff + 1] > 135) isGoldInk = da;
+        }
+
+        bufPage.c32[pIdxP] = packRGBA(pr, pg, pb, 255);
+        bufPage.height[pIdxP] = clamp01(0.52 + (fiber - 0.5) * 0.20 - da * 0.06 + isGoldInk * 0.12);
+        bufPage.r32[pIdxP] = packGray(((0.66 + (1.0 - age) * 0.20) * (1.0 - isGoldInk) + 0.24 * isGoldInk) * 255.0);
+      }
+    }
+    var illuminatedPage = finalizePBRSet(bufPage, 1.35, 1, 1, true);
+
+    // ----- 3) 錫釉マヨリカ薬壺 majolicaGlaze (SIN_LUT事前計算による超高速版) -----
+    var bufMaj = allocPBRBuffers(size, false);
+    var fbmCrackle = bakeFBM2D(3407, 16, 3);
+    var fbmGlaze = bakeFBM2D(3413, 8, 2);
+    var vineWaveX = new Float32Array(size);
+    var leafPhaseSqX = new Float32Array(size);
+    for (var mx = 0; mx < size; mx++) {
+      var uM = mx * inv;
+      vineWaveX[mx] = fastSin01(uM * 10.0) * 0.42;
+      var u10 = uM * 10.0;
+      var lp = (u10 - (u10 | 0)) - 0.5;
+      leafPhaseSqX[mx] = lp * lp * 2.2;
+    }
+
+    for (var ym = 0; ym < size; ym++) {
+      var vm = ym * inv;
+      var wheelRib = 0.5 + 0.5 * fastSin01(vm * 68.0);
+      var pRowM = ym * size;
+      var gRowM = ((ym >> 1) & 255) << 8;
+      var isBlueStripe = (vm > 0.14 && vm < 0.175) || (vm > 0.825 && vm < 0.86) || (vm > 0.34 && vm < 0.362) || (vm > 0.638 && vm < 0.66);
+      var isOchreStripe = (vm > 0.18 && vm < 0.20) || (vm > 0.80 && vm < 0.82);
+      var isVineBand = (vm >= 0.21 && vm <= 0.33) || (vm >= 0.67 && vm <= 0.79);
+      var isMidBand = (vm >= 0.40 && vm <= 0.60);
+      var bandT = vm < 0.5 ? (vm - 0.27) * 16.0 : (vm - 0.73) * 16.0;
+      var envMid = 1.0 - Math.abs(vm - 0.5) * 10.0;
+
+      for (var xm = 0; xm < size; xm++) {
+        var pIdxM = pRowM + xm;
+        var gIdxM = gRowM + ((xm >> 1) & 255);
+
+        var crField = fbmCrackle[gIdxM];
+        var glz = fbmGlaze[gIdxM];
+        var crDiff = Math.abs(crField - 0.50);
+        var crackle = crDiff < 0.011 ? (1.0 - crDiff / 0.011) : 0.0;
+
+        var mr = 232.0 + (glz - 0.5) * 14.0 - crackle * 46.0;
+        var mg = 225.0 + (glz - 0.5) * 14.0 - crackle * 48.0;
+        var mb = 210.0 + (glz - 0.5) * 12.0 - crackle * 44.0;
+
+        var cobalt = 0.0;
+        var ochre = 0.0;
+        if (isBlueStripe) {
+          cobalt = 0.90;
+        } else if (isOchreStripe) {
+          ochre = 0.88;
+        } else if (isVineBand) {
+          var vw = vineWaveX[xm];
+          if (Math.abs(bandT - vw) < 0.14) cobalt = 0.85;
+          var dyLeaf = bandT + vw * 0.8;
+          var lDistSq = leafPhaseSqX[xm] + dyLeaf * dyLeaf;
+          if (lDistSq < 0.1156) {
+            var cL = 0.92 * (1.0 - Math.sqrt(lDistSq) / 0.42);
+            if (cL > cobalt) cobalt = cL;
+          }
+        } else if (isMidBand && envMid > 0.0) {
+          var diagLeaf = fastSin01(xm * inv * 8.0 + (vm - 0.5) * 2.5);
+          if (diagLeaf > 0.35) {
+            cobalt = 0.88 * envMid;
+          } else if (envMid > 0.2 && Math.abs(diagLeaf + 0.45) < 0.24) {
+            ochre = 0.82 * envMid;
+          }
+        }
+
+        if (cobalt > 0.0) {
+          cobalt *= (0.82 + 0.18 * glz);
+          mr += (34.0 - mr) * cobalt;
+          mg += (68.0 - mg) * cobalt;
+          mb += (132.0 - mb) * cobalt;
+        }
+        if (ochre > 0.0) {
+          ochre *= (0.84 + 0.16 * glz);
+          mr += (186.0 - mr) * ochre;
+          mg += (128.0 - mg) * ochre;
+          mb += (44.0 - mb) * ochre;
+        }
+
+        bufMaj.c32[pIdxM] = packRGBA(mr, mg, mb, 255);
+        bufMaj.height[pIdxM] = clamp01(0.54 + wheelRib * 0.07 + (glz - 0.5) * 0.06 - crackle * 0.10 + cobalt * 0.03);
+        bufMaj.r32[pIdxM] = packGray((0.14 + (1.0 - wheelRib) * 0.06 + (1.0 - glz) * 0.06 + crackle * 0.18) * 255.0);
+      }
+    }
+    var majolicaGlaze = finalizePBRSet(bufMaj, 1.55, 1, 1, false);
+
+    return {
+      tooledLeather: tooledLeather,
+      illuminatedPage: illuminatedPage,
+      majolicaGlaze: majolicaGlaze
+    };
+  }
+
   function createCrimsonWovenRunnerSet(size) {
     size = size || 1024;
     var buf = allocPBRBuffers(size, true);
@@ -675,7 +1291,6 @@
     var fbmCrush = bakeFBM2D(919, 16, 2);
     var inv = 1.0 / size;
 
-    // 1D三角関数LUTで420万回のsin呼び出しを除去
     var sinU44 = new Float32Array(size);
     var sinV56 = new Float32Array(size);
     var cosTwU = new Float32Array(size);
@@ -695,60 +1310,66 @@
       var cV = cosTwU[y], sV = sinTwU[y];
       var sv56 = sinV56[y];
       var pRow = y * size;
+      var crRow = ((y >> 2) & 255) << 8;
 
       for (var x = 0; x < size; x++) {
         var u = x * inv;
         var pIdx = pRow + x;
 
-        // sin(A+B) = sinA cosB + cosA sinB, sin(A-B) = sinA cosB - cosA sinB
         var sc1 = sinTwU[x] * cV;
         var sc2 = cosTwU[x] * sV;
         var twill = 0.5 + 0.5 * (sc1 + sc2);
         var crossWeave = 0.5 + 0.5 * (sc1 - sc2);
 
-        var nap = sample256(fbmNap, u, v);
-        var crush = fbmCrush[((y >> 2) << 8) + (x >> 2)];
+        var nap = sample256Aligned1024(fbmNap, x, y);
+        var crush = fbmCrush[crRow + ((x >> 2) & 255)];
 
         var dU = u < 1.0 - u ? u : 1.0 - u;
         var dEdge = dU < dV ? dU : dV;
 
         var goldThread = 0.0;
-        if (dEdge >= 0.022 && dEdge <= 0.088) {
-          var outerLine = (dEdge > 0.024 && dEdge < 0.031) ? 1.0 : 0.0;
-          var innerLine = (dEdge > 0.080 && dEdge < 0.086) ? 1.0 : 0.0;
-          var bandMid = (dEdge > 0.035 && dEdge < 0.076) ? 1.0 : 0.0;
-          var rosette = sinU44[x] * sv56;
-          var diag = ((u * 22.0 + v * 28.0) * 2.0);
-          var frac = diag - (diag | 0);
-          var lattice = (frac < 0.16 || frac > 0.84) ? 0.85 : 0.0;
-          var motif = bandMid * (rosette > 0.52 ? 1.0 : lattice);
-          var rawGold = outerLine > innerLine ? outerLine : innerLine;
-          if (motif > rawGold) rawGold = motif;
-          goldThread = rawGold * (0.68 + 0.32 * crossWeave);
-        } else if (dEdge > 0.098 && dEdge < 0.103) {
-          goldThread = 0.55 * twill;
+        if (dEdge >= 0.022 && dEdge <= 0.103) {
+          if (dEdge <= 0.088) {
+            var outerLine = (dEdge > 0.024 && dEdge < 0.031) ? 1.0 : 0.0;
+            var innerLine = (dEdge > 0.080 && dEdge < 0.086) ? 1.0 : 0.0;
+            var rawGold = outerLine > innerLine ? outerLine : innerLine;
+            if (dEdge > 0.035 && dEdge < 0.076) {
+              var rosette = sinU44[x] * sv56;
+              var motif;
+              if (rosette > 0.52) {
+                motif = 1.0;
+              } else {
+                var diag = (u * 22.0 + v * 28.0) * 2.0;
+                var frac = diag - (diag | 0);
+                motif = (frac < 0.16 || frac > 0.84) ? 0.85 : 0.0;
+              }
+              if (motif > rawGold) rawGold = motif;
+            }
+            goldThread = rawGold * (0.68 + 0.32 * crossWeave);
+          } else if (dEdge > 0.098) {
+            goldThread = 0.55 * twill;
+          }
         }
 
         var velvetShade = clamp01(0.36 + 0.46 * nap + 0.18 * crush + (twill - 0.5) * 0.10);
-        var vr = 28 + 68 * velvetShade;
-        var vg = 6 + 13 * velvetShade;
-        var vb = 11 + 23 * velvetShade;
+        var vr = 32 + 78 * velvetShade;
+        var vg = 7 + 15 * velvetShade;
+        var vb = 13 + 26 * velvetShade;
 
         buf.c32[pIdx] = packRGBA(
-          vr * (1.0 - goldThread) + 216 * goldThread,
-          vg * (1.0 - goldThread) + 170 * goldThread,
-          vb * (1.0 - goldThread) + 72 * goldThread,
+          vr * (1.0 - goldThread) + 222 * goldThread,
+          vg * (1.0 - goldThread) + 176 * goldThread,
+          vb * (1.0 - goldThread) + 76 * goldThread,
           255
         );
         buf.height[pIdx] = 0.42 + twill * 0.14 + nap * 0.10 + goldThread * 0.30;
-        buf.r32[pIdx] = packGray(((0.88 + (1.0 - nap) * 0.08) * (1.0 - goldThread) + 0.24 * goldThread) * 255.0);
+        buf.r32[pIdx] = packGray(((0.86 + (1.0 - nap) * 0.08) * (1.0 - goldThread) + 0.22 * goldThread) * 255.0);
         buf.m32[pIdx] = packGray((0.02 * (1.0 - goldThread) + 0.88 * goldThread) * 255.0);
       }
     }
     return finalizePBRSet(buf, 1.9, 1, 1, true);
   }
 
-  // honedDarkSlate: 水磨き黒粘板岩プレート・下段石座用 (512x512)
   function createHonedDarkSlateSet(size) {
     size = size || 512;
     var buf = allocPBRBuffers(size, false);
@@ -759,55 +1380,56 @@
     for (var y = 0; y < size; y++) {
       var v = y * inv;
       var pRow = y * size;
+      var rS = (y & 255) << 8;
       for (var x = 0; x < size; x++) {
         var u = x * inv;
         var pIdx = pRow + x;
-        var strata = sample256(fbm1, u, v * 2.0);
+        var strata = fbm1[rS + ((x >> 1) & 255)];
         var cleave = sample256(fbm2, u * 0.5 + strata * 0.12, v * 2.0);
         var hairline = Math.abs(strata - 0.52) < 0.014 ? 1.0 : 0.0;
         var t = clamp01(0.32 + strata * 0.45 + cleave * 0.25 + hairline * 0.18);
 
-        buf.c32[pIdx] = packRGBA(22 + 24 * t, 25 + 25 * t, 31 + 27 * t, 255);
+        buf.c32[pIdx] = packRGBA(24 + 28 * t, 27 + 29 * t, 34 + 31 * t, 255);
         buf.height[pIdx] = 0.5 + (strata - 0.5) * 0.22 + (cleave - 0.5) * 0.18 - hairline * 0.12;
-        buf.r32[pIdx] = packGray((0.38 + (1.0 - cleave) * 0.18) * 255.0);
+        buf.r32[pIdx] = packGray((0.36 + (1.0 - cleave) * 0.18) * 255.0);
       }
     }
     return finalizePBRSet(buf, 1.5, 1, 1, false);
   }
 
-  // ebonizedOakSuede: 黒檀染め古木 ＆ 起毛ダークスエード革張り (512x512 × 2)
   function createEbonizedOakSuedeSet(size) {
     size = size || 512;
-    var bufW = allocPBRBuffers(size, false);
-    var bufS = allocPBRBuffers(size, false);
+    var bufW = allocPBRBuffers(size, false, 0);
+    var bufS = allocPBRBuffers(size, false, 1);
     var fbm1 = bakeFBM2D(2203, 8, 3);
     var fbm2 = bakeFBM2D(2213, 16, 3);
     var rawG = buildNoiseGrid(2221);
     var inv = 1.0 / size;
 
     for (var y = 0; y < size; y++) {
-      var v = y * inv;
+      var v9 = y * inv * 9.0;
       var pRow = y * size;
       var rNapY = ((y >> 1) & 255) << 8;
+      var rPoreY = (((y * 3) >> 2) & 255) << 8;
       for (var x = 0; x < size; x++) {
-        var u = x * inv;
         var pIdx = pRow + x;
+        var gIdx = rNapY + (x >> 1);
 
-        var n1 = fbm1[((y >> 1) << 8) + (x >> 1)];
-        var ring = 0.5 + 0.5 * Math.sin((v * 9.0 + n1 * 2.4) * 6.2831853);
-        var pore = rawG[(((y * 3) >> 2) & 255) << 8 | ((x >> 2) & 255)] > 0.78 ? 1.0 : 0.0;
+        var n1 = fbm1[gIdx];
+        var ring = 0.5 + 0.5 * fastSin01(v9 + n1 * 2.4);
+        var pore = rawG[rPoreY | ((x >> 2) & 255)] > 0.78 ? 1.0 : 0.0;
 
         var wt = clamp01(0.28 + ring * 0.58 + n1 * 0.18 - pore * 0.22);
-        bufW.c32[pIdx] = packRGBA(20 + 25 * wt, 15 + 19 * wt, 12 + 15 * wt, 255);
+        bufW.c32[pIdx] = packRGBA(23 + 30 * wt, 17 + 22 * wt, 14 + 17 * wt, 255);
         bufW.height[pIdx] = 0.5 + ring * 0.22 - pore * 0.25;
-        bufW.r32[pIdx] = packGray((0.40 + (1.0 - ring) * 0.22 + pore * 0.16) * 255.0);
+        bufW.r32[pIdx] = packGray((0.38 + (1.0 - ring) * 0.22 + pore * 0.16) * 255.0);
 
         var napFine = rawG[rNapY + (x & 255)];
-        var brush = fbm2[((y >> 1) << 8) + (x >> 1)];
+        var brush = fbm2[gIdx];
         var st = clamp01(0.35 + brush * 0.42 + napFine * 0.25);
-        bufS.c32[pIdx] = packRGBA(28 + 26 * st, 19 + 17 * st, 16 + 13 * st, 255);
+        bufS.c32[pIdx] = packRGBA(32 + 30 * st, 22 + 20 * st, 19 + 16 * st, 255);
         bufS.height[pIdx] = 0.45 + napFine * 0.28 + brush * 0.15;
-        bufS.r32[pIdx] = packGray((0.89 + (1.0 - napFine) * 0.06) * 255.0);
+        bufS.r32[pIdx] = packGray((0.88 + (1.0 - napFine) * 0.06) * 255.0);
       }
     }
     return {
@@ -816,7 +1438,6 @@
     };
   }
 
-  // serpentineMarble: 右脇タマゴ祭壇下の蛇紋岩大理石 (512x512)
   function createSerpentineMarbleSet(size) {
     size = size || 512;
     var buf = allocPBRBuffers(size, false);
@@ -827,18 +1448,21 @@
     for (var y = 0; y < size; y++) {
       var v = y * inv;
       var pRow = y * size;
+      var r0 = ((y >> 1) & 255) << 8;
       for (var x = 0; x < size; x++) {
         var u = x * inv;
         var pIdx = pRow + x;
-        var swirl = sample256(fbm1, u, v);
+        var swirl = fbm1[r0 + ((x >> 1) & 255)];
         var detail = sample256(fbm2, u + swirl * 0.22, v - swirl * 0.18);
-        var greenVein = 1.0 - smoothstep(0.0, 0.045, Math.abs(detail - 0.49));
-        var goldVein = 1.0 - smoothstep(0.0, 0.022, Math.abs(swirl - 0.56));
+        var dAbs = Math.abs(detail - 0.49);
+        var sAbs = Math.abs(swirl - 0.56);
+        var greenVein = dAbs < 0.045 ? (1.0 - smoothstep(0.0, 0.045, dAbs)) : 0.0;
+        var goldVein = sAbs < 0.022 ? (1.0 - smoothstep(0.0, 0.022, sAbs)) : 0.0;
 
         buf.c32[pIdx] = packRGBA(
-          14 + swirl * 20 + greenVein * 48 + goldVein * 96,
-          29 + swirl * 34 + greenVein * 82 + goldVein * 92,
-          22 + swirl * 26 + greenVein * 62 + goldVein * 68,
+          16 + swirl * 24 + greenVein * 52 + goldVein * 102,
+          34 + swirl * 40 + greenVein * 88 + goldVein * 96,
+          26 + swirl * 30 + greenVein * 66 + goldVein * 70,
           255
         );
         buf.height[pIdx] = 0.5 + (swirl - 0.5) * 0.12 - greenVein * 0.08 + goldVein * 0.06;
@@ -848,7 +1472,6 @@
     return finalizePBRSet(buf, 0.95, 1, 1, false);
   }
 
-  // agedCopperTray: 鍛金古銅受け皿 (512x512)
   function createAgedCopperTraySet(size) {
     size = size || 512;
     var buf = allocPBRBuffers(size, false);
@@ -864,30 +1487,26 @@
         var hammer = fbm1[gIdx];
         var dimple = Math.abs(hammer - 0.5) * 2.0;
         var patina = fbm2[gIdx];
-        var verdigris = smoothstep(0.58, 0.84, patina) * (1.0 - dimple * 0.45);
-        var soot = smoothstep(0.55, 0.85, 1.0 - dimple) * 0.55;
+        var verdigris = patina > 0.58 ? smoothstep(0.58, 0.84, patina) * (1.0 - dimple * 0.45) : 0.0;
+        var soot = (1.0 - dimple) > 0.55 ? smoothstep(0.55, 0.85, 1.0 - dimple) * 0.50 : 0.0;
 
-        var r = (125 + dimple * 44) * (1.0 - soot) + 32 * soot;
-        var g = (67 + dimple * 30) * (1.0 - soot) + 36 * soot;
-        var b = (45 + dimple * 20) * (1.0 - soot) + 34 * soot;
+        var r = (135 + dimple * 48) * (1.0 - soot) + 36 * soot;
+        var g = (74 + dimple * 34) * (1.0 - soot) + 40 * soot;
+        var b = (48 + dimple * 22) * (1.0 - soot) + 36 * soot;
 
         buf.c32[pIdx] = packRGBA(
-          r * (1.0 - verdigris) + 46 * verdigris,
-          g * (1.0 - verdigris) + 84 * verdigris,
-          b * (1.0 - verdigris) + 72 * verdigris,
+          r * (1.0 - verdigris) + 48 * verdigris,
+          g * (1.0 - verdigris) + 92 * verdigris,
+          b * (1.0 - verdigris) + 78 * verdigris,
           255
         );
         buf.height[pIdx] = 0.42 + dimple * 0.42 - verdigris * 0.12;
-        var roughF = 0.28 + soot * 0.22 + verdigris * 0.24 + (1.0 - dimple) * 0.10;
+        var roughF = 0.26 + soot * 0.22 + verdigris * 0.24 + (1.0 - dimple) * 0.10;
         buf.r32[pIdx] = packGray((roughF > 0.68 ? 0.68 : roughF) * 255.0);
       }
     }
     return finalizePBRSet(buf, 2.0, 1, 1, false);
   }
-
-  // =========================================================================
-  // 4.1.3 天秤・飾り棚の多段階金属テクスチャ群
-  // =========================================================================
 
   function createPatinatedCastBronzeSet(size) {
     size = size || 512;
@@ -903,17 +1522,17 @@
         var pIdx = pRow + x;
         var castSand = rawSand[sRow + (x & 255)];
         var age = fbmAge[gRow + (x >> 1)];
-        var rub = smoothstep(0.30, 0.78, age);
+        var rub = smoothstep(0.28, 0.78, age);
         var cs = castSand - 0.5;
 
         buf.c32[pIdx] = packRGBA(
-          44 + 78 * rub + cs * 14,
-          34 + 62 * rub + cs * 12,
-          22 + 32 * rub + cs * 8,
+          48 + 86 * rub + cs * 14,
+          37 + 68 * rub + cs * 12,
+          24 + 36 * rub + cs * 8,
           255
         );
         buf.height[pIdx] = 0.45 + castSand * 0.26 + age * 0.20;
-        buf.r32[pIdx] = packGray((0.74 - rub * 0.28 + (1.0 - castSand) * 0.04) * 255.0);
+        buf.r32[pIdx] = packGray((0.72 - rub * 0.28 + (1.0 - castSand) * 0.04) * 255.0);
       }
     }
     return finalizePBRSet(buf, 1.8, 2, 2, false);
@@ -927,7 +1546,7 @@
     var inv = 1.0 / size;
 
     for (var y = 0; y < size; y++) {
-      var latheLine = 0.5 + 0.5 * Math.sin(y * inv * 160.0 * 6.2831853);
+      var latheLine = 0.5 + 0.5 * fastSin01(y * inv * 160.0);
       var pRow = y * size;
       var gRow = (y >> 1) << 8;
       var bRow = (y & 255) << 8;
@@ -937,7 +1556,7 @@
         var sheen = fbmSheen[gRow + (x >> 1)];
         var t = clamp01(0.45 + sheen * 0.38 + brush * 0.12 + latheLine * 0.08);
 
-        buf.c32[pIdx] = packRGBA(196 + 44 * t, 150 + 58 * t, 68 + 68 * t, 255);
+        buf.c32[pIdx] = packRGBA(198 + 44 * t, 152 + 58 * t, 70 + 68 * t, 255);
         buf.height[pIdx] = 0.5 + (brush - 0.5) * 0.16 + (latheLine - 0.5) * 0.08;
         buf.r32[pIdx] = packGray((0.16 + (1.0 - t) * 0.16) * 255.0);
       }
@@ -961,19 +1580,14 @@
         var pit = rawPit[ptRow + ((x >> 2) & 255)] > 0.77 ? 1.0 : 0.0;
         var t = clamp01(scaleN * 0.85 - pit * 0.25);
 
-        buf.c32[pIdx] = packRGBA(20 + 26 * t, 22 + 28 * t, 27 + 32 * t, 255);
+        buf.c32[pIdx] = packRGBA(22 + 28 * t, 24 + 30 * t, 30 + 34 * t, 255);
         buf.height[pIdx] = 0.52 + (scaleN - 0.5) * 0.42 - pit * 0.30;
-        buf.r32[pIdx] = packGray((0.52 + (1.0 - scaleN) * 0.24 + pit * 0.08) * 255.0);
+        buf.r32[pIdx] = packGray((0.50 + (1.0 - scaleN) * 0.24 + pit * 0.08) * 255.0);
       }
     }
     return finalizePBRSet(buf, 2.2, 2, 2, false);
   }
 
-  // =========================================================================
-  // 4.1.4 タマゴ・水盤・石造建築・植生・夕暮れ雲テクスチャ群
-  // =========================================================================
-
-  // calcifiedEggShell: タマゴ殻 (1024x1024)
   function createCalcifiedEggShellSet(size) {
     size = size || 1024;
     var buf = allocPBRBuffers(size, true);
@@ -989,15 +1603,14 @@
       var prRow = ((y >> 2) & 255) << 8;
 
       for (var x = 0; x < size; x++) {
-        var u = x * inv;
         var pIdx = pRow + x;
-        var mottle = sample256(fbmMottle, u, v);
-        var fine = fbmFine[((y >> 2) << 8) + (x >> 2)];
+        var mottle = sample256Aligned1024(fbmMottle, x, y);
+        var fine = fbmFine[prRow + ((x >> 2) & 255)];
         var poreVal = rawPore[prRow + ((x >> 2) & 255)];
         var pore = poreVal > 0.81 ? (poreVal - 0.81) * 5.0 : 0.0;
 
         var fissure = Math.abs(mottle + (fine - 0.5) * 0.22 - 0.515);
-        var goldVein = (1.0 - smoothstep(0.0, 0.015, fissure)) * smoothstep(0.35, 0.72, fine);
+        var goldVein = fissure < 0.015 ? (1.0 - smoothstep(0.0, 0.015, fissure)) * smoothstep(0.35, 0.72, fine) : 0.0;
 
         var sh = gradV * (0.86 + 0.16 * mottle + (fine - 0.5) * 0.06) - pore * 0.06;
         buf.c32[pIdx] = packRGBA(
@@ -1014,7 +1627,6 @@
     return finalizePBRSet(buf, 2.0, 1, 1, false);
   }
 
-  // waterNormalAndBed: 水面法線 ＋ 沈水石肌・コースティクス (512x512)
   function createWaterNormalAndBedSet(size) {
     size = size || 512;
     var fbm1 = bakeFBM2D(1919, 8, 3);
@@ -1022,7 +1634,7 @@
     var fbmStone = bakeFBM2D(1949, 16, 3);
     var inv = 1.0 / size;
 
-    var waterHeight = new Float32Array(size * size);
+    var waterHeight = getScratchHeight(size * size + 2);
     var bufBed = allocPBRBuffers(size, false);
 
     for (var y = 0; y < size; y++) {
@@ -1071,7 +1683,6 @@
     };
   }
 
-  // weatheredLimestone: 風化石灰岩切石積み (1024x1024)
   function createWeatheredLimestoneSet(size) {
     size = size || 1024;
     var buf = allocPBRBuffers(size, false);
@@ -1108,20 +1719,22 @@
         var ex = bx < 1.0 - bx ? bx : 1.0 - bx;
         var ey = by < 1.0 - by ? by : 1.0 - by;
         var dEdge = ex < ey ? ex : ey;
-        var joint = 1.0 - smoothstep(0.014, 0.042, dEdge);
+        var joint = dEdge < 0.042 ? (1.0 - smoothstep(0.014, 0.042, dEdge)) : 0.0;
 
-        var rock = sample256(fbmRock, u, v);
+        var rock = sample256Aligned1024(fbmRock, x, y);
         var pit = rawPit[ptRow + ((x >> 1) & 255)] > 0.80 ? 1.0 : 0.0;
 
         var t = clamp01(0.28 + rock * 0.52 + (hash - 0.5) * 0.28 - pit * 0.14);
-        var r = 72 + 42 * t + warmShift * 10;
-        var g = 65 + 37 * t + warmShift * 7;
-        var b = 57 + 31 * t + warmShift * 3;
+        var r = 74 + 44 * t + warmShift * 10;
+        var g = 67 + 39 * t + warmShift * 7;
+        var b = 59 + 33 * t + warmShift * 3;
 
-        var moss = damp * smoothstep(0.48, 0.78, rock) * 0.55;
-        r = r * (1.0 - damp * 0.24) * (1.0 - moss) + 46 * moss;
-        g = g * (1.0 - damp * 0.20) * (1.0 - moss) + 64 * moss;
-        b = b * (1.0 - damp * 0.22) * (1.0 - moss) + 38 * moss;
+        if (damp > 0.0) {
+          var moss = damp * smoothstep(0.48, 0.78, rock) * 0.55;
+          r = r * (1.0 - damp * 0.24) * (1.0 - moss) + 46 * moss;
+          g = g * (1.0 - damp * 0.20) * (1.0 - moss) + 64 * moss;
+          b = b * (1.0 - damp * 0.22) * (1.0 - moss) + 38 * moss;
+        }
 
         var jMix = 0.78 * joint;
         buf.c32[pIdx] = packRGBA(
@@ -1141,7 +1754,6 @@
     return set;
   }
 
-  // stoneFloor: 室内・テラス大判石畳床 (1024x1024)
   function createStoneFloorSet(size) {
     size = size || 1024;
     var buf = allocPBRBuffers(size, false);
@@ -1173,9 +1785,10 @@
         var by = tv - warp;
         var ex = bx < 1.0 - bx ? bx : 1.0 - bx;
         var ey = by < 1.0 - by ? by : 1.0 - by;
-        var mortar = 1.0 - smoothstep(0.010, 0.036, ex < ey ? ex : ey);
+        var dMin = ex < ey ? ex : ey;
+        var mortar = dMin < 0.036 ? (1.0 - smoothstep(0.010, 0.036, dMin)) : 0.0;
 
-        var n = sample256(fbmN, u, v);
+        var n = sample256Aligned1024(fbmN, x, y);
         var shade = 0.56 + 0.34 * n + 0.16 * (cellId - 0.5);
         var mMix = 0.68 * mortar;
 
@@ -1192,12 +1805,11 @@
     return finalizePBRSet(buf, 2.3, 4, 3, false);
   }
 
-  // barkAndFoliage: 縦裂け樹皮・葉叢凹凸・谷間の苔草地 (512x512)
   function createBarkAndFoliageSet(size) {
     size = size || 512;
-    var bufBark = allocPBRBuffers(size, false);
-    var bufLeaf = allocPBRBuffers(size, false);
-    var bufTerrain = allocPBRBuffers(size, false);
+    var bufBark = allocPBRBuffers(size, false, 0);
+    var bufLeaf = allocPBRBuffers(size, false, 1);
+    var bufTerrain = allocPBRBuffers(size, false, 2);
     var fbm1 = bakeFBM2D(2707, 16, 3);
     var fbm2 = bakeFBM2D(2719, 8, 3);
     var rawS = buildNoiseGrid(2731);
@@ -1206,46 +1818,118 @@
     for (var y = 0; y < size; y++) {
       var pRow = y * size;
       var gRow = (y >> 1) << 8;
+      var wRow = (y >> 2) << 8;
       var sRow = (y & 255) << 8;
       for (var x = 0; x < size; x++) {
-        var u = x * inv;
+        var u7 = x * inv * 7.0;
         var pIdx = pRow + x;
         var gIdx = gRow + (x >> 1);
 
-        var barkWarp = fbm2[((y >> 2) << 8) + ((x >> 1) & 255)];
-        var fissure = Math.abs(Math.sin((u * 14.0 + barkWarp * 2.2) * 3.14159265));
+        var barkWarp = fbm2[wRow + ((x >> 1) & 255)];
+        var fissure = Math.abs(fastSin01(u7 + barkWarp * 1.1));
         var bt = clamp01(0.25 + Math.sqrt(fissure) * 0.58 + barkWarp * 0.17);
-        bufBark.c32[pIdx] = packRGBA(34 + 46 * bt, 26 + 35 * bt, 21 + 26 * bt, 255);
+        bufBark.c32[pIdx] = packRGBA(36 + 48 * bt, 28 + 37 * bt, 22 + 28 * bt, 255);
         bufBark.height[pIdx] = 0.25 + fissure * 0.58;
         bufBark.r32[pIdx] = packGray((0.82 + (1.0 - fissure) * 0.14) * 255.0);
 
         var clump = fbm1[gIdx];
         var sprig = rawS[sRow + (x & 255)];
         var lt = clamp01(0.32 + clump * 0.45 + sprig * 0.30);
-        bufLeaf.c32[pIdx] = packRGBA(48 + 56 * lt, 72 + 78 * lt, 52 + 48 * lt, 255);
+        bufLeaf.c32[pIdx] = packRGBA(48 + 56 * lt, 74 + 80 * lt, 52 + 48 * lt, 255);
         bufLeaf.height[pIdx] = 0.35 + clump * 0.35 + sprig * 0.30;
         bufLeaf.r32[pIdx] = packGray((0.72 + (1.0 - sprig) * 0.20) * 255.0);
 
         var patch = fbm2[gIdx];
         bufTerrain.c32[pIdx] = packRGBA(
-          36 + patch * 36 + sprig * 16,
-          50 + patch * 44 + sprig * 20,
-          34 + patch * 22 + sprig * 12,
+          42 + patch * 44 + sprig * 18,
+          56 + patch * 50 + sprig * 22,
+          38 + patch * 26 + sprig * 14,
           255
         );
         bufTerrain.height[pIdx] = 0.4 + patch * 0.32 + sprig * 0.26;
-        bufTerrain.r32[pIdx] = packGray((0.84 + (1.0 - sprig) * 0.12) * 255.0);
+        bufTerrain.r32[pIdx] = packGray((0.82 + (1.0 - sprig) * 0.14) * 255.0);
       }
     }
 
     return {
       bark: finalizePBRSet(bufBark, 2.4, 1, 2, false),
       foliage: finalizePBRSet(bufLeaf, 2.1, 2, 2, false),
-      terrain: finalizePBRSet(bufTerrain, 2.0, 8, 6, false)
+      terrain: finalizePBRSet(bufTerrain, 2.1, 8, 6, false)
     };
   }
 
-  // twilightCloudVeil: 上空の夕暮れ雲レイヤー (1024x512)
+  function createDistantMountainRockSet(size) {
+    size = size || 512;
+    var buf = allocPBRBuffers(size, false);
+    var fbmCliff = bakeFBM2D(3511, 16, 4);
+    var fbmGully = bakeFBM2D(3529, 8, 3);
+    var inv = 1.0 / size;
+
+    for (var y = 0; y < size; y++) {
+      var v14 = y * inv * 14.0;
+      var pRow = y * size;
+      var gRow = ((y >> 1) & 255) << 8;
+      for (var x = 0; x < size; x++) {
+        var u = x * inv;
+        var pIdx = pRow + x;
+        var gIdx = gRow + ((x >> 1) & 255);
+
+        var cliff = fbmCliff[gIdx];
+        var gully = fbmGully[gIdx];
+
+        var strata = 0.5 + 0.5 * fastSin01(v14 + u * 2.0 + gully * 1.8);
+        var verticalRib = 1.0 - Math.abs(fastSin01(u * 9.0 + (cliff - 0.5) * 0.8));
+        var crag = clamp01(verticalRib * 0.60 + strata * 0.25 + cliff * 0.30);
+
+        var forest = (verticalRib < 0.55 && gully > 0.32)
+          ? smoothstep(0.45, 0.78, 1.0 - verticalRib) * smoothstep(0.32, 0.68, gully) * 0.55
+          : 0.0;
+
+        var r = (128.0 + 76.0 * crag) * (1.0 - forest) + 66.0 * forest;
+        var g = (118.0 + 70.0 * crag) * (1.0 - forest) + 84.0 * forest;
+        var b = (126.0 + 68.0 * crag) * (1.0 - forest) + 76.0 * forest;
+
+        buf.c32[pIdx] = packRGBA(r, g, b, 255);
+        buf.height[pIdx] = clamp01(0.28 + verticalRib * 0.42 + strata * 0.16 + (cliff - 0.5) * 0.20);
+        buf.r32[pIdx] = packGray((0.80 + (1.0 - crag) * 0.15) * 255.0);
+      }
+    }
+    return finalizePBRSet(buf, 2.3, 4, 2, false);
+  }
+
+  function createValleyMistTexture(w, h) {
+    w = w || 512;
+    h = h || 256;
+    var c = makeCanvas(w, h);
+    var ctx = c.getContext('2d');
+    var img = ctx.createImageData(w, h);
+    var dst32 = new Uint32Array(img.data.buffer);
+    var fbmA = bakeFBM2D(3607, 4, 4);
+    var fbmB = bakeFBM2D(3623, 8, 3);
+    var invW = 1.0 / w;
+    var invH = 1.0 / h;
+
+    for (var y = 0; y < h; y++) {
+      var v = y * invH;
+      var sV = Math.sin(v * 3.14159265);
+      var vEnv = sV * sV * 185.0;
+      var pRow = y * w;
+      var rA = (y & 255) << 8;
+      for (var x = 0; x < w; x++) {
+        var n1 = fbmA[rA + (x & 255)];
+        var n2 = sample256(fbmB, x * invW * 3.0 + n1 * 0.18, v * 1.3);
+        var billow = smoothstep(0.32, 0.78, n1 * 0.65 + n2 * 0.35);
+        var sh = 224.0 + 31.0 * n1;
+        dst32[pRow + x] = packRGBA(sh, sh * 0.96, sh, billow * vEnv);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    var tex = makeCanvasTexture(c, true, 1, 1, false);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    return tex;
+  }
+
   function createTwilightCloudVeilTexture(w, h) {
     w = w || 1024;
     h = h || 512;
@@ -1261,13 +1945,14 @@
 
     var sunAzArr = new Float32Array(w);
     for (var xi = 0; xi < w; xi++) {
-      sunAzArr[xi] = 0.42 + 0.58 * (0.5 + 0.5 * Math.cos((xi * invW - 0.62) * 6.2831853));
+      sunAzArr[xi] = 0.38 + 0.62 * Math.pow(0.5 + 0.5 * Math.cos((xi * invW - 0.62) * 6.2831853), 0.85);
     }
 
     for (var y = 0; y < h; y++) {
       var v = y * invH;
       var bandEnv = smoothstep(0.14, 0.44, v) * (1.0 - smoothstep(0.80, 0.98, v));
       var pRow = y * w;
+      if (bandEnv <= 0.001) continue;
       for (var x = 0; x < w; x++) {
         var u = x * invW;
         var warp = fbmWarp[((y >> 2) << 8) + (x >> 2)] - 0.5;
@@ -1276,22 +1961,72 @@
 
         var cloud = sample256(fbmCloud, cu, cv);
         var wisp = fbmWisp[((y >> 1) << 8) + (x >> 2)];
-        var density = smoothstep(0.45, 0.78, cloud * 0.76 + wisp * 0.24) * bandEnv;
+        var density = smoothstep(0.44, 0.78, cloud * 0.76 + wisp * 0.24) * bandEnv;
+        if (density <= 0.002) continue;
 
-        var cloudBelow = sample256(fbmCloud, cu, cv + 0.048);
-        var underLit = clamp01((cloud - cloudBelow) * 3.6 + (v - 0.42) * 0.85) * sunAzArr[x];
-        if (underLit > 1.0) underLit = 1.0;
+        var cloudBelow = sample256(fbmCloud, cu, cv + 0.050);
+        var underLit = clamp01(((cloud - cloudBelow) * 4.5 + (v - 0.40) * 1.06) * sunAzArr[x]);
 
         dst32[pRow + x] = packRGBA(
-          43 + 183 * underLit,
-          34 + 94 * underLit,
-          64 + 12 * underLit,
-          density * 212.0
+          36 + 212 * underLit,
+          28 + 114 * underLit,
+          62 + 22 * underLit,
+          density * 218.0
         );
       }
     }
     ctx.putImageData(img, 0, 0);
     var tex = makeCanvasTexture(c, true, 1, 1, false);
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    return tex;
+  }
+
+  function createHighCirrusTexture(w, h) {
+    w = w || 1024;
+    h = h || 512;
+    var c = makeCanvas(w, h);
+    var ctx = c.getContext('2d');
+    var img = ctx.createImageData(w, h);
+    var dst32 = new Uint32Array(img.data.buffer);
+    var fbmStreak = bakeFBM2D(3701, 16, 3);
+    var fbmFlow = bakeFBM2D(3719, 4, 3);
+    var invW = 1.0 / w;
+    var invH = 1.0 / h;
+
+    var sunGlowU = new Float32Array(w);
+    for (var xi = 0; xi < w; xi++) {
+      sunGlowU[xi] = 0.32 + 0.68 * (0.5 + 0.5 * Math.cos((xi * invW - 0.60) * 6.2831853));
+    }
+
+    for (var y = 0; y < h; y++) {
+      var v = y * invH;
+      var altEnv = smoothstep(0.08, 0.32, v) * (1.0 - smoothstep(0.68, 0.92, v));
+      if (altEnv <= 0.001) continue;
+      var pRow = y * w;
+      var fRow = ((y >> 1) & 255) << 8;
+      for (var x = 0; x < w; x++) {
+        var u = x * invW;
+        var flow = fbmFlow[fRow + ((x >> 2) & 255)] - 0.5;
+        var su = u + flow * 0.22 + v * 0.35;
+        var sv = v * 4.5 + flow * 0.42;
+        var s1 = sample256(fbmStreak, su, sv);
+        var s2 = fbmStreak[(((sv * 128.0) | 0) & 255) << 8 | (((su * 256.0 + 79.0) | 0) & 255)];
+        var mixS = s1 * 0.68 + s2 * 0.32;
+        if (mixS <= 0.54) continue;
+        var wisp = smoothstep(0.54, 0.84, mixS) * altEnv;
+
+        var warm = clamp01(sunGlowU[x] * (0.55 + 0.45 * s1));
+        dst32[pRow + x] = packRGBA(
+          132.0 + 112.0 * warm,
+          104.0 + 62.0 * warm,
+          148.0 - 36.0 * warm,
+          wisp * 168.0
+        );
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    var tex = makeCanvasTexture(c, true, 1, 1, false);
+    tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.ClampToEdgeWrapping;
     return tex;
   }
@@ -1304,7 +2039,7 @@
     var inv = 1.0 / size;
 
     for (var y = 0; y < size; y++) {
-      var v = y * inv;
+      var v18 = y * inv * 18.0;
       var pRow = y * size;
       var gRow = (y >> 1) << 8;
       for (var x = 0; x < size; x++) {
@@ -1312,8 +2047,9 @@
         var gIdx = gRow + (x >> 1);
         var n1 = fbm1[gIdx];
         var n2 = fbm2[gIdx];
-        var stria = 0.5 + 0.5 * Math.sin((v * 18.0 + n1 * 2.4) * 6.2831853);
-        var vein = 1.0 - smoothstep(0.0, 0.028, Math.abs(n1 - 0.5));
+        var stria = 0.5 + 0.5 * fastSin01(v18 + n1 * 2.4);
+        var nAbs = Math.abs(n1 - 0.5);
+        var vein = nAbs < 0.028 ? (1.0 - smoothstep(0.0, 0.028, nAbs)) : 0.0;
         var base = 182 + stria * 44 + (n2 - 0.5) * 24;
 
         buf.c32[pIdx] = packRGBA(base + vein * 64, base * 0.97 + vein * 56, base * 0.96 + vein * 42, 255);
@@ -1356,15 +2092,27 @@
     var ctx = c.getContext('2d');
     var half = size * 0.5;
     var grad = ctx.createRadialGradient(half, half, size * 0.03, half, half, half);
-    grad.addColorStop(0.0, 'rgba(6, 4, 10, 0.84)');
-    grad.addColorStop(0.42, 'rgba(10, 7, 14, 0.50)');
-    grad.addColorStop(0.76, 'rgba(14, 10, 18, 0.15)');
+    grad.addColorStop(0.0, 'rgba(6, 4, 10, 0.86)');
+    grad.addColorStop(0.42, 'rgba(10, 7, 14, 0.52)');
+    grad.addColorStop(0.76, 'rgba(14, 10, 18, 0.16)');
     grad.addColorStop(1.0, 'rgba(14, 10, 18, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, size, size);
     var tex = new THREE.CanvasTexture(c);
     tex.needsUpdate = true;
     return tex;
+  }
+
+  function createLinearShelfAOTexture() {
+    var c = makeCanvas(32, 128);
+    var ctx = c.getContext('2d');
+    var grad = ctx.createLinearGradient(0, 0, 0, 128);
+    grad.addColorStop(0.0, 'rgba(6, 3, 9, 0.80)');
+    grad.addColorStop(0.42, 'rgba(8, 4, 12, 0.42)');
+    grad.addColorStop(1.0, 'rgba(8, 4, 12, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 32, 128);
+    return makeCanvasTexture(c, false, 1, 1, true);
   }
 
   function createCausticShadowTexture(size, causticRgbaCenter, causticRgbaMid) {
@@ -1374,9 +2122,9 @@
     var half = size * 0.5;
 
     var shadowGrad = ctx.createRadialGradient(half, half, size * 0.04, half, half, half);
-    shadowGrad.addColorStop(0.0, 'rgba(14, 8, 16, 0.22)');
-    shadowGrad.addColorStop(0.34, 'rgba(8, 5, 12, 0.72)');
-    shadowGrad.addColorStop(0.64, 'rgba(10, 7, 14, 0.42)');
+    shadowGrad.addColorStop(0.0, 'rgba(14, 8, 16, 0.24)');
+    shadowGrad.addColorStop(0.34, 'rgba(8, 5, 12, 0.74)');
+    shadowGrad.addColorStop(0.64, 'rgba(10, 7, 14, 0.44)');
     shadowGrad.addColorStop(1.0, 'rgba(10, 7, 14, 0.0)');
     ctx.fillStyle = shadowGrad;
     ctx.fillRect(0, 0, size, size);
@@ -1420,6 +2168,7 @@
   }
 
   function createAllProceduralTextures() {
+    var tStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     var trig512 = buildSphereTrigTables(512);
 
     var orbSets = {
@@ -1431,8 +2180,10 @@
     };
 
     var stoneFloor = createStoneFloorSet(1024);
-    var agedOakPlanks = createAgedOakPlanksSet(1024);
+    var agedOakPlanks = createAgedOakPlanksSet(2048);
     var crimsonWovenRunner = createCrimsonWovenRunnerSet(1024);
+    var tuftedDamaskVelvet = createTuftedDamaskVelvetSet(512);
+    var bookAndCeramic = createBookAndCeramicDetailSets(512);
     var honedDarkSlate = createHonedDarkSlateSet(512);
     var ebonizedOakSuede = createEbonizedOakSuedeSet(512);
     var serpentineMarble = createSerpentineMarbleSet(512);
@@ -1446,11 +2197,15 @@
     var waterNormalAndBed = createWaterNormalAndBedSet(512);
     var weatheredLimestone = createWeatheredLimestoneSet(1024);
     var barkAndFoliage = createBarkAndFoliageSet(512);
+    var mountainRock = createDistantMountainRockSet(512);
+    var valleyMist = createValleyMistTexture(512, 256);
     var twilightCloudVeil = createTwilightCloudVeilTexture(1024, 512);
+    var highCirrus = createHighCirrusTexture(1024, 512);
     var crystalStone = createPhilosopherCrystalSet(512);
     var parchmentAndWax = createParchmentAndWaxSet(512);
 
     var contactAO = createContactAOTexture(256);
+    var shelfLinearAO = createLinearShelfAOTexture();
     var causticShadows = {
       red: createCausticShadowTexture(256, 'rgba(255, 72, 104, 0.72)', 'rgba(180, 20, 48, 0.30)'),
       purple: createCausticShadowTexture(256, 'rgba(198, 108, 255, 0.68)', 'rgba(116, 36, 196, 0.28)'),
@@ -1458,10 +2213,20 @@
     };
     var starGlow = createSoftGlowSpriteTexture(128);
 
+    // 初期化完了後にスクラッチハイトプールを解放してメモリを節約
+    HEIGHT_POOL = {};
+
+    var tEnd = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+
     return {
+      generationTimeMs: +(tEnd - tStart).toFixed(2),
       orbSets: orbSets,
       agedOakPlanks: agedOakPlanks,
       crimsonWovenRunner: crimsonWovenRunner,
+      tuftedDamaskVelvet: tuftedDamaskVelvet,
+      tooledLeather: bookAndCeramic.tooledLeather,
+      illuminatedPage: bookAndCeramic.illuminatedPage,
+      majolicaGlaze: bookAndCeramic.majolicaGlaze,
       honedDarkSlate: honedDarkSlate,
       ebonizedOakSuede: ebonizedOakSuede,
       serpentineMarble: serpentineMarble,
@@ -1473,11 +2238,15 @@
       waterNormalAndBed: waterNormalAndBed,
       weatheredLimestone: weatheredLimestone,
       barkAndFoliage: barkAndFoliage,
+      mountainRock: mountainRock,
+      valleyMist: valleyMist,
       twilightCloudVeil: twilightCloudVeil,
+      highCirrus: highCirrus,
       crystalStone: crystalStone,
       parchmentAndWax: parchmentAndWax,
       stoneFloor: stoneFloor,
       contactAO: contactAO,
+      shelfLinearAO: shelfLinearAO,
       causticShadows: causticShadows,
       starGlow: starGlow,
 
