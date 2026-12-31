@@ -1,9 +1,12 @@
 /**
  * js/main.js
- * 「ボルトを つくる」（bolt_forge）3D鍛冶・旋削ワークショップ本編（3Dビジュアル全面改修版）
- * - ゲームの核（processTable.js FSM・パラメータ連鎖・2種蓄積・自動検証）と全操作・無文字・音響は完全維持
- * - 主役ワークピース1.65倍スケール＋追従スポット光＋黒皮/白銀切削新生面コントラスト
- * - 10種プロシージャルPBRテクスチャ＋明暗/冷暖対比5灯照明＋前景・中景・背景3層工房空間
+ * 「ボルトを つくる」（bolt_forge / c212_v2 全面改修版）3D鍛冶・旋削ワークショップ本編
+ * - ゲームの核（js/processTable.js FSM・遷移条件・2系統状態伝播・2種永続蓄積）と操作・無文字・音響を完全維持
+ * - 開始画面パノラマ3/4構図（fov=45, 全4工程＋前景マスター六角ボルト＆半螺合ナット＋真鍮ノギス＋中間鍛造見本を一望）
+ * - roughness*roughnessMap 二重乗算解消、非金属 metalness=0、onBeforeCompile 黒皮(0.58)/白銀切削面(0.10..0.22)ラフネス分離
+ * - 3面囲み工房建築（耐火レンガ炉裏チムニーブレスト＋下部乱石腰壁＆木笠木＋上部古漆喰＆ハーフティンバー木骨壁）
+ * - 工程連動4ゾーン立体道具配置＋床貫通タガ締めオーク丸太切り株アンビル基礎＋曇り窓ガラス・油瓶・2層水桶透過表現
+ * - 壁貫通グレア光源廃止・4シャドウ遮蔽整合照明・防振革座面パッド・建築入隅AOストリップ7本
  */
 
 import {
@@ -23,8 +26,14 @@ import {
   generateWovenCanvasClothTextures,
   generateQuenchWaterTextures,
   generateGlowingEmberTextures,
+  generateAgedLimePlasterTextures,
+  generateAshlarRubbleStoneTextures,
+  generateAgedLeatherTextures,
+  generateSootyWindowGlassTextures,
   generateContactShadowAOTexture,
+  generateCornerAOStripTexture,
   generateWaterStainDecalTexture,
+  generateSoftSmokePlumeTexture,
   generateWorkshopEnvironmentMap
 } from './textures.js';
 
@@ -32,11 +41,26 @@ import {
   mergeGeometries,
   createBeveledBoxGeometry,
   createSubdividedBoxGeometry,
+  createTaperedChimneyFlueGeometry,
   createChamferedHexHeadGeometry,
   createHelicalThreadGeometry,
+  createThreadedHexNutGeometry,
+  createVernierCaliperGeometry,
+  createSwageBlockGeometry,
+  createCutBilletSampleGeometry,
   createNotchedRawBarGeometry,
+  createChamferedSpareBarGeometry,
   createCastVBlockGeometry,
+  createBoundOakAnvilStumpGeometry,
   createLondonAnvilParts,
+  createToothedSawBladeGeometry,
+  createTurnedSawHandleParts,
+  createCastScrollBracketGeometry,
+  createBeveledBrassSocketGeometry,
+  createIrregularLumpGeometry,
+  createCrescentSawChipGeometry,
+  createTeardropSparkGeometry,
+  createFracturedShaftGeometry,
   createForgeHoodAssembly,
   createLatheMachineAssembly,
   createHelicalCoilSpringGeometry,
@@ -44,7 +68,16 @@ import {
   createHammerPartsGeometry,
   createBrassChipTrayGeometry,
   createMetalRibbonCoilGeometry,
-  createWoodenBarrelGeometry
+  createWoodenBarrelGeometry,
+  createBlacksmithTongsGeometry,
+  createFirePokerGeometry,
+  createStumpSideToolsParts,
+  createMeasuringRackToolsParts,
+  createBrassThumbOilerParts,
+  createOilGlassBottleParts,
+  createScrewPitchGaugeParts,
+  createTapDieStockGeometry,
+  createDrapedLeatherApronGeometry
 } from './geometry.js';
 
 import { WorkshopAudio } from './audio.js';
@@ -91,6 +124,31 @@ function evaluateThermalGlow(heat, outColor) {
   return 2.10 + k * 1.35;
 }
 
+/**
+ * 主役丸棒・ボルト・ナット用の「黒皮(roughness 0.58) vs 白銀切削面(roughnessFactor)」ピクセル単位分離シェーダフック
+ * Three.js r128 シェーダキャッシュ衝突防止のため固有 customProgramCacheKey を必ず付与
+ */
+function attachBlackScaleRoughnessSplit(material, cacheTag = 'v1') {
+  const keyStr = 'forged-cut-roughness-split-' + cacheTag;
+  material.customProgramCacheKey = function () {
+    return keyStr;
+  };
+  material.onBeforeCompile = function (shader) {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <roughnessmap_fragment>',
+      [
+        '#include <roughnessmap_fragment>',
+        '#ifdef USE_COLOR',
+        '  float vColLuma = dot( vColor.rgb, vec3( 0.299, 0.587, 0.114 ) );',
+        '  float cutMask = smoothstep( 0.52, 0.88, vColLuma );',
+        '  roughnessFactor = mix( 0.58, roughnessFactor, cutMask );',
+        '#endif'
+      ].join('\n')
+    );
+  };
+  return material;
+}
+
 function initWorkshopApp() {
   const THREE = window.THREE;
   if (!THREE) return;
@@ -101,7 +159,7 @@ function initWorkshopApp() {
   // 主役視覚スケール係数（processTable.js内部数値は一切変更せず描画同期層のみ拡大）
   const HERO_RADIAL_SCALE = 1.65;
   const HERO_LENGTH_SCALE = 1.24;
-  const RACK_BOLT_SCALE = 1.28;
+  const RACK_BOLT_SCALE = 1.22;
 
   const canvas = document.getElementById('forge-canvas');
   const container = document.getElementById('workshop-root');
@@ -121,14 +179,14 @@ function initWorkshopApp() {
     renderer.outputEncoding = THREE.sRGBEncoding;
   }
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.00;
+  renderer.toneMappingExposure = 1.02;
 
   const scene = new THREE.Scene();
-  // 手前〜中景は一切濁らせず、窓外の遠景のみ深い宵の冷色スレートへ溶かす
-  scene.fog = new THREE.Fog(0x0a0e16, 8.8, 28.0);
+  scene.fog = new THREE.Fog(0x090e17, 10.5, 29.0);
 
+  // パノラマ3/4構図のため fov = 45 に設定
   const camera = new THREE.PerspectiveCamera(
-    42,
+    45,
     container.clientWidth / Math.max(1, container.clientHeight),
     0.1,
     65.0
@@ -140,91 +198,164 @@ function initWorkshopApp() {
   }
 
   // =========================================================================
-  // 1. 全プロシージャルテクスチャ生成（10種素材 + 接触影AO + 水染み）とマテリアル構築
+  // 1. 全プロシージャルPBRテクスチャ生成と物理整合マテリアル構築（二重乗算バグ解消）
   // =========================================================================
   const texCobble = generateCobbleSoilGroundTextures(THREE, 1024, 1024);
   const texOak = generateOakWoodTextures(THREE, 1024, 1024);
   const texBrick = generateKilnBrickTextures(THREE, 1024, 1024);
+  const texPlaster = generateAgedLimePlasterTextures(THREE, 1024, 1024);
+  const texStoneDado = generateAshlarRubbleStoneTextures(THREE, 1024, 1024);
   const texForgedSteel = generateForgedSteelTextures(THREE, 512, 512);
   const texCastIron = generateSandCastIronTextures(THREE, 512, 512);
   const texTurnedSteel = generateTurnedSteelTextures(THREE, 512, 512);
   const texBrass = generateMachinedBrassTextures(THREE, 512, 512);
   const texCloth = generateWovenCanvasClothTextures(THREE, 512, 512);
+  const texLeather = generateAgedLeatherTextures(THREE, 512, 512);
+  const texWindowGlass = generateSootyWindowGlassTextures(THREE, 512, 512);
   const texWater = generateQuenchWaterTextures(THREE, 512, 512);
   const texEmber = generateGlowingEmberTextures(THREE, 512, 512);
   const texAO = generateContactShadowAOTexture(THREE, 256);
+  const texCornerAO = generateCornerAOStripTexture(THREE, 128, 64);
   const texWaterStain = generateWaterStainDecalTexture(THREE, 256);
+  const texSmokePlume = generateSoftSmokePlumeTexture(THREE, 128);
 
-  // 非金属のenvMapIntensity抑制、金属3系統分離、r128 InstancedMesh/vertexColors分離に完全準拠
   const MATERIALS = {
+    MAT_AGED_PLASTER: new THREE.MeshStandardMaterial({
+      name: 'MAT_AGED_PLASTER',
+      map: texPlaster.map,
+      bumpMap: texPlaster.bumpMap,
+      bumpScale: 0.016,
+      roughnessMap: texPlaster.roughnessMap,
+      roughness: 1.00,
+      metalness: 0.00,
+      envMap,
+      envMapIntensity: 0.03
+    }),
+    MAT_AGED_PLASTER_VC: new THREE.MeshStandardMaterial({
+      name: 'MAT_AGED_PLASTER_VC',
+      map: texPlaster.map,
+      bumpMap: texPlaster.bumpMap,
+      bumpScale: 0.016,
+      roughnessMap: texPlaster.roughnessMap,
+      roughness: 1.00,
+      metalness: 0.00,
+      vertexColors: true,
+      envMap,
+      envMapIntensity: 0.03
+    }),
+    MAT_STONE_DADO: new THREE.MeshStandardMaterial({
+      name: 'MAT_STONE_DADO',
+      map: texStoneDado.map,
+      bumpMap: texStoneDado.bumpMap,
+      bumpScale: 0.032,
+      roughnessMap: texStoneDado.roughnessMap,
+      roughness: 1.00,
+      metalness: 0.00,
+      envMap,
+      envMapIntensity: 0.04
+    }),
+    MAT_STONE_DADO_VC: new THREE.MeshStandardMaterial({
+      name: 'MAT_STONE_DADO_VC',
+      map: texStoneDado.map,
+      bumpMap: texStoneDado.bumpMap,
+      bumpScale: 0.032,
+      roughnessMap: texStoneDado.roughnessMap,
+      roughness: 1.00,
+      metalness: 0.00,
+      vertexColors: true,
+      envMap,
+      envMapIntensity: 0.04
+    }),
+    MAT_STONE_TRIM: new THREE.MeshStandardMaterial({
+      name: 'MAT_STONE_TRIM',
+      color: 0x9099a6,
+      map: texStoneDado.map,
+      bumpMap: texStoneDado.bumpMap,
+      bumpScale: 0.022,
+      roughnessMap: texStoneDado.roughnessMap,
+      roughness: 1.00,
+      metalness: 0.00,
+      envMap,
+      envMapIntensity: 0.04
+    }),
+    MAT_KILN_BRICK: new THREE.MeshStandardMaterial({
+      name: 'MAT_KILN_BRICK',
+      map: texBrick.map,
+      bumpMap: texBrick.bumpMap,
+      bumpScale: 0.028,
+      roughnessMap: texBrick.roughnessMap,
+      roughness: 1.00,
+      metalness: 0.00,
+      envMap,
+      envMapIntensity: 0.04
+    }),
+    MAT_KILN_BRICK_WEATHERED: new THREE.MeshStandardMaterial({
+      name: 'MAT_KILN_BRICK_WEATHERED',
+      map: texBrick.map,
+      bumpMap: texBrick.bumpMap,
+      bumpScale: 0.028,
+      roughnessMap: texBrick.roughnessMap,
+      roughness: 1.00,
+      metalness: 0.00,
+      vertexColors: true,
+      envMap,
+      envMapIntensity: 0.04
+    }),
     MAT_GROUND_COBBLE: new THREE.MeshStandardMaterial({
       name: 'MAT_GROUND_COBBLE',
       map: texCobble.map,
       bumpMap: texCobble.bumpMap,
-      bumpScale: 0.046,
+      bumpScale: 0.024,
       roughnessMap: texCobble.roughnessMap,
-      roughness: 0.90,
-      metalness: 0.05,
+      roughness: 1.00,
+      metalness: 0.00,
       envMap,
-      envMapIntensity: 0.14
+      envMapIntensity: 0.05
     }),
     MAT_OAK_WORKBENCH: new THREE.MeshStandardMaterial({
       name: 'MAT_OAK_WORKBENCH',
       map: texOak.map,
       bumpMap: texOak.bumpMap,
-      bumpScale: 0.018,
+      bumpScale: 0.015,
       roughnessMap: texOak.roughnessMap,
-      roughness: 0.68,
-      metalness: 0.03,
+      roughness: 0.98,
+      metalness: 0.00,
       envMap,
-      envMapIntensity: 0.18
+      envMapIntensity: 0.06
     }),
     MAT_OAK_HANDLE_DARK: new THREE.MeshStandardMaterial({
       name: 'MAT_OAK_HANDLE_DARK',
       color: 0xb6957a,
       map: texOak.map,
       bumpMap: texOak.bumpMap,
-      bumpScale: 0.012,
+      bumpScale: 0.010,
       roughnessMap: texOak.roughnessMap,
-      roughness: 0.50,
-      metalness: 0.04,
-      envMap,
-      envMapIntensity: 0.22
-    }),
-    MAT_KILN_BRICK: new THREE.MeshStandardMaterial({
-      name: 'MAT_KILN_BRICK',
-      map: texBrick.map,
-      bumpMap: texBrick.bumpMap,
-      bumpScale: 0.034,
-      roughnessMap: texBrick.roughnessMap,
-      roughness: 0.89,
-      metalness: 0.04,
-      envMap,
-      envMapIntensity: 0.10
-    }),
-    MAT_KILN_BRICK_WEATHERED: new THREE.MeshStandardMaterial({
-      name: 'MAT_KILN_BRICK_WEATHERED',
-      map: texBrick.map,
-      bumpMap: texBrick.bumpMap,
-      bumpScale: 0.036,
-      roughnessMap: texBrick.roughnessMap,
-      roughness: 0.90,
-      metalness: 0.04,
-      vertexColors: true,
-      envMap,
-      envMapIntensity: 0.10
-    }),
-    MAT_STONE_TRIM: new THREE.MeshStandardMaterial({
-      name: 'MAT_STONE_TRIM',
-      color: 0x767d88,
-      map: texCobble.map,
-      bumpMap: texCobble.bumpMap,
-      bumpScale: 0.022,
-      roughnessMap: texCobble.roughnessMap,
-      roughness: 0.86,
-      metalness: 0.06,
+      roughness: 0.78,
+      metalness: 0.00,
       envMap,
       envMapIntensity: 0.12
+    }),
+    MAT_WOVEN_CLOTH: new THREE.MeshStandardMaterial({
+      name: 'MAT_WOVEN_CLOTH',
+      map: texCloth.map,
+      bumpMap: texCloth.bumpMap,
+      bumpScale: 0.018,
+      roughnessMap: texCloth.roughnessMap,
+      roughness: 1.00,
+      metalness: 0.00,
+      envMap,
+      envMapIntensity: 0.02
+    }),
+    MAT_LEATHER_BELLOWS: new THREE.MeshStandardMaterial({
+      name: 'MAT_LEATHER_BELLOWS',
+      map: texLeather.map,
+      bumpMap: texLeather.bumpMap,
+      bumpScale: 0.014,
+      roughnessMap: texLeather.roughnessMap,
+      roughness: 1.00,
+      metalness: 0.00,
+      envMap,
+      envMapIntensity: 0.10
     }),
     MAT_CAST_IRON_ROUGH: new THREE.MeshStandardMaterial({
       name: 'MAT_CAST_IRON_ROUGH',
@@ -233,118 +364,132 @@ function initWorkshopApp() {
       bumpMap: texCastIron.bumpMap,
       bumpScale: 0.016,
       roughnessMap: texCastIron.roughnessMap,
-      roughness: 0.78,
-      metalness: 0.76,
+      roughness: 1.00,
+      metalness: 0.82,
       envMap,
-      envMapIntensity: 0.68
+      envMapIntensity: 0.46
     }),
     MAT_FORGED_IRON: new THREE.MeshStandardMaterial({
       name: 'MAT_FORGED_IRON',
-      color: 0x9fa8b6,
+      color: 0x9aa4b4,
       map: texForgedSteel.map,
       bumpMap: texForgedSteel.bumpMap,
-      bumpScale: 0.013,
+      bumpScale: 0.012,
       roughnessMap: texForgedSteel.roughnessMap,
-      roughness: 0.52,
-      metalness: 0.86,
+      roughness: 1.00,
+      metalness: 0.88,
       envMap,
-      envMapIntensity: 0.92
+      envMapIntensity: 0.74
+    }),
+    MAT_MACHINED_BRASS: new THREE.MeshStandardMaterial({
+      name: 'MAT_MACHINED_BRASS',
+      map: texBrass.map,
+      bumpMap: texBrass.bumpMap,
+      bumpScale: 0.009,
+      roughnessMap: texBrass.roughnessMap,
+      roughness: 1.00,
+      metalness: 0.93,
+      envMap,
+      envMapIntensity: 1.15
     }),
     MAT_POLISHED_STEEL_WAYS: new THREE.MeshStandardMaterial({
       name: 'MAT_POLISHED_STEEL_WAYS',
       color: 0xe6eef8,
       map: texTurnedSteel.map,
       bumpMap: texTurnedSteel.bumpMap,
-      bumpScale: 0.005,
+      bumpScale: 0.004,
       roughnessMap: texTurnedSteel.roughnessMap,
-      roughness: 0.19,
-      metalness: 0.95,
+      roughness: 0.20,
+      metalness: 0.96,
       envMap,
-      envMapIntensity: 1.48
+      envMapIntensity: 1.42
     }),
-    MAT_RAW_STEEL_BAR: new THREE.MeshStandardMaterial({
-      name: 'MAT_RAW_STEEL_BAR',
-      // 頂点カラー外周黒皮[0.44,0.48,0.54]は青黒く締まり、Vノッチ内部[1,1,1]は白銀の新生面として輝くバランス
-      color: new THREE.Color().setRGB(2.25, 2.30, 2.38),
-      map: texForgedSteel.map,
-      bumpMap: texForgedSteel.bumpMap,
-      bumpScale: 0.009,
-      roughnessMap: texForgedSteel.roughnessMap,
-      roughness: 0.36,
-      metalness: 0.90,
-      vertexColors: true,
+    MAT_RAW_STEEL_BAR: attachBlackScaleRoughnessSplit(
+      new THREE.MeshStandardMaterial({
+        name: 'MAT_RAW_STEEL_BAR',
+        color: 0xeef5ff,
+        map: texTurnedSteel.map,
+        bumpMap: texForgedSteel.bumpMap,
+        bumpScale: 0.006,
+        roughnessMap: texTurnedSteel.roughnessMap,
+        roughness: 0.18,
+        metalness: 0.94,
+        vertexColors: true,
+        envMap,
+        envMapIntensity: 1.45
+      }),
+      'raw-bar'
+    ),
+    MAT_ACTIVE_WORKPIECE: attachBlackScaleRoughnessSplit(
+      new THREE.MeshStandardMaterial({
+        name: 'MAT_ACTIVE_WORKPIECE',
+        color: 0xf0f6ff,
+        map: texTurnedSteel.map,
+        bumpMap: texTurnedSteel.bumpMap,
+        bumpScale: 0.006,
+        roughnessMap: texTurnedSteel.roughnessMap,
+        roughness: 0.22,
+        metalness: 0.94,
+        vertexColors: true,
+        emissive: new THREE.Color(0x000000),
+        emissiveMap: null,
+        emissiveIntensity: 0.0,
+        envMap,
+        envMapIntensity: 1.45
+      }),
+      'active-wp'
+    ),
+    MAT_COMPLETED_BOLT_TEMPLATE: attachBlackScaleRoughnessSplit(
+      new THREE.MeshStandardMaterial({
+        name: 'MAT_COMPLETED_BOLT_TEMPLATE',
+        color: 0xeaf2fc,
+        map: texTurnedSteel.map,
+        bumpMap: texTurnedSteel.bumpMap,
+        bumpScale: 0.005,
+        roughnessMap: texTurnedSteel.roughnessMap,
+        roughness: 0.18,
+        metalness: 0.94,
+        vertexColors: true,
+        envMap,
+        envMapIntensity: 1.45
+      }),
+      'completed-template'
+    ),
+    MAT_WINDOW_GLASS: new THREE.MeshStandardMaterial({
+      name: 'MAT_WINDOW_GLASS',
+      color: 0xd0e2f5,
+      map: texWindowGlass.map,
+      alphaMap: texWindowGlass.alphaMap,
+      roughnessMap: texWindowGlass.roughnessMap,
+      bumpMap: texWindowGlass.bumpMap,
+      bumpScale: 0.004,
+      roughness: 1.00,
+      metalness: 0.05,
+      transparent: true,
+      depthWrite: false,
       envMap,
-      envMapIntensity: 1.28
-    }),
-    MAT_ACTIVE_WORKPIECE: new THREE.MeshStandardMaterial({
-      name: 'MAT_ACTIVE_WORKPIECE',
-      color: 0xffffff,
-      map: texTurnedSteel.map,
-      bumpMap: texTurnedSteel.bumpMap,
-      bumpScale: 0.006,
-      roughnessMap: texTurnedSteel.roughnessMap,
-      roughness: 0.34,
-      metalness: 0.92,
-      vertexColors: true,
-      emissive: new THREE.Color(0x000000),
-      emissiveMap: null,
-      emissiveIntensity: 0.0,
-      envMap,
-      envMapIntensity: 1.38
-    }),
-    MAT_MACHINED_BRASS: new THREE.MeshStandardMaterial({
-      name: 'MAT_MACHINED_BRASS',
-      map: texBrass.map,
-      bumpMap: texBrass.bumpMap,
-      bumpScale: 0.011,
-      roughnessMap: texBrass.roughnessMap,
-      roughness: 0.28,
-      metalness: 0.91,
-      envMap,
-      envMapIntensity: 1.22
-    }),
-    MAT_WOVEN_CLOTH: new THREE.MeshStandardMaterial({
-      name: 'MAT_WOVEN_CLOTH',
-      map: texCloth.map,
-      bumpMap: texCloth.bumpMap,
-      bumpScale: 0.020,
-      roughnessMap: texCloth.roughnessMap,
-      roughness: 0.92,
-      metalness: 0.02,
-      envMap,
-      envMapIntensity: 0.04
-    }),
-    MAT_LEATHER_BELLOWS: new THREE.MeshStandardMaterial({
-      name: 'MAT_LEATHER_BELLOWS',
-      color: 0x3b261b,
-      bumpMap: texCloth.bumpMap,
-      bumpScale: 0.014,
-      roughnessMap: texOak.roughnessMap,
-      roughness: 0.74,
-      metalness: 0.04,
-      envMap,
-      envMapIntensity: 0.12
+      envMapIntensity: 0.85
     }),
     MAT_ENAMEL_LAMP_SHADE: new THREE.MeshStandardMaterial({
       name: 'MAT_ENAMEL_LAMP_SHADE',
-      color: 0x16261e,
-      roughness: 0.32,
-      metalness: 0.18,
+      color: 0x123828,
+      roughness: 0.30,
+      metalness: 0.10,
       envMap,
-      envMapIntensity: 0.55
+      envMapIntensity: 0.52
     }),
     MAT_QUENCH_WATER: new THREE.MeshStandardMaterial({
       name: 'MAT_QUENCH_WATER',
       map: texWater.map,
       bumpMap: texWater.bumpMap,
-      bumpScale: 0.020,
+      bumpScale: 0.016,
       roughnessMap: texWater.roughnessMap,
-      roughness: 0.10,
-      metalness: 0.16,
+      roughness: 1.00,
+      metalness: 0.08,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.74,
       envMap,
-      envMapIntensity: 1.55
+      envMapIntensity: 1.35
     }),
     MAT_GLOWING_EMBER: new THREE.MeshStandardMaterial({
       name: 'MAT_GLOWING_EMBER',
@@ -352,26 +497,26 @@ function initWorkshopApp() {
       bumpMap: texEmber.bumpMap,
       bumpScale: 0.042,
       roughnessMap: texEmber.roughnessMap,
-      roughness: 0.88,
-      metalness: 0.06,
+      roughness: 0.94,
+      metalness: 0.00,
       emissive: new THREE.Color(0xffffff),
       emissiveMap: texEmber.emissiveMap,
-      emissiveIntensity: 2.1,
+      emissiveIntensity: 2.2,
       envMap,
-      envMapIntensity: 0.06
+      envMapIntensity: 0.04
     }),
     MAT_SHAVING_FILINGS: new THREE.MeshStandardMaterial({
       name: 'MAT_SHAVING_FILINGS',
-      color: 0xdce6f4,
+      color: 0xe0eaf8,
       map: texTurnedSteel.map,
       bumpMap: texTurnedSteel.bumpMap,
-      bumpScale: 0.006,
+      bumpScale: 0.005,
       roughnessMap: texTurnedSteel.roughnessMap,
       roughness: 0.22,
-      metalness: 0.94,
+      metalness: 0.95,
       side: THREE.DoubleSide,
       envMap,
-      envMapIntensity: 1.35
+      envMapIntensity: 1.38
     }),
     MAT_FORGE_SCALE_FLAKES: new THREE.MeshStandardMaterial({
       name: 'MAT_FORGE_SCALE_FLAKES',
@@ -380,61 +525,48 @@ function initWorkshopApp() {
       bumpMap: texForgedSteel.bumpMap,
       bumpScale: 0.024,
       roughnessMap: texCastIron.roughnessMap,
-      roughness: 0.84,
-      metalness: 0.42,
+      roughness: 0.92,
+      metalness: 0.45,
       side: THREE.DoubleSide,
       envMap,
-      envMapIntensity: 0.25
+      envMapIntensity: 0.24
     }),
     MAT_FORGE_SCALE_SCRAP_VC: new THREE.MeshStandardMaterial({
       name: 'MAT_FORGE_SCALE_SCRAP_VC',
-      color: 0x454040,
+      color: 0x524e52,
       map: texCastIron.map,
       bumpMap: texForgedSteel.bumpMap,
       bumpScale: 0.024,
       roughnessMap: texCastIron.roughnessMap,
-      roughness: 0.84,
-      metalness: 0.42,
+      roughness: 0.88,
+      metalness: 0.55,
       vertexColors: true,
       envMap,
-      envMapIntensity: 0.25
+      envMapIntensity: 0.32
     }),
     MAT_SPARK_GLOW: new THREE.MeshStandardMaterial({
       name: 'MAT_SPARK_GLOW',
-      color: 0xffe4a0,
-      roughness: 0.25,
-      metalness: 0.15,
-      emissive: new THREE.Color(0xffb448),
-      emissiveIntensity: 2.8
-    }),
-    MAT_COMPLETED_BOLT_TEMPLATE: new THREE.MeshStandardMaterial({
-      name: 'MAT_COMPLETED_BOLT_TEMPLATE',
-      color: 0xe4edf8,
-      map: texTurnedSteel.map,
-      bumpMap: texTurnedSteel.bumpMap,
-      bumpScale: 0.005,
-      roughnessMap: texTurnedSteel.roughnessMap,
+      color: 0xfff0b8,
       roughness: 0.22,
-      metalness: 0.94,
-      vertexColors: true,
-      envMap,
-      envMapIntensity: 1.48
+      metalness: 0.10,
+      emissive: new THREE.Color(0xffb444),
+      emissiveIntensity: 3.1
     }),
     MAT_DISTANT_SLATE: new THREE.MeshStandardMaterial({
       name: 'MAT_DISTANT_SLATE',
-      color: 0x16202e,
-      roughness: 0.95,
-      metalness: 0.05,
+      color: 0x152030,
+      roughness: 0.96,
+      metalness: 0.00,
       envMap,
-      envMapIntensity: 0.05
+      envMapIntensity: 0.03
     }),
     MAT_DISTANT_WINDOW_GLOW: new THREE.MeshStandardMaterial({
       name: 'MAT_DISTANT_WINDOW_GLOW',
-      color: 0xffb35c,
-      roughness: 0.4,
-      metalness: 0.0,
-      emissive: new THREE.Color(0xff9e3d),
-      emissiveIntensity: 1.35
+      color: 0xffba66,
+      roughness: 0.42,
+      metalness: 0.00,
+      emissive: new THREE.Color(0xff9d3b),
+      emissiveIntensity: 1.45
     }),
     MAT_SKY_GRADIENT_DOME: new THREE.MeshBasicMaterial({
       name: 'MAT_SKY_GRADIENT_DOME',
@@ -450,66 +582,122 @@ function initWorkshopApp() {
       transparent: true,
       opacity: 0.78,
       depthWrite: false,
-      toneMapped: false
+      toneMapped: false,
+      fog: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1
+    }),
+    MAT_CORNER_AO_STRIP: new THREE.MeshBasicMaterial({
+      name: 'MAT_CORNER_AO_STRIP',
+      color: 0x030407,
+      map: texCornerAO,
+      alphaMap: texCornerAO,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      toneMapped: false,
+      fog: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1
     })
   };
 
-  // r128シェーダ競合を防ぐための InstancedMesh 専用クローンマテリアル生成ヘルパー
-  function cloneInstancedMaterial(baseMat) {
+  // InstancedMesh と通常 Mesh のマテリアル共有を厳禁（Three.js r128 互換規則）
+  function cloneInstancedMaterial(baseMat, tag = '') {
     const m = baseMat.clone();
-    m.name = baseMat.name + '_INSTANCED';
+    m.name = baseMat.name + '_INSTANCED' + (tag ? '_' + tag : '');
     m.vertexColors = false;
     return m;
   }
 
-  // 接地接触影（AOデカール）配置ヘルパー
   const sharedAOPlane = new THREE.PlaneGeometry(1, 1);
   sharedAOPlane.rotateX(-Math.PI * 0.5);
 
   function addContactAO(parent, x, y, z, scaleX, scaleZ, opacity = 0.78) {
-    const mat =
-      opacity === 0.78
-        ? MATERIALS.MAT_CONTACT_SHADOW_AO
-        : MATERIALS.MAT_CONTACT_SHADOW_AO.clone();
+    let mat = MATERIALS.MAT_CONTACT_SHADOW_AO;
     if (opacity !== 0.78) {
+      mat = MATERIALS.MAT_CONTACT_SHADOW_AO.clone();
       mat.name = 'MAT_CONTACT_SHADOW_AO';
       mat.opacity = opacity;
       mat.toneMapped = false;
+      mat.fog = false;
+      mat.polygonOffset = true;
+      mat.polygonOffsetFactor = -1;
+      mat.polygonOffsetUnits = -1;
     }
     const ao = new THREE.Mesh(sharedAOPlane, mat);
-    ao.position.set(x, y + 0.0035, z);
+    ao.position.set(x, y + 0.003, z);
     ao.scale.set(scaleX, 1, scaleZ);
     ao.renderOrder = 1;
     parent.add(ao);
     return ao;
   }
 
+  /**
+   * 設備底面の油浸革防振パッド追加（角丸天板との隙間浮きを物理的にゼロ化）
+   */
+  function addLeatherSeatPad(parent, x, y, z, width, depth, rotY = 0) {
+    const pad = new THREE.Mesh(
+      createBeveledBoxGeometry(THREE, width, 0.006, depth, 0.0015, 1, 2.5),
+      MATERIALS.MAT_LEATHER_BELLOWS
+    );
+    pad.position.set(x, y + 0.0022, z);
+    pad.rotation.y = rotY;
+    pad.receiveShadow = true;
+    parent.add(pad);
+    return pad;
+  }
+
+  /**
+   * 建築入隅AOストリップ配置ヘルパー（v=0側が入隅接合線に密着するよう配置）
+   */
+  function addCornerAOStrip(parent, length, stripWidth, pos, euler) {
+    const g = new THREE.PlaneGeometry(length, stripWidth);
+    // Plane下辺(y = -stripWidth/2, UV v = 0)をローカル原点(y = 0)へシフト
+    g.translate(0, stripWidth * 0.5, 0);
+    const uv = g.attributes.uv;
+    const repU = Math.max(1, Math.round(length * 1.5));
+    for (let i = 0; i < uv.count; i++) {
+      uv.setX(i, uv.getX(i) * repU);
+    }
+    const m = new THREE.Mesh(g, MATERIALS.MAT_CORNER_AO_STRIP);
+    m.position.set(pos[0], pos[1], pos[2]);
+    m.rotation.set(euler[0], euler[1], euler[2]);
+    m.renderOrder = 2;
+    parent.add(m);
+    return m;
+  }
+
   // =========================================================================
-  // 2. 宵の空グラデーション・遠景の鍛冶職人街3棟＆ノイズ3D山並み・明暗対比照明
+  // 2. 窓外4層遠景（石畳路地＋鍛鉄ブラケット外灯＋切妻隣棟＆宵煙3枚＋3D山並み＋薄暮空）
   // =========================================================================
+  const smokeWisps = [];
   function buildSkyAndDistantEnvironment() {
     const skyGeom = new THREE.SphereGeometry(48, 36, 26);
     const pos = skyGeom.attributes.position;
     const colors = new Float32Array(pos.count * 3);
-    const cZenith = new THREE.Color(0x060b16);
-    const cMid = new THREE.Color(0x15253c);
-    const cHorizon = new THREE.Color(0x36485e);
-    const cTownAmber = new THREE.Color(0x543422);
-    const cGround = new THREE.Color(0x070a10);
+    const cZenith = new THREE.Color(0x050913);
+    const cMid = new THREE.Color(0x14243b);
+    const cHorizon = new THREE.Color(0x2d4058);
+    const cTownAmber = new THREE.Color(0x4b3022);
+    const cGround = new THREE.Color(0x06080d);
     const tmp = new THREE.Color();
 
     for (let i = 0; i < pos.count; i++) {
       const ny = clamp(pos.getY(i) / 48.0, -1, 1);
       if (ny < 0) {
-        tmp.copy(cGround).lerp(cHorizon, clamp(1.0 + ny * 4.5, 0, 1) * 0.35);
+        tmp.copy(cGround).lerp(cHorizon, clamp(1.0 + ny * 4.5, 0, 1) * 0.30);
       } else if (ny < 0.08) {
         const t = ny / 0.08;
-        tmp.copy(cHorizon).lerp(cTownAmber, (1.0 - t) * 0.25);
-      } else if (ny < 0.32) {
-        const t = (ny - 0.08) / 0.24;
+        tmp.copy(cHorizon).lerp(cTownAmber, (1.0 - t) * 0.24);
+      } else if (ny < 0.34) {
+        const t = (ny - 0.08) / 0.26;
         tmp.copy(cHorizon).lerp(cMid, t);
       } else {
-        const t = (ny - 0.32) / 0.68;
+        const t = (ny - 0.34) / 0.66;
         tmp.copy(cMid).lerp(cZenith, Math.pow(t, 0.78));
       }
       colors[i * 3] = tmp.r;
@@ -517,37 +705,51 @@ function initWorkshopApp() {
       colors[i * 3 + 2] = tmp.b;
     }
     skyGeom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    const skyMesh = new THREE.Mesh(skyGeom, MATERIALS.MAT_SKY_GRADIENT_DOME);
-    scene.add(skyMesh);
+    scene.add(new THREE.Mesh(skyGeom, MATERIALS.MAT_SKY_GRADIENT_DOME));
 
     const vistaGroup = new THREE.Group();
 
-    // Z = -15.5 .. -21.0 に 96×20 分割のノイズ変位3D山並みメッシュ（素のレンガ円錐4個を完全廃止）
+    // 第1層（窓直外 Z = -2.65 .. -7.5）：石畳の路地地面と縁石
+    const matAlleyCobble = MATERIALS.MAT_GROUND_COBBLE.clone();
+    matAlleyCobble.name = 'MAT_GROUND_COBBLE_ALLEY';
+    matAlleyCobble.color.setHex(0x6e7888);
+    const alleyPlane = new THREE.Mesh(new THREE.PlaneGeometry(14.0, 6.2), matAlleyCobble);
+    alleyPlane.rotation.x = -Math.PI * 0.5;
+    alleyPlane.position.set(1.0, -0.02, -5.6);
+    vistaGroup.add(alleyPlane);
+
+    const alleyCurb = new THREE.Mesh(
+      createBeveledBoxGeometry(THREE, 9.5, 0.14, 0.32, 0.02, 2, 0.8),
+      MATERIALS.MAT_STONE_DADO
+    );
+    alleyCurb.position.set(1.2, 0.05, -7.45);
+    vistaGroup.add(alleyCurb);
+
+    // 第4層（Z = -18.2）：96×20 分割ノイズ変位3D山並み
     const ridgeGeom = new THREE.PlaneGeometry(42, 7.5, 96, 20);
     ridgeGeom.rotateX(-Math.PI * 0.5);
     const rPos = ridgeGeom.attributes.position;
     for (let i = 0; i < rPos.count; i++) {
       const x = rPos.getX(i);
-      const zLocal = rPos.getZ(i); // -3.75 .. +3.75
-      const depthT = clamp((3.75 - zLocal) / 7.5, 0.0, 1.0); // 奥ほど高い稜線
+      const zLocal = rPos.getZ(i);
+      const depthT = clamp((3.75 - zLocal) / 7.5, 0.0, 1.0);
       const envProfile = Math.sin(depthT * Math.PI * 0.88);
       const n1 = Math.sin(x * 0.21 + 0.6) * 1.45 + Math.cos(x * 0.47 - zLocal * 0.35) * 0.82;
       const n2 = Math.sin(x * 1.13 + zLocal * 0.92) * 0.36 + Math.cos(x * 2.35 - zLocal * 1.7) * 0.16;
-      const h = Math.max(-0.4, (2.35 + n1 + n2) * envProfile - 0.35);
+      const h = Math.max(-0.4, (2.40 + n1 + n2) * envProfile - 0.35);
       rPos.setXYZ(i, x, h, zLocal - 18.2);
     }
     ridgeGeom.computeVertexNormals();
-    const ridgeMesh = new THREE.Mesh(ridgeGeom, MATERIALS.MAT_DISTANT_SLATE);
-    vistaGroup.add(ridgeMesh);
+    vistaGroup.add(new THREE.Mesh(ridgeGeom, MATERIALS.MAT_DISTANT_SLATE));
 
-    // Z = -8.2 .. -12.8 窓から覗く中遠景：切妻屋根を持つ隣棟の石造・木骨工房シルエット3棟＋テーパー煙突2本＋暖色窓4箇所
+    // 第3層（Z = -8.0 .. -11.8）：切妻隣棟工房3棟＋テーパー煙突2本＋暖色窓灯り
     const matNeighborWall = MATERIALS.MAT_DISTANT_SLATE.clone();
     matNeighborWall.name = 'MAT_DISTANT_SLATE';
-    matNeighborWall.color.setHex(0x1b2432);
+    matNeighborWall.color.setHex(0x1b2534);
 
     const matNeighborRoof = MATERIALS.MAT_DISTANT_SLATE.clone();
     matNeighborRoof.name = 'MAT_DISTANT_SLATE';
-    matNeighborRoof.color.setHex(0x111722);
+    matNeighborRoof.color.setHex(0x101722);
 
     function createGableWorkshopBuilding(w, wallH, roofH, d) {
       const bGroup = new THREE.Group();
@@ -567,10 +769,8 @@ function initWorkshopApp() {
         bevelSegments: 2
       });
       wallGeom.translate(0, 0, -d * 0.5);
-      const wallMesh = new THREE.Mesh(wallGeom, matNeighborWall);
-      bGroup.add(wallMesh);
+      bGroup.add(new THREE.Mesh(wallGeom, matNeighborWall));
 
-      // 切妻の軒先オーバーハング屋根板2枚
       const slopeLen = Math.hypot(w * 0.5 + 0.22, roofH + 0.08);
       const slopeAng = Math.atan2(roofH, w * 0.5);
       for (const side of [-1, 1]) {
@@ -578,11 +778,7 @@ function initWorkshopApp() {
           createBeveledBoxGeometry(THREE, slopeLen, 0.09, d + 0.34, 0.015, 1),
           matNeighborRoof
         );
-        roofSlab.position.set(
-          side * (w * 0.25 + 0.06),
-          wallH + roofH * 0.5 + 0.03,
-          0
-        );
+        roofSlab.position.set(side * (w * 0.25 + 0.06), wallH + roofH * 0.5 + 0.03, 0);
         roofSlab.rotation.z = -side * slopeAng;
         bGroup.add(roofSlab);
       }
@@ -590,9 +786,9 @@ function initWorkshopApp() {
     }
 
     const buildings = [
-      { x: -1.45, y: -0.2, z: -10.6, w: 3.1, wallH: 2.35, roofH: 1.15, d: 2.4, rotY: 0.14 },
-      { x: 1.75, y: -0.2, z: -9.1, w: 2.8, wallH: 2.20, roofH: 1.05, d: 2.2, rotY: -0.18 },
-      { x: 4.55, y: -0.2, z: -11.8, w: 3.4, wallH: 2.55, roofH: 1.25, d: 2.6, rotY: -0.08 }
+      { x: -1.35, y: -0.1, z: -10.4, w: 3.1, wallH: 2.35, roofH: 1.15, d: 2.4, rotY: 0.14 },
+      { x: 1.65, y: -0.1, z: -8.3, w: 2.85, wallH: 2.25, roofH: 1.08, d: 2.2, rotY: -0.16 },
+      { x: 4.55, y: -0.1, z: -11.6, w: 3.4, wallH: 2.55, roofH: 1.25, d: 2.6, rotY: -0.08 }
     ];
     for (const b of buildings) {
       const bld = createGableWorkshopBuilding(b.w, b.wallH, b.roofH, b.d);
@@ -601,26 +797,48 @@ function initWorkshopApp() {
       vistaGroup.add(bld);
     }
 
-    // テーパー煙突2本
     const chimneys = [
-      { x: -0.35, z: -10.2, h: 4.4, rTop: 0.17, rBot: 0.28 },
-      { x: 2.75, z: -8.9, h: 4.1, rTop: 0.15, rBot: 0.25 }
+      { x: -0.25, z: -10.0, h: 4.1, rTop: 0.17, rBot: 0.28 },
+      { x: 2.55, z: -8.2, h: 3.85, rTop: 0.15, rBot: 0.25 }
     ];
-    for (const ch of chimneys) {
+    const matSmoke = new THREE.MeshBasicMaterial({
+      name: 'MAT_CHIMNEY_SMOKE',
+      color: 0x8ea0b8,
+      map: texSmokePlume,
+      alphaMap: texSmokePlume,
+      transparent: true,
+      opacity: 0.30,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+
+    chimneys.forEach((ch, idx) => {
       const chGeom = new THREE.CylinderGeometry(ch.rTop, ch.rBot, ch.h, 18);
-      const capGeom = new THREE.CylinderGeometry(ch.rTop * 1.22, ch.rTop * 1.18, 0.14, 18);
+      const capGeom = new THREE.CylinderGeometry(ch.rTop * 1.24, ch.rTop * 1.18, 0.14, 18);
       capGeom.translate(0, ch.h * 0.5 + 0.05, 0);
       const chMesh = new THREE.Mesh(mergeGeometries(THREE, [chGeom, capGeom]), matNeighborWall);
-      chMesh.position.set(ch.x, ch.h * 0.5 - 0.2, ch.z);
+      chMesh.position.set(ch.x, ch.h * 0.5 - 0.1, ch.z);
       vistaGroup.add(chMesh);
-    }
 
-    // 暗い隣棟壁面に灯る小さな暖色窓ガラス4箇所
+      // 煙突先端から薄くたなびく半透明の宵煙（計3枚）
+      const wispCount = idx === 1 ? 2 : 1;
+      for (let w = 0; w < wispCount; w++) {
+        const wisp = new THREE.Mesh(new THREE.PlaneGeometry(1.15, 2.2), matSmoke);
+        wisp.position.set(ch.x + 0.22 + w * 0.35, ch.h + 0.85 + w * 0.42, ch.z);
+        wisp.rotation.z = -0.26 - w * 0.12;
+        wisp.userData.baseX = wisp.position.x;
+        wisp.userData.baseY = wisp.position.y;
+        wisp.userData.phase = idx * 2.1 + w * 1.7;
+        vistaGroup.add(wisp);
+        smokeWisps.push(wisp);
+      }
+    });
+
     const litWindows = [
-      { x: -1.10, y: 1.35, z: -9.36, rotY: 0.14, w: 0.30, h: 0.42 },
-      { x: 1.22, y: 1.28, z: -7.96, rotY: -0.18, w: 0.28, h: 0.40 },
-      { x: 1.98, y: 1.28, z: -8.10, rotY: -0.18, w: 0.28, h: 0.40 },
-      { x: 4.05, y: 1.48, z: -10.46, rotY: -0.08, w: 0.32, h: 0.44 }
+      { x: -0.95, y: 1.38, z: -9.16, rotY: 0.14, w: 0.30, h: 0.42 },
+      { x: 1.12, y: 1.32, z: -7.16, rotY: -0.16, w: 0.28, h: 0.40 },
+      { x: 1.92, y: 1.32, z: -7.30, rotY: -0.16, w: 0.28, h: 0.40 },
+      { x: 4.05, y: 1.50, z: -10.26, rotY: -0.08, w: 0.32, h: 0.44 }
     ];
     for (const lw of litWindows) {
       const pane = new THREE.Mesh(
@@ -632,75 +850,177 @@ function initWorkshopApp() {
       vistaGroup.add(pane);
     }
 
+    // 第2層：隣棟軒先の鍛鉄ブラケット外灯1基（X = +1.15, Y = 2.15, Z = -6.8）＋暖色フィラメント発光＆ハロー
+    {
+      const lanternGroup = new THREE.Group();
+      lanternGroup.position.set(1.15, 2.15, -6.8);
+
+      const armCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0.0, 0.12, -0.42),
+        new THREE.Vector3(0.0, 0.24, -0.18),
+        new THREE.Vector3(0.0, 0.16, 0.0)
+      ]);
+      const scrollCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0.0, -0.16, -0.40),
+        new THREE.Vector3(0.0, 0.05, -0.22),
+        new THREE.Vector3(0.0, 0.18, -0.08)
+      ]);
+      const armGeom = new THREE.TubeGeometry(armCurve, 12, 0.016, 8, false);
+      const scrollGeom = new THREE.TubeGeometry(scrollCurve, 10, 0.011, 8, false);
+
+      const hoodPts = [
+        new THREE.Vector2(0.0, 0.16),
+        new THREE.Vector2(0.04, 0.14),
+        new THREE.Vector2(0.14, 0.06),
+        new THREE.Vector2(0.09, 0.05),
+        new THREE.Vector2(0.06, -0.12),
+        new THREE.Vector2(0.0, -0.15)
+      ];
+      const cageRoof = new THREE.LatheGeometry(hoodPts, 6);
+      const ironLantern = new THREE.Mesh(
+        mergeGeometries(THREE, [armGeom, scrollGeom]),
+        MATERIALS.MAT_FORGED_IRON
+      );
+      lanternGroup.add(ironLantern);
+
+      const capPts = [
+        new THREE.Vector2(0.0, 0.17),
+        new THREE.Vector2(0.035, 0.14),
+        new THREE.Vector2(0.145, 0.06),
+        new THREE.Vector2(0.0, 0.055)
+      ];
+      const lanternCap = new THREE.Mesh(
+        new THREE.LatheGeometry(capPts, 6),
+        MATERIALS.MAT_FORGED_IRON
+      );
+      lanternGroup.add(lanternCap);
+      cageRoof.dispose();
+
+      const matLanternCore = new THREE.MeshStandardMaterial({
+        name: 'MAT_STREET_LANTERN_CORE',
+        color: 0xffe4a8,
+        roughness: 0.2,
+        metalness: 0.0,
+        emissive: new THREE.Color(0xffaa3c),
+        emissiveIntensity: 3.6
+      });
+      const lanternGlass = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.075, 0.052, 0.18, 6),
+        matLanternCore
+      );
+      lanternGlass.position.y = -0.03;
+      lanternGroup.add(lanternGlass);
+
+      // 柔らかい暖色ハロービルボード＋シャドウなし局所ポイント光（テクスチャユニット上限を圧迫しない）
+      const matHalo = new THREE.MeshBasicMaterial({
+        name: 'MAT_LANTERN_HALO',
+        color: 0xffb250,
+        map: texAO,
+        alphaMap: texAO,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        fog: false,
+        toneMapped: false
+      });
+      const haloPlane = new THREE.Mesh(new THREE.PlaneGeometry(1.15, 1.15), matHalo);
+      haloPlane.position.set(0, -0.03, 0.08);
+      lanternGroup.add(haloPlane);
+
+      const alleyLight = new THREE.PointLight(0xffa642, 1.05, 5.2, 2.0);
+      alleyLight.position.set(1.15, 2.05, -6.65);
+      vistaGroup.add(alleyLight);
+
+      vistaGroup.add(lanternGroup);
+    }
+
     scene.add(vistaGroup);
   }
   buildSkyAndDistantEnvironment();
 
-  // --- 全5系統＋補助コア照明（冷色月光/薄暮と局所白熱炉心の劇的な明暗・冷暖対比） ---
+  // =========================================================================
+  // 2.5 遮蔽整合シャドウ照明（壁貫通グレア光源廃止・4シャドウ光源＋小径補助スポット）
+  // =========================================================================
   const BENCH_Y = 0.92;
   const LATHE_CHUCK_X = 1.18;
-  const LATHE_AXIS_Y = BENCH_Y + 0.41;
+  const LATHE_AXIS_Y = BENCH_Y + 0.41; // 1.33
   const LATHE_AXIS_Z = 0.08;
 
-  // 1. 環境半球光（大幅に絞って作業台下・壁隅・フード裏に本物の深い暗部を作る）
-  const hemiLight = new THREE.HemisphereLight(0x3a5278, 0x080605, 0.18);
+  // 1. 環境半球光（強度 0.11 に絞り、作業台下・入隅・天井梁奥に本物の深い暗部を残す）
+  const hemiLight = new THREE.HemisphereLight(0x2b3e5e, 0x060504, 0.11);
   scene.add(hemiLight);
 
-  // 2. 窓からの冷色月光/薄暮キーライト
-  const keyDirLight = new THREE.DirectionalLight(0xc8deff, 1.36);
-  keyDirLight.position.set(2.5, 5.6, 2.7);
+  // 2. 主キーライト（2048×2048 シャドウ）
+  const keyDirLight = new THREE.DirectionalLight(0xd4e6ff, 1.14);
+  keyDirLight.position.set(1.8, 4.9, 2.3);
+  keyDirLight.target.position.set(-0.3, 0.9, -0.2);
   keyDirLight.castShadow = true;
   keyDirLight.shadow.mapSize.width = 2048;
   keyDirLight.shadow.mapSize.height = 2048;
-  keyDirLight.shadow.camera.left = -3.9;
-  keyDirLight.shadow.camera.right = 3.9;
-  keyDirLight.shadow.camera.top = 3.2;
-  keyDirLight.shadow.camera.bottom = -2.2;
-  keyDirLight.shadow.camera.near = 1.2;
-  keyDirLight.shadow.camera.far = 14.5;
-  keyDirLight.shadow.bias = -0.0003;
-  keyDirLight.shadow.normalBias = 0.014;
+  keyDirLight.shadow.camera.left = -4.8;
+  keyDirLight.shadow.camera.right = 4.6;
+  keyDirLight.shadow.camera.top = 3.8;
+  keyDirLight.shadow.camera.bottom = -2.6;
+  keyDirLight.shadow.camera.near = 0.8;
+  keyDirLight.shadow.camera.far = 15.5;
+  keyDirLight.shadow.bias = -0.00025;
+  keyDirLight.shadow.normalBias = 0.012;
   scene.add(keyDirLight);
+  scene.add(keyDirLight.target);
 
-  // 3. 窓開口からの冷色バックリム光（丸棒・金床・炉フード・旋盤の後方輪郭に青銀のエッジハイライト）
-  const windowRimLight = new THREE.DirectionalLight(0x6896dc, 0.64);
-  windowRimLight.position.set(1.1, 3.3, -4.4);
-  scene.add(windowRimLight);
+  // 3. 窓斜光スポット（壁貫通 windowRimLight を完全廃止し、アーチ窓・マリオン・ガラス瓶の影を投影する 1024×1024 シャドウSpotLight）
+  const windowShaftSpot = new THREE.SpotLight(0x7aaeff, 1.65, 9.5, 0.56, 0.52, 1.6);
+  windowShaftSpot.position.set(0.82, 2.55, -2.95);
+  windowShaftSpot.target.position.set(-0.15, 0.92, 0.35);
+  windowShaftSpot.castShadow = true;
+  windowShaftSpot.shadow.mapSize.width = 1024;
+  windowShaftSpot.shadow.mapSize.height = 1024;
+  windowShaftSpot.shadow.camera.near = 0.5;
+  windowShaftSpot.shadow.camera.far = 9.5;
+  windowShaftSpot.shadow.bias = -0.0003;
+  scene.add(windowShaftSpot);
+  scene.add(windowShaftSpot.target);
 
-  // 4. 鍛冶炉の局所火床ライト（distance: 3.6, decay: 2.0 に絞って部屋全体の橙色かぶりを断つ）＋短距離コア光
-  const forgeFireLight = new THREE.PointLight(0xff6816, 3.5, 3.6, 2.0);
+  // 4. 鍛冶炉の局所赤熱ライト（512×512 シャドウ）＋短距離コア光
+  const forgeFireLight = new THREE.PointLight(0xff5c10, 3.10, 3.4, 2.0);
   forgeFireLight.position.set(-0.95, 1.23, -0.18);
   forgeFireLight.castShadow = true;
-  forgeFireLight.shadow.mapSize.width = 1024;
-  forgeFireLight.shadow.mapSize.height = 1024;
-  forgeFireLight.shadow.bias = -0.0008;
+  forgeFireLight.shadow.mapSize.width = 512;
+  forgeFireLight.shadow.mapSize.height = 512;
+  forgeFireLight.shadow.bias = -0.0007;
   scene.add(forgeFireLight);
 
-  const forgeCoreLight = new THREE.PointLight(0xffe09e, 1.35, 1.2, 2.0);
+  const forgeCoreLight = new THREE.PointLight(0xffe29a, 1.35, 1.1, 2.0);
   forgeCoreLight.position.set(-0.95, 1.17, -0.18);
   scene.add(forgeCoreLight);
 
-  // 5. 旋盤グースネック作業灯（シェード内から旋盤軸を狙うスポット光）
-  const latheTaskSpot = new THREE.SpotLight(0xfff0d4, 2.15, 3.4, 0.56, 0.58, 2.0);
+  // 5. 旋盤グースネック作業灯（1024×1024 シャドウ有効化：主軸・バイト・ベッド肉抜き窓の影を真鍮受け皿へ投影）
+  const latheTaskSpot = new THREE.SpotLight(0xffe6b8, 2.30, 3.2, 0.50, 0.55, 2.0);
   latheTaskSpot.position.set(1.58, 1.88, -0.14);
-  latheTaskSpot.target.position.set(1.52, LATHE_AXIS_Y, LATHE_AXIS_Z);
+  latheTaskSpot.target.position.set(1.50, 1.33, 0.08);
+  latheTaskSpot.castShadow = true;
+  latheTaskSpot.shadow.mapSize.width = 1024;
+  latheTaskSpot.shadow.mapSize.height = 1024;
+  latheTaskSpot.shadow.camera.near = 0.18;
+  latheTaskSpot.shadow.camera.far = 3.2;
+  latheTaskSpot.shadow.bias = -0.0003;
   scene.add(latheTaskSpot);
   scene.add(latheTaskSpot.target);
 
-  // 6. 主役ワークピース追従キー/リムスポット（現在ステージの主役を常時引き立てる専用スポット光）
-  const heroWorkpieceSpot = new THREE.SpotLight(0xe8f2ff, 1.42, 4.0, 0.48, 0.65, 1.8);
+  // 6. 主役ワークピース追従小径ピンポイントスポット（angle: 0.30, 強度: 0.76 で周囲の影を洗い流さずねじ山稜線のみ引き立てる）
+  const heroWorkpieceSpot = new THREE.SpotLight(0xf0f6ff, 0.76, 2.6, 0.30, 0.60, 2.0);
   heroWorkpieceSpot.target.position.set(-2.08, BENCH_Y + 0.215, 0.10);
-  heroWorkpieceSpot.position.set(-2.08 + 0.65, BENCH_Y + 0.215 + 1.35, 0.10 + 1.15);
+  heroWorkpieceSpot.position.set(-2.08 + 0.55, BENCH_Y + 0.215 + 1.25, 0.10 + 0.95);
   scene.add(heroWorkpieceSpot);
   scene.add(heroWorkpieceSpot.target);
 
   // =========================================================================
-  // 3. 工房建築（空間汚しレンガ壁・建築レリーフ・石アーチ格子窓・小屋組梁）＆4枚板オーク作業台
+  // 3. 3面囲み工房建築（耐火レンガチムニー＋乱石腰壁＋古漆喰＆ハーフティンバー木骨壁＋曇りガラス窓）
   // =========================================================================
   const workshopGroup = new THREE.Group();
   scene.add(workshopGroup);
 
-  // 石畳地面 (1024x1024 プロシージャルテクスチャ)
   const floorMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(24, 24, 24, 24),
     MATERIALS.MAT_GROUND_COBBLE
@@ -709,216 +1029,665 @@ function initWorkshopApp() {
   floorMesh.receiveShadow = true;
   workshopGroup.add(floorMesh);
 
-  // 大判接触影AO：作業台直下 (underBenchAO) と背面壁際全長 (wallFloorAO)
-  const underBenchAO = addContactAO(workshopGroup, 0.0, 0.0005, -0.02, 6.3, 1.75, 0.88);
-  underBenchAO.renderOrder = 1;
-  const wallFloorAO = addContactAO(workshopGroup, -0.2, 0.0005, -2.06, 10.4, 0.75, 0.82);
-  wallFloorAO.renderOrder = 1;
+  addContactAO(workshopGroup, -0.1, 0.0005, 0.0, 6.4, 1.85, 0.88);
 
-  // --- 背面レンガ壁：ワールド座標頂点カラー汚し（炉煙突黒煤プルーム・床際湿気・梁下陰り・大域ゆらぎ） ---
-  function makeWallColorEvaluator(centerX, centerY) {
-    return (lx, ly) => {
-      const wx = centerX + lx;
-      const wy = centerY + ly;
+  const LEFT_WALL_X = -3.95;
+  const RIGHT_WALL_X = 3.35;
+  const BACK_WALL_Z = -2.35;
+  const BACK_FACE_Z = -2.14;
+  const WING_FRONT_Z = 2.85; // オービット回転でも壁端が虚空に切れない袖壁奥行き
+  const WING_LEN_Z = WING_FRONT_Z - BACK_WALL_Z; // 5.20m
+  const WING_MID_Z = (BACK_WALL_Z + WING_FRONT_Z) * 0.5; // +0.25m
 
-      // 鍛冶炉背面〜煙突周辺 (X = -0.95 中心, ガウス半径0.95m, Y = 1.1〜4.3m) の濃厚な黒煤プルーム
-      const dxForge = (wx - (-0.95)) / 0.95;
-      const yPlume =
-        wy < 0.85
-          ? 0.0
-          : wy < 1.55
-            ? (wy - 0.85) / 0.70
-            : Math.min(1.0, 1.0 - Math.max(0, wy - 3.9) * 0.35);
-      const sootGauss = Math.exp(-dxForge * dxForge * 1.15) * yPlume;
-      const sootMult = 1.0 - sootGauss * 0.72; // 最小約0.28
+  // 古漆喰・乱石腰壁・チムニー用の空間頂点カラー関数（入隅・床際・天井梁下・炉裏煤の自然な陰影）
+  function makePlasterColorFn(wxCenter, wyCenter, wzCenter) {
+    return (lx, ly, lz) => {
+      const wx = wxCenter + lx;
+      const wy = wyCenter + ly;
+      const wz = wzCenter + lz;
+      const cornerLeft = clamp((wx - LEFT_WALL_X) / 0.85, 0.0, 1.0);
+      const cornerRight = clamp((RIGHT_WALL_X - wx) / 0.85, 0.0, 1.0);
+      const cornerBack = clamp((wz - BACK_FACE_Z) / 0.85, 0.0, 1.0);
+      const cornerShade = 0.62 + 0.38 * Math.min(1.0, cornerLeft * cornerRight + cornerBack * 0.35);
 
-      // 床際 (Y = 0.0〜0.75m) の湿気・泥跳ね暗色化 (0.38〜1.0)
-      const dampT = clamp(wy / 0.75, 0.0, 1.0);
-      const dampMult = 0.38 + 0.62 * (dampT * dampT * (3.0 - 2.0 * dampT));
-
-      // 天井梁直下 (Y = 3.5〜4.4m) の陰り (1.0 → 0.42)
-      const eaveT = clamp((wy - 3.45) / 0.95, 0.0, 1.0);
-      const eaveMult = 1.0 - eaveT * 0.58;
-
-      // 大域周期ノイズ (周期3.7m) による ±20% の明度・色温度ゆらぎ
-      const macroWave =
-        Math.sin((wx * Math.PI * 2.0) / 3.7 + 0.5) * 0.12 +
-        Math.cos((wy * Math.PI * 2.0) / 3.7 - wx * 0.65) * 0.08;
-      const macroMult = 1.0 + macroWave;
-      const coolShift = Math.sin(wx * 0.9 + wy * 0.7) * 0.05;
-
-      const base = clamp(sootMult * dampMult * eaveMult * macroMult, 0.16, 1.18);
-      return [
-        base * (1.0 - sootGauss * 0.06 - coolShift),
-        base * (1.0 - sootGauss * 0.03),
-        base * (1.0 + sootGauss * 0.04 + coolShift)
-      ];
+      const dxChim = Math.abs(wx - (-0.95));
+      const chimSoot = dxChim < 1.45 ? 1.0 - Math.exp(-(dxChim * dxChim) / 0.95) * 0.34 : 1.0;
+      const eaveShade = 1.0 - clamp((wy - 3.35) / 1.05, 0.0, 1.0) * 0.48;
+      const wave = 1.0 + Math.sin(wx * 1.1 + wy * 0.9) * 0.07;
+      const c = clamp(cornerShade * chimSoot * eaveShade * wave, 0.28, 1.08);
+      return [c * 0.98, c * 1.00, c * 1.03];
     };
   }
 
-  // 窓開口 X = -0.75 .. +2.38 がきれいに抜ける背面レンガ壁構成
-  const leftBackWall = new THREE.Mesh(
-    createSubdividedBoxGeometry(
-      THREE,
-      4.65,
-      4.4,
-      0.42,
-      28,
-      22,
-      2,
-      0.42,
-      makeWallColorEvaluator(-3.075, 2.2),
-      0.13,
-      0.07
-    ),
-    MATERIALS.MAT_KILN_BRICK_WEATHERED
-  );
-  leftBackWall.position.set(-3.075, 2.2, -2.35);
-  leftBackWall.receiveShadow = true;
-  leftBackWall.castShadow = true;
-  workshopGroup.add(leftBackWall);
+  function makeDadoColorFn(wxCenter, wyCenter) {
+    return (lx, ly) => {
+      const wx = wxCenter + lx;
+      const wy = wyCenter + ly;
+      const floorDamp = 0.44 + 0.56 * clamp(wy / 0.62, 0.0, 1.0);
+      const wave = 0.94 + 0.10 * Math.cos(wx * 1.3 + wy * 1.7);
+      const c = clamp(floorDamp * wave, 0.26, 1.06);
+      return [c * 0.97, c * 0.99, c * 1.03];
+    };
+  }
 
-  const rightBackWall = new THREE.Mesh(
-    createSubdividedBoxGeometry(
-      THREE,
-      3.42,
-      4.4,
-      0.42,
-      28,
-      22,
-      2,
-      0.42,
-      makeWallColorEvaluator(4.09, 2.2),
-      0.57,
-      0.31
-    ),
-    MATERIALS.MAT_KILN_BRICK_WEATHERED
-  );
-  rightBackWall.position.set(4.09, 2.2, -2.35);
-  rightBackWall.receiveShadow = true;
-  rightBackWall.castShadow = true;
-  workshopGroup.add(rightBackWall);
+  const matHalfTimberOak = MATERIALS.MAT_OAK_WORKBENCH.clone();
+  matHalfTimberOak.name = 'MAT_OAK_HALF_TIMBER';
+  matHalfTimberOak.color.setHex(0x635042);
+  matHalfTimberOak.roughness = 0.98;
 
-  const windowSillWall = new THREE.Mesh(
-    createSubdividedBoxGeometry(
-      THREE,
-      3.25,
-      1.04,
-      0.42,
-      24,
-      10,
-      2,
-      0.42,
-      makeWallColorEvaluator(0.815, 0.52),
-      0.83,
-      0.19
-    ),
-    MATERIALS.MAT_KILN_BRICK_WEATHERED
-  );
-  windowSillWall.position.set(0.815, 0.52, -2.35);
-  windowSillWall.receiveShadow = true;
-  workshopGroup.add(windowSillWall);
+  // --- 領域A: 耐火レンガ防火チムニーブレスト（中心 X = -0.95, 幅 1.64m [X = -1.77 .. -0.13], 前面 Z = -1.98） ---
+  const CHIMNEY_X = -0.95;
+  const CHIMNEY_W = 1.64; // -1.77 .. -0.13
+  const CHIMNEY_COURSE_H = 0.138; // レンガ1段の実寸ピッチ 0.138m
+  const CHIMNEY_UV_SCALE = 1.0 / (16.0 * CHIMNEY_COURSE_H); // 16段 = 2.208m
 
-  // 窓上部のスパンドレル壁（アーチと軒桁の間を塞ぐ耐火レンガ壁）
-  const windowHeaderWall = new THREE.Mesh(
-    createSubdividedBoxGeometry(
-      THREE,
-      3.25,
-      0.78,
-      0.42,
-      22,
-      6,
-      2,
-      0.42,
-      makeWallColorEvaluator(0.815, 3.96),
-      0.29,
-      0.64
-    ),
-    MATERIALS.MAT_KILN_BRICK_WEATHERED
-  );
-  windowHeaderWall.position.set(0.815, 3.96, -2.35);
-  windowHeaderWall.receiveShadow = true;
-  workshopGroup.add(windowHeaderWall);
+  {
+    function evalChimneySoot(lx, ly, centerY) {
+      const wx = CHIMNEY_X + lx;
+      const wy = centerY + ly;
+      const dx = (wx - CHIMNEY_X) / 0.72;
+      const yPlume = wy < 1.05 ? 0.15 : Math.min(1.0, (wy - 0.90) / 0.85);
+      const soot = 1.0 - Math.exp(-dx * dx * 1.2) * yPlume * 0.64;
+      const eave = 1.0 - clamp((wy - 3.45) / 0.95, 0.0, 1.0) * 0.42;
+      const c = clamp(soot * eave, 0.22, 1.04);
+      return [c * 0.97, c * 0.98, c * 1.02];
+    }
 
-  // --- 平面壁を打破する立体建築レリーフ要素 ---
-  // 1) 壁下端全長に走る石造巾木（プリンス：高さ0.30m × 奥行0.48m、暗い玄武岩色）
-  const stonePlinthWall = new THREE.Mesh(
-    createBeveledBoxGeometry(THREE, 11.4, 0.30, 0.48, 0.018, 2, 0.5),
-    MATERIALS.MAT_STONE_TRIM
-  );
-  stonePlinthWall.position.set(0.20, 0.15, -2.34);
-  stonePlinthWall.receiveShadow = true;
-  stonePlinthWall.castShadow = true;
-  workshopGroup.add(stonePlinthWall);
+    // チムニー下部石造台座 (Y = 0.0 .. 0.30m)
+    const chimPlinth = new THREE.Mesh(
+      createBeveledBoxGeometry(THREE, CHIMNEY_W + 0.08, 0.30, 0.42, 0.014, 2, 0.75),
+      MATERIALS.MAT_STONE_DADO
+    );
+    chimPlinth.position.set(CHIMNEY_X, 0.15, -2.16);
+    chimPlinth.castShadow = true;
+    chimPlinth.receiveShadow = true;
+    workshopGroup.add(chimPlinth);
 
-  // 2) 3本のレンガ付け柱（ピラスター：幅0.36m × 高さ4.4m × 奥行0.54m、位置 X = -5.15, -0.95, +2.55）
-  const pilasterXs = [-5.15, -0.95, 2.55];
-  pilasterXs.forEach((px, idx) => {
-    const pilaster = new THREE.Mesh(
+    // チムニー胸壁本体 (Y = 0.30 .. 2.45m, 高さ2.15m, 中心Y = 1.375m, 前面 Z = -1.98)
+    // Y = 0.30m でテクスチャ v = 0 (水平目地) に一致させる uvOffsetV
+    const lowerCenterY = 1.375;
+    const uvOffVLower = (lowerCenterY - 0.30) * CHIMNEY_UV_SCALE;
+    const chimLower = new THREE.Mesh(
       createSubdividedBoxGeometry(
         THREE,
-        0.36,
-        4.4,
-        0.54,
-        6,
-        22,
+        CHIMNEY_W,
+        2.15,
+        0.38,
+        18,
+        18,
         4,
-        0.42,
-        makeWallColorEvaluator(px, 2.2),
-        idx * 0.37,
-        idx * 0.21
+        CHIMNEY_UV_SCALE,
+        (lx, ly) => evalChimneySoot(lx, ly, lowerCenterY),
+        0.5,
+        uvOffVLower
       ),
       MATERIALS.MAT_KILN_BRICK_WEATHERED
     );
-    pilaster.position.set(px, 2.2, -2.33);
-    pilaster.castShadow = true;
-    pilaster.receiveShadow = true;
-    workshopGroup.add(pilaster);
+    chimLower.position.set(CHIMNEY_X, lowerCenterY, -2.17);
+    chimLower.castShadow = true;
+    chimLower.receiveShadow = true;
+    workshopGroup.add(chimLower);
 
-    const capStone = new THREE.Mesh(
-      createBeveledBoxGeometry(THREE, 0.44, 0.11, 0.60, 0.014, 2, 0.8),
+    // 石造マントルコーベル（Y = 2.45m、段付き持ち送り石2段）
+    const corbel1 = new THREE.Mesh(
+      createBeveledBoxGeometry(THREE, CHIMNEY_W + 0.10, 0.085, 0.44, 0.012, 2, 0.8),
       MATERIALS.MAT_STONE_TRIM
     );
-    capStone.position.set(px, 3.54, -2.32);
-    capStone.castShadow = true;
-    workshopGroup.add(capStone);
-  });
+    corbel1.position.set(CHIMNEY_X, 2.49, -2.15);
+    corbel1.castShadow = true;
+    corbel1.receiveShadow = true;
+    workshopGroup.add(corbel1);
 
-  // 3) 窓開口 (X = -0.75 .. +2.38, 中心 X = 0.815) の石造窓台（シル：幅3.45m × 厚さ0.13m × 奥行0.54m）
-  const WIN_CENTER_X = 0.815;
-  const WIN_SPAN = 3.13;
-  const stoneWindowSill = new THREE.Mesh(
-    createBeveledBoxGeometry(THREE, 3.45, 0.13, 0.54, 0.016, 2, 0.6),
-    MATERIALS.MAT_STONE_TRIM
-  );
-  stoneWindowSill.position.set(WIN_CENTER_X, 1.07, -2.32);
-  stoneWindowSill.castShadow = true;
-  stoneWindowSill.receiveShadow = true;
-  workshopGroup.add(stoneWindowSill);
+    const corbel2 = new THREE.Mesh(
+      createBeveledBoxGeometry(THREE, CHIMNEY_W + 0.18, 0.095, 0.49, 0.014, 2, 0.8),
+      MATERIALS.MAT_STONE_TRIM
+    );
+    corbel2.position.set(CHIMNEY_X, 2.58, -2.13);
+    corbel2.castShadow = true;
+    corbel2.receiveShadow = true;
+    workshopGroup.add(corbel2);
 
-  // 4) 11個の楔石（ヴソワール）＋大型中央要石（キーストーン）からなる石積みセグメンタルアーチ
+    // 上部テーパー煙突胸壁 (Y = 2.63 .. 4.38m, 幅 1.54m -> 1.06m へ天井煙道へ絞り込み)
+    const upperH = 1.75;
+    const upperCenterY = 2.63 + upperH * 0.5;
+    const uvOffVUpper = (upperCenterY - 0.30) * CHIMNEY_UV_SCALE;
+    const chimUpper = new THREE.Mesh(
+      createTaperedChimneyFlueGeometry(
+        THREE,
+        1.54,
+        1.06,
+        upperH,
+        0.36,
+        0.26,
+        CHIMNEY_UV_SCALE,
+        (lx, ly) => evalChimneySoot(lx, ly, upperCenterY),
+        0.5,
+        uvOffVUpper
+      ),
+      MATERIALS.MAT_KILN_BRICK_WEATHERED
+    );
+    chimUpper.position.set(CHIMNEY_X, upperCenterY, -2.18);
+    chimUpper.castShadow = true;
+    chimUpper.receiveShadow = true;
+    workshopGroup.add(chimUpper);
+
+    // チムニーブレスト前面・側面のみに限定し、段ピッチ 0.138m へ厳密スナップさせたせり出し単体レンガ 18個
+    const singleBrickGeom = createBeveledBoxGeometry(THREE, 0.235, 0.120, 0.085, 0.008, 2, 0.8);
+    const matReliefBrick = cloneInstancedMaterial(MATERIALS.MAT_KILN_BRICK, 'CHIMNEY_RELIEF');
+    const protrudingBricksInstanced = new THREE.InstancedMesh(singleBrickGeom, matReliefBrick, 18);
+    protrudingBricksInstanced.castShadow = true;
+    protrudingBricksInstanced.receiveShadow = true;
+
+    const dummy = new THREE.Object3D();
+    const bCol = new THREE.Color();
+    const brickPalette = [0x543830, 0x764536, 0x82573f, 0x524945, 0x3b2c28];
+    const chimneyBrickSpecs = [
+      // 前面左・右（炉フード裏の中央X=-0.95を避けて両脇に配置し視認性を最大化、全て段番号 courseIdx にスナップ）
+      { side: 'F', course: 2, x: -1.56 },
+      { side: 'F', course: 4, x: -1.48 },
+      { side: 'F', course: 6, x: -1.58 },
+      { side: 'F', course: 8, x: -1.44 },
+      { side: 'F', course: 10, x: -1.55 },
+      { side: 'F', course: 12, x: -1.46 },
+      { side: 'F', course: 14, x: -1.52 },
+      { side: 'F', course: 2, x: -0.34 },
+      { side: 'F', course: 5, x: -0.42 },
+      { side: 'F', course: 7, x: -0.32 },
+      { side: 'F', course: 9, x: -0.44 },
+      { side: 'F', course: 11, x: -0.35 },
+      { side: 'F', course: 13, x: -0.40 },
+      { side: 'F', course: 18, x: -1.22, upper: true },
+      { side: 'F', course: 20, x: -0.68, upper: true },
+      // チムニー左・右側面
+      { side: 'L', course: 3, z: -2.06 },
+      { side: 'L', course: 9, z: -2.05 },
+      { side: 'R', course: 6, z: -2.06 }
+    ];
+
+    for (let i = 0; i < 18; i++) {
+      const sp = chimneyBrickSpecs[i];
+      // 段中心 Y = 0.30 + (course + 0.5) * 0.138 に完全スナップ（目地跨ぎゼロ）
+      const by = 0.30 + (sp.course + 0.5) * CHIMNEY_COURSE_H;
+      const jut = 0.015 + detRand(i, 83) * 0.011;
+      if (sp.side === 'F') {
+        const frontZ = sp.upper ? -2.02 : -1.98;
+        dummy.position.set(sp.x, by, frontZ - 0.042 + jut);
+        dummy.rotation.set(0, (detRand(i, 103) - 0.5) * 0.03, (detRand(i, 109) - 0.5) * 0.015);
+      } else if (sp.side === 'L') {
+        dummy.position.set(-1.77 + 0.042 - jut, by, sp.z);
+        dummy.rotation.set(0, Math.PI * 0.5, 0);
+      } else {
+        dummy.position.set(-0.13 - 0.042 + jut, by, sp.z);
+        dummy.rotation.set(0, Math.PI * 0.5, 0);
+      }
+      dummy.scale.set(0.94 + detRand(i, 113) * 0.10, 1.0, 1.0);
+      dummy.updateMatrix();
+      protrudingBricksInstanced.setMatrixAt(i, dummy.matrix);
+
+      bCol.setHex(brickPalette[i % brickPalette.length]);
+      bCol.multiplyScalar(0.76 + detRand(i, 139) * 0.32);
+      protrudingBricksInstanced.setColorAt(i, bCol);
+    }
+    protrudingBricksInstanced.instanceMatrix.needsUpdate = true;
+    protrudingBricksInstanced.instanceColor.needsUpdate = true;
+    workshopGroup.add(protrudingBricksInstanced);
+  }
+
+  // --- 領域B & C: 背面壁・左右袖壁の下部乱石腰壁（Y = 0..1.12m）＋オーク笠木＋上部古漆喰＆ハーフティンバー木骨壁 ---
+  // 窓開口はチムニー右脇と一切干渉しない X = -0.04 .. +2.40 (中心 X = +1.18, 幅 2.44m, Y = 1.135 .. 3.52m) に配置
+  const WIN_LEFT_X = -0.04;
+  const WIN_RIGHT_X = 2.40;
+  const WIN_CENTER_X = (WIN_LEFT_X + WIN_RIGHT_X) * 0.5; // +1.18
+  const WIN_SPAN = WIN_RIGHT_X - WIN_LEFT_X; // 2.44
+
   {
-    const archGroup = new THREE.Group();
-    const archChord = WIN_SPAN + 0.16;
-    const archRise = 0.38;
-    // 円弧の曲率半径 R = (c^2)/(8*h) + h/2
+    // 1) 背面壁 下部乱石腰壁（左ベイ X = -3.95..-1.77、右＆窓下通し X = -0.13..+3.35, Y = 0..1.12m）
+    const leftBackDado = new THREE.Mesh(
+      createSubdividedBoxGeometry(
+        THREE,
+        2.18,
+        1.12,
+        0.42,
+        14,
+        8,
+        2,
+        0.52,
+        makeDadoColorFn(-2.86, 0.56),
+        0.1,
+        0.0
+      ),
+      MATERIALS.MAT_STONE_DADO_VC
+    );
+    leftBackDado.position.set(-2.86, 0.56, BACK_WALL_Z);
+    leftBackDado.receiveShadow = true;
+    leftBackDado.castShadow = true;
+    workshopGroup.add(leftBackDado);
+
+    const rightBackDado = new THREE.Mesh(
+      createSubdividedBoxGeometry(
+        THREE,
+        3.48,
+        1.12,
+        0.42,
+        22,
+        8,
+        2,
+        0.52,
+        makeDadoColorFn(1.61, 0.56),
+        0.45,
+        0.0
+      ),
+      MATERIALS.MAT_STONE_DADO_VC
+    );
+    rightBackDado.position.set(1.61, 0.56, BACK_WALL_Z);
+    rightBackDado.receiveShadow = true;
+    rightBackDado.castShadow = true;
+    workshopGroup.add(rightBackDado);
+
+    // 背面壁 ダークオーク見切り笠木レール（Y = 1.12m, 高さ0.075m, 壁面からの出0.045m）
+    const leftDadoRail = new THREE.Mesh(
+      createBeveledBoxGeometry(THREE, 2.20, 0.075, 0.10, 0.010, 2, 0.6),
+      matHalfTimberOak
+    );
+    leftDadoRail.position.set(-2.86, 1.135, BACK_FACE_Z + 0.005);
+    leftDadoRail.castShadow = true;
+    leftDadoRail.receiveShadow = true;
+    workshopGroup.add(leftDadoRail);
+
+    const rightDadoRail = new THREE.Mesh(
+      createBeveledBoxGeometry(THREE, 0.96, 0.075, 0.10, 0.010, 2, 0.6),
+      matHalfTimberOak
+    );
+    rightDadoRail.position.set(2.88, 1.135, BACK_FACE_Z + 0.005);
+    rightDadoRail.castShadow = true;
+    rightDadoRail.receiveShadow = true;
+    workshopGroup.add(rightDadoRail);
+
+    // 2) 背面壁 上部古漆喰壁（左ベイ X = -3.95..-1.77、窓脇左小柱 X = -0.13..-0.04、窓上スパンドレル、右ベイ X = +2.40..+3.35）
+    const upperH = 3.23; // Y = 1.15 .. 4.38
+    const upperCY = 1.15 + upperH * 0.5;
+
+    const leftBackPlaster = new THREE.Mesh(
+      createSubdividedBoxGeometry(
+        THREE,
+        2.18,
+        upperH,
+        0.42,
+        16,
+        18,
+        2,
+        0.38,
+        makePlasterColorFn(-2.86, upperCY, BACK_WALL_Z),
+        0.12,
+        0.18
+      ),
+      MATERIALS.MAT_AGED_PLASTER_VC
+    );
+    leftBackPlaster.position.set(-2.86, upperCY, BACK_WALL_Z);
+    leftBackPlaster.receiveShadow = true;
+    leftBackPlaster.castShadow = true;
+    workshopGroup.add(leftBackPlaster);
+
+    const winLeftJambPlaster = new THREE.Mesh(
+      createSubdividedBoxGeometry(
+        THREE,
+        0.10,
+        upperH,
+        0.42,
+        2,
+        12,
+        2,
+        0.38,
+        makePlasterColorFn(-0.085, upperCY, BACK_WALL_Z)
+      ),
+      MATERIALS.MAT_AGED_PLASTER_VC
+    );
+    winLeftJambPlaster.position.set(-0.085, upperCY, BACK_WALL_Z);
+    winLeftJambPlaster.receiveShadow = true;
+    workshopGroup.add(winLeftJambPlaster);
+
+    const winHeaderPlaster = new THREE.Mesh(
+      createSubdividedBoxGeometry(
+        THREE,
+        WIN_SPAN + 0.04,
+        0.86,
+        0.42,
+        16,
+        6,
+        2,
+        0.38,
+        makePlasterColorFn(WIN_CENTER_X, 3.95, BACK_WALL_Z),
+        0.34,
+        0.62
+      ),
+      MATERIALS.MAT_AGED_PLASTER_VC
+    );
+    winHeaderPlaster.position.set(WIN_CENTER_X, 3.95, BACK_WALL_Z);
+    winHeaderPlaster.receiveShadow = true;
+    winHeaderPlaster.castShadow = true;
+    workshopGroup.add(winHeaderPlaster);
+
+    const rightBackPlaster = new THREE.Mesh(
+      createSubdividedBoxGeometry(
+        THREE,
+        0.95,
+        upperH,
+        0.42,
+        10,
+        18,
+        2,
+        0.38,
+        makePlasterColorFn(2.875, upperCY, BACK_WALL_Z),
+        0.68,
+        0.24
+      ),
+      MATERIALS.MAT_AGED_PLASTER_VC
+    );
+    rightBackPlaster.position.set(2.875, upperCY, BACK_WALL_Z);
+    rightBackPlaster.receiveShadow = true;
+    rightBackPlaster.castShadow = true;
+    workshopGroup.add(rightBackPlaster);
+
+    // 3) 古漆喰の剥離レンガ覗きパッチ2箇所（左背面 X = -2.95, Y = 1.62 と 右背面 X = +2.86, Y = 1.88）
+    const brickPatchCenters = [
+      { x: -2.95, y: 1.62, seed: 1 },
+      { x: 2.86, y: 1.88, seed: 2 }
+    ];
+    for (const bp of brickPatchCenters) {
+      // 漆喰面から僅かに段落ち・縁取りされた不規則漆喰剥離リム＋下地古レンガ4個
+      const patchBack = new THREE.Mesh(
+        createBeveledBoxGeometry(THREE, 0.34, 0.22, 0.020, 0.004, 1, 0.9),
+        MATERIALS.MAT_STONE_DADO
+      );
+      patchBack.position.set(bp.x, bp.y, BACK_FACE_Z - 0.004);
+      workshopGroup.add(patchBack);
+
+      const subBricks = [
+        { ox: -0.07, oy: 0.045, w: 0.145 },
+        { ox: 0.078, oy: 0.045, w: 0.130 },
+        { ox: -0.02, oy: -0.045, w: 0.155 },
+        { ox: 0.11, oy: -0.045, w: 0.082 }
+      ];
+      const patchGeoms = [];
+      for (const sb of subBricks) {
+        const g = createBeveledBoxGeometry(THREE, sb.w, 0.074, 0.022, 0.004, 1, 1.1);
+        g.translate(bp.x + sb.ox, bp.y + sb.oy, BACK_FACE_Z - 0.001);
+        patchGeoms.push(g);
+      }
+      const patchBrickMesh = new THREE.Mesh(
+        mergeGeometries(THREE, patchGeoms),
+        MATERIALS.MAT_KILN_BRICK
+      );
+      patchBrickMesh.receiveShadow = true;
+      workshopGroup.add(patchBrickMesh);
+
+      // 剥離周囲の不規則な漆喰盛り上がり縁（段差 0.012m 表現）
+      const rimGeoms = [];
+      for (let k = 0; k < 7; k++) {
+        const ang = (k / 7) * Math.PI * 2.0 + bp.seed * 0.5;
+        const rg = createBeveledBoxGeometry(THREE, 0.13, 0.042, 0.016, 0.005, 1, 0.6);
+        rg.rotateZ(ang + Math.PI * 0.5);
+        rg.translate(bp.x + Math.cos(ang) * 0.175, bp.y + Math.sin(ang) * 0.115, BACK_FACE_Z + 0.006);
+        rimGeoms.push(rg);
+      }
+      const rimMesh = new THREE.Mesh(mergeGeometries(THREE, rimGeoms), MATERIALS.MAT_AGED_PLASTER);
+      rimMesh.receiveShadow = true;
+      workshopGroup.add(rimMesh);
+    }
+
+    // 4) 左袖壁（内面 X = -3.95, Z = -2.35 .. +2.85）：下部乱石腰壁＋木枠ルーバー高窓開口（Z = -1.06..-0.14, Y = 2.30..3.25）
+    const leftWingCenterX = LEFT_WALL_X - 0.18;
+    const leftWingDado = new THREE.Mesh(
+      createSubdividedBoxGeometry(
+        THREE,
+        0.36,
+        1.12,
+        WING_LEN_Z,
+        2,
+        8,
+        24,
+        0.52,
+        makeDadoColorFn(LEFT_WALL_X, 0.56)
+      ),
+      MATERIALS.MAT_STONE_DADO_VC
+    );
+    leftWingDado.position.set(leftWingCenterX, 0.56, WING_MID_Z);
+    leftWingDado.receiveShadow = true;
+    leftWingDado.castShadow = true;
+    workshopGroup.add(leftWingDado);
+
+    const leftWingRail = new THREE.Mesh(
+      createBeveledBoxGeometry(THREE, 0.10, 0.075, WING_LEN_Z, 0.010, 2, 0.6),
+      matHalfTimberOak
+    );
+    leftWingRail.position.set(LEFT_WALL_X + 0.005, 1.135, WING_MID_Z);
+    leftWingRail.castShadow = true;
+    workshopGroup.add(leftWingRail);
+
+    // 左袖壁上部古漆喰（高窓開口 Y=2.30..3.25, Z=-1.06..-0.14 を抜く4分割パネル）
+    const lwPanels = [
+      { y0: 1.15, y1: 2.30, z0: BACK_WALL_Z, z1: WING_FRONT_Z },
+      { y0: 3.25, y1: 4.38, z0: BACK_WALL_Z, z1: WING_FRONT_Z },
+      { y0: 2.30, y1: 3.25, z0: BACK_WALL_Z, z1: -1.06 },
+      { y0: 2.30, y1: 3.25, z0: -0.14, z1: WING_FRONT_Z }
+    ];
+    for (const pnl of lwPanels) {
+      const ph = pnl.y1 - pnl.y0;
+      const pzLen = pnl.z1 - pnl.z0;
+      const pcy = pnl.y0 + ph * 0.5;
+      const pcz = pnl.z0 + pzLen * 0.5;
+      const mesh = new THREE.Mesh(
+        createSubdividedBoxGeometry(
+          THREE,
+          0.36,
+          ph,
+          pzLen,
+          2,
+          8,
+          10,
+          0.38,
+          makePlasterColorFn(LEFT_WALL_X, pcy, pcz)
+        ),
+        MATERIALS.MAT_AGED_PLASTER_VC
+      );
+      mesh.position.set(leftWingCenterX, pcy, pcz);
+      mesh.receiveShadow = true;
+      mesh.castShadow = true;
+      workshopGroup.add(mesh);
+    }
+
+    // 左袖壁の木枠ルーバー小高窓（Y = 2.30..3.25, Z = -0.60 中心）
+    {
+      const louverParts = [];
+      for (const fy of [2.32, 3.23]) {
+        const sill = createBeveledBoxGeometry(THREE, 0.42, 0.055, 0.98, 0.008, 2, 0.8);
+        sill.translate(leftWingCenterX + 0.02, fy, -0.60);
+        louverParts.push(sill);
+      }
+      for (const fz of [-1.05, -0.15]) {
+        const jamb = createBeveledBoxGeometry(THREE, 0.40, 0.94, 0.055, 0.008, 2, 0.8);
+        jamb.translate(leftWingCenterX + 0.02, 2.775, fz);
+        louverParts.push(jamb);
+      }
+      for (let sl = 0; sl < 5; sl++) {
+        const slat = createBeveledBoxGeometry(THREE, 0.14, 0.024, 0.86, 0.004, 1, 1.0);
+        slat.rotateZ(-0.48);
+        slat.translate(LEFT_WALL_X - 0.10, 2.46 + sl * 0.155, -0.60);
+        louverParts.push(slat);
+      }
+      const louverMesh = new THREE.Mesh(mergeGeometries(THREE, louverParts), matHalfTimberOak);
+      louverMesh.castShadow = true;
+      workshopGroup.add(louverMesh);
+
+      const clerestoryGlass = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.86, 0.88),
+        MATERIALS.MAT_WINDOW_GLASS
+      );
+      clerestoryGlass.rotation.y = Math.PI * 0.5;
+      clerestoryGlass.position.set(LEFT_WALL_X - 0.22, 2.775, -0.60);
+      workshopGroup.add(clerestoryGlass);
+    }
+
+    // 5) 右袖壁（内面 X = +3.35, Z = -2.35 .. +2.85）：下部乱石腰壁＋木笠木＋上部古漆喰
+    const rightWingCenterX = RIGHT_WALL_X + 0.18;
+    const rightWingDado = new THREE.Mesh(
+      createSubdividedBoxGeometry(
+        THREE,
+        0.36,
+        1.12,
+        WING_LEN_Z,
+        2,
+        8,
+        24,
+        0.52,
+        makeDadoColorFn(RIGHT_WALL_X, 0.56)
+      ),
+      MATERIALS.MAT_STONE_DADO_VC
+    );
+    rightWingDado.position.set(rightWingCenterX, 0.56, WING_MID_Z);
+    rightWingDado.receiveShadow = true;
+    rightWingDado.castShadow = true;
+    workshopGroup.add(rightWingDado);
+
+    const rightWingRail = new THREE.Mesh(
+      createBeveledBoxGeometry(THREE, 0.10, 0.075, WING_LEN_Z, 0.010, 2, 0.6),
+      matHalfTimberOak
+    );
+    rightWingRail.position.set(RIGHT_WALL_X - 0.005, 1.135, WING_MID_Z);
+    rightWingRail.castShadow = true;
+    workshopGroup.add(rightWingRail);
+
+    const rightWingPlaster = new THREE.Mesh(
+      createSubdividedBoxGeometry(
+        THREE,
+        0.36,
+        upperH,
+        WING_LEN_Z,
+        2,
+        18,
+        24,
+        0.38,
+        makePlasterColorFn(RIGHT_WALL_X, upperCY, WING_MID_Z)
+      ),
+      MATERIALS.MAT_AGED_PLASTER_VC
+    );
+    rightWingPlaster.position.set(rightWingCenterX, upperCY, WING_MID_Z);
+    rightWingPlaster.receiveShadow = true;
+    rightWingPlaster.castShadow = true;
+    workshopGroup.add(rightWingPlaster);
+
+    // 6) ハーフティンバー木骨構造（太さ 0.18m × 0.20m、壁面から +0.045m 浮き出る柱・横胴差し梁 Y=2.52m・斜め筋交い）
+    const timberParts = [];
+    // 背面縦ポスト4本
+    const backPostXs = [-3.84, -2.56, 2.50, 3.24];
+    for (const px of backPostXs) {
+      const post = createBeveledBoxGeometry(THREE, 0.18, 2.52, 0.10, 0.012, 2, 0.5);
+      post.translate(px, 2.42, BACK_FACE_Z + 0.005);
+      timberParts.push(post);
+    }
+    // 背面横胴差し梁（Y = 2.52m）
+    const leftGirt = createBeveledBoxGeometry(THREE, 2.16, 0.16, 0.10, 0.012, 2, 0.5);
+    leftGirt.translate(-2.85, 2.52, BACK_FACE_Z + 0.005);
+    timberParts.push(leftGirt);
+
+    const rightGirt = createBeveledBoxGeometry(THREE, 0.94, 0.16, 0.10, 0.012, 2, 0.5);
+    rightGirt.translate(2.87, 2.52, BACK_FACE_Z + 0.005);
+    timberParts.push(rightGirt);
+
+    // 背面斜め筋交い（ブレース3本）
+    const brace1 = createBeveledBoxGeometry(THREE, 0.13, 1.56, 0.09, 0.010, 2, 0.55);
+    brace1.rotateZ(-0.68);
+    brace1.translate(-3.20, 3.08, BACK_FACE_Z + 0.004);
+    timberParts.push(brace1);
+
+    const brace2 = createBeveledBoxGeometry(THREE, 0.13, 1.32, 0.09, 0.010, 2, 0.55);
+    brace2.rotateZ(0.54);
+    brace2.translate(-2.16, 3.08, BACK_FACE_Z + 0.004);
+    timberParts.push(brace2);
+
+    const brace3 = createBeveledBoxGeometry(THREE, 0.12, 1.28, 0.09, 0.010, 2, 0.55);
+    brace3.rotateZ(0.48);
+    brace3.translate(2.87, 3.08, BACK_FACE_Z + 0.004);
+    timberParts.push(brace3);
+
+    // 左右袖壁の縦ポスト各2本＋横胴差し梁（Y=2.52m）＋斜め筋交い各1本
+    for (const [wx, dirX] of [
+      [LEFT_WALL_X, 1],
+      [RIGHT_WALL_X, -1]
+    ]) {
+      for (const pz of [-1.45, 0.85]) {
+        const wPost = createBeveledBoxGeometry(THREE, 0.10, 2.52, 0.18, 0.012, 2, 0.5);
+        wPost.translate(wx + dirX * 0.005, 2.42, pz);
+        timberParts.push(wPost);
+      }
+      if (wx === RIGHT_WALL_X) {
+        const wGirt = createBeveledBoxGeometry(THREE, 0.10, 0.16, WING_LEN_Z, 0.012, 2, 0.5);
+        wGirt.translate(wx + dirX * 0.005, 2.52, WING_MID_Z);
+        timberParts.push(wGirt);
+      } else {
+        // 左袖壁は高窓開口を避けて前後2分割の胴差し梁
+        const wgBack = createBeveledBoxGeometry(THREE, 0.10, 0.16, 1.26, 0.012, 2, 0.5);
+        wgBack.translate(wx + dirX * 0.005, 2.52, -1.72);
+        const wgFront = createBeveledBoxGeometry(THREE, 0.10, 0.16, 2.98, 0.012, 2, 0.5);
+        wgFront.translate(wx + dirX * 0.005, 2.52, 1.36);
+        timberParts.push(wgBack, wgFront);
+      }
+      const wBrace = createBeveledBoxGeometry(THREE, 0.09, 1.48, 0.13, 0.010, 2, 0.55);
+      wBrace.rotateX(0.62);
+      wBrace.translate(wx + dirX * 0.004, 3.08, 0.25);
+      timberParts.push(wBrace);
+    }
+
+    const halfTimberMesh = new THREE.Mesh(mergeGeometries(THREE, timberParts), matHalfTimberOak);
+    halfTimberMesh.castShadow = true;
+    halfTimberMesh.receiveShadow = true;
+    workshopGroup.add(halfTimberMesh);
+  }
+
+  // --- 石造セグメンタルアーチ窓＋鋳鉄マリオン格子（6区画）＋煤と結露の曇り窓ガラス ---
+  {
+    const sillWidth = WIN_SPAN + 0.24;
+    const stoneWindowSill = new THREE.Mesh(
+      createBeveledBoxGeometry(THREE, sillWidth, 0.13, 0.54, 0.016, 2, 0.6),
+      MATERIALS.MAT_STONE_TRIM
+    );
+    stoneWindowSill.position.set(WIN_CENTER_X, 1.07, -2.26);
+    stoneWindowSill.castShadow = true;
+    stoneWindowSill.receiveShadow = true;
+    workshopGroup.add(stoneWindowSill);
+
+    // 左右窓枠石柱（ジャンブ）
+    for (const jx of [WIN_LEFT_X - 0.05, WIN_RIGHT_X + 0.05]) {
+      const jambStone = new THREE.Mesh(
+        createBeveledBoxGeometry(THREE, 0.14, 2.38, 0.48, 0.012, 2, 0.65),
+        MATERIALS.MAT_STONE_TRIM
+      );
+      jambStone.position.set(jx, 2.32, -2.31);
+      jambStone.castShadow = true;
+      jambStone.receiveShadow = true;
+      workshopGroup.add(jambStone);
+    }
+
+    // 11個の楔石＋中央要石からなる石積みセグメンタルアーチ
+    const archChord = WIN_SPAN + 0.14;
+    const archRise = 0.34;
     const archR = (archChord * archChord) / (8.0 * archRise) + archRise * 0.5;
-    const archCenterY = 3.56 - archR;
+    const archCenterY = 3.52 - archR;
     const halfSpanAngle = Math.asin((archChord * 0.5) / archR);
 
-    const voussoirCount = 11; // 中央 i=5 が要石（キーストーン）
+    const voussoirCount = 11;
     const archGeoms = [];
     const dummy = new THREE.Object3D();
 
     for (let i = 0; i < voussoirCount; i++) {
       const isKeystone = i === 5;
-      const frac = (i + 0.5) / voussoirCount - 0.5; // -0.454 .. +0.454
+      const frac = (i + 0.5) / voussoirCount - 0.5;
       const theta = frac * halfSpanAngle * 2.0;
 
       const wBot = (archChord / voussoirCount) * (isKeystone ? 1.06 : 0.94);
       const wTop = wBot * (isKeystone ? 1.24 : 1.14);
-      const hStone = isKeystone ? 0.34 : 0.25;
-      const depthStone = isKeystone ? 0.56 : 0.50;
+      const hStone = isKeystone ? 0.32 : 0.24;
+      const depthStone = isKeystone ? 0.55 : 0.49;
 
       const vs = new THREE.Shape();
       vs.moveTo(-wBot * 0.5, -hStone * 0.5);
@@ -940,7 +1709,7 @@ function initWorkshopApp() {
       dummy.position.set(
         WIN_CENTER_X + Math.sin(theta) * rMid,
         archCenterY + Math.cos(theta) * rMid,
-        -2.33
+        -2.31
       );
       dummy.rotation.set(0, 0, -theta);
       dummy.updateMatrix();
@@ -951,18 +1720,21 @@ function initWorkshopApp() {
     const archMesh = new THREE.Mesh(mergeGeometries(THREE, archGeoms), MATERIALS.MAT_STONE_TRIM);
     archMesh.castShadow = true;
     archMesh.receiveShadow = true;
-    archGroup.add(archMesh);
-    workshopGroup.add(archGroup);
+    workshopGroup.add(archMesh);
 
-    // 5) 窓内の細身の鋳鉄窓格子（マリオン：縦2本・横1本）
+    // 鋳鉄窓格子マリオン（縦2本・横1本＝6区画）
+    const colW = WIN_SPAN / 3;
+    const m1X = WIN_LEFT_X + colW;
+    const m2X = WIN_LEFT_X + colW * 2;
+    const mMidY = 2.30;
     const mullionParts = [];
-    for (const mx of [WIN_CENTER_X - WIN_SPAN / 6, WIN_CENTER_X + WIN_SPAN / 6]) {
-      const vBar = createBeveledBoxGeometry(THREE, 0.032, 2.38, 0.038, 0.004, 1, 2.0);
-      vBar.translate(mx, 2.30, -2.32);
+    for (const mx of [m1X, m2X]) {
+      const vBar = createBeveledBoxGeometry(THREE, 0.032, 2.36, 0.038, 0.004, 1, 2.0);
+      vBar.translate(mx, 2.30, -2.28);
       mullionParts.push(vBar);
     }
-    const hBar = createBeveledBoxGeometry(THREE, WIN_SPAN + 0.06, 0.034, 0.042, 0.004, 1, 2.0);
-    hBar.translate(WIN_CENTER_X, 2.32, -2.32);
+    const hBar = createBeveledBoxGeometry(THREE, WIN_SPAN + 0.04, 0.034, 0.042, 0.004, 1, 2.0);
+    hBar.translate(WIN_CENTER_X, mMidY, -2.28);
     mullionParts.push(hBar);
 
     const mullionMesh = new THREE.Mesh(
@@ -971,91 +1743,110 @@ function initWorkshopApp() {
     );
     mullionMesh.castShadow = true;
     workshopGroup.add(mullionMesh);
-  }
 
-  // 6) 壁面から 0.015〜0.028m せり出した不揃いな古レンガ単体 42個 (InstancedMesh, 全42個に setColorAt)
-  {
-    const singleBrickGeom = createBeveledBoxGeometry(THREE, 0.27, 0.125, 0.08, 0.009, 2, 0.8);
-    const matReliefBrick = cloneInstancedMaterial(MATERIALS.MAT_KILN_BRICK);
-    const protrudingBricksInstanced = new THREE.InstancedMesh(
-      singleBrickGeom,
-      matReliefBrick,
-      42
-    );
-    protrudingBricksInstanced.castShadow = true;
-    protrudingBricksInstanced.receiveShadow = true;
-
-    const dummy = new THREE.Object3D();
-    const col = new THREE.Color();
-    const brickPalette = [0x4a2f28, 0x7c4634, 0x8a5b40, 0x564c47, 0x362724];
-
-    for (let i = 0; i < 42; i++) {
-      // 左壁(0..23), 窓下壁(24..31), 右壁(32..41) の有効領域へ自然に分散
-      let bx, by;
-      if (i < 24) {
-        bx = -4.85 + detRand(i, 11) * 3.55;
-        by = 0.45 + detRand(i, 23) * 2.95;
-      } else if (i < 32) {
-        bx = -0.55 + detRand(i, 37) * 2.75;
-        by = 0.42 + detRand(i, 43) * 0.50;
-      } else {
-        bx = 2.82 + detRand(i, 59) * 2.35;
-        by = 0.45 + detRand(i, 71) * 2.95;
+    // 6区画それぞれに煤と結露のにじみを持つ曇り窓ガラス板をはめ込み（castShadow=false で窓斜光シャドウを通す）
+    const paneCentersX = [WIN_LEFT_X + colW * 0.5, WIN_CENTER_X, WIN_RIGHT_X - colW * 0.5];
+    const paneRows = [
+      { cy: (1.135 + mMidY) * 0.5, h: mMidY - 1.135 },
+      { cy: (mMidY + 3.44) * 0.5, h: 3.44 - mMidY }
+    ];
+    for (const px of paneCentersX) {
+      for (const pr of paneRows) {
+        const glassPane = new THREE.Mesh(
+          new THREE.PlaneGeometry(colW - 0.02, pr.h - 0.02),
+          MATERIALS.MAT_WINDOW_GLASS
+        );
+        glassPane.position.set(px, pr.cy, -2.285);
+        glassPane.renderOrder = 3;
+        workshopGroup.add(glassPane);
       }
-      const jut = 0.015 + detRand(i, 83) * 0.013; // 0.015〜0.028m せり出し
-      dummy.position.set(bx, by, -2.14 - 0.04 + jut);
-      dummy.rotation.set(
-        (detRand(i, 97) - 0.5) * 0.035,
-        (detRand(i, 103) - 0.5) * 0.04,
-        (detRand(i, 109) - 0.5) * 0.03
-      );
-      dummy.scale.set(0.92 + detRand(i, 113) * 0.16, 0.94 + detRand(i, 127) * 0.12, 1.0);
-      dummy.updateMatrix();
-      protrudingBricksInstanced.setMatrixAt(i, dummy.matrix);
-
-      // 炉背面の煤暗化も反映した個体色差を全42インスタンスに設定
-      const baseHex = brickPalette[i % brickPalette.length];
-      col.setHex(baseHex);
-      const sootDist = Math.abs(bx - (-0.95));
-      const sootDim = sootDist < 1.3 && by > 1.0 ? 0.42 + (sootDist / 1.3) * 0.58 : 1.0;
-      const dampDim = by < 0.75 ? 0.58 + (by / 0.75) * 0.42 : 1.0;
-      col.multiplyScalar((0.82 + detRand(i, 139) * 0.36) * sootDim * dampDim);
-      protrudingBricksInstanced.setColorAt(i, col);
     }
-    protrudingBricksInstanced.instanceMatrix.needsUpdate = true;
-    protrudingBricksInstanced.instanceColor.needsUpdate = true;
-    workshopGroup.add(protrudingBricksInstanced);
   }
 
-  // --- 前景上部：小屋組の太い煤けオーク梁3本と垂木（天井高と空間の奥行きフレームを形成） ---
+  // --- 建築入隅AOストリップ7本（壁×床3本 ＋ 壁×壁垂直4本） ---
   {
-    const matSootBeam = MATERIALS.MAT_OAK_WORKBENCH.clone();
-    matSootBeam.name = 'MAT_OAK_WORKBENCH';
-    matSootBeam.color.setHex(0x6c5848);
-    matSootBeam.roughness = 0.80;
-
-    // 背面軒桁梁
-    const wallPlateBeam = new THREE.Mesh(
-      createBeveledBoxGeometry(THREE, 11.2, 0.34, 0.46, 0.022, 2, 0.45),
-      matSootBeam
+    const backSpanX = RIGHT_WALL_X - LEFT_WALL_X; // 7.30m
+    const backMidX = (LEFT_WALL_X + RIGHT_WALL_X) * 0.5; // -0.30m
+    // ①背面壁×床
+    addCornerAOStrip(
+      workshopGroup,
+      backSpanX,
+      0.34,
+      [backMidX, 0.002, BACK_FACE_Z],
+      [-Math.PI * 0.5, 0, 0]
     );
-    wallPlateBeam.position.set(0.2, 3.68, -2.26);
+    // ②左袖壁×床
+    addCornerAOStrip(
+      workshopGroup,
+      WING_LEN_Z,
+      0.34,
+      [LEFT_WALL_X, 0.002, WING_MID_Z],
+      [-Math.PI * 0.5, 0, -Math.PI * 0.5]
+    );
+    // ③右袖壁×床
+    addCornerAOStrip(
+      workshopGroup,
+      WING_LEN_Z,
+      0.34,
+      [RIGHT_WALL_X, 0.002, WING_MID_Z],
+      [-Math.PI * 0.5, 0, Math.PI * 0.5]
+    );
+    // ④背面壁×左袖壁の垂直入隅
+    addCornerAOStrip(
+      workshopGroup,
+      4.38,
+      0.28,
+      [LEFT_WALL_X + 0.003, 2.19, BACK_FACE_Z + 0.003],
+      [0, Math.PI * 0.5, -Math.PI * 0.5]
+    );
+    // ⑤背面壁×右袖壁の垂直入隅
+    addCornerAOStrip(
+      workshopGroup,
+      4.38,
+      0.28,
+      [RIGHT_WALL_X - 0.003, 2.19, BACK_FACE_Z + 0.003],
+      [0, -Math.PI * 0.5, Math.PI * 0.5]
+    );
+    // ⑥チムニーブレスト左側面×背面壁
+    addCornerAOStrip(
+      workshopGroup,
+      4.08,
+      0.22,
+      [-1.77, 2.34, BACK_FACE_Z + 0.004],
+      [0, 0, Math.PI * 0.5]
+    );
+    // ⑦チムニーブレスト右側面×背面壁
+    addCornerAOStrip(
+      workshopGroup,
+      4.08,
+      0.22,
+      [-0.13, 2.34, BACK_FACE_Z + 0.004],
+      [0, 0, -Math.PI * 0.5]
+    );
+  }
+
+  // --- 小屋組の太い煤けオーク梁と垂木（3面囲み壁に架け渡す） ---
+  {
+    const wallPlateBeam = new THREE.Mesh(
+      createBeveledBoxGeometry(THREE, 7.6, 0.30, 0.44, 0.020, 2, 0.45),
+      matHalfTimberOak
+    );
+    wallPlateBeam.position.set(-0.30, 3.70, -2.24);
     wallPlateBeam.castShadow = true;
     workshopGroup.add(wallPlateBeam);
 
-    // 前後方向（Z = -2.35 → +1.35）に横断する3本の太いタイビーム＋方杖（ニーブレース）
-    for (const bx of [-2.85, 0.05, 2.75]) {
+    for (const bx of [-2.85, 0.05, 2.55]) {
       const tieBeam = new THREE.Mesh(
-        createBeveledBoxGeometry(THREE, 0.24, 0.28, 3.85, 0.018, 2, 0.5, bx * 0.3, 0.1),
-        matSootBeam
+        createBeveledBoxGeometry(THREE, 0.24, 0.28, 5.10, 0.018, 2, 0.5, bx * 0.3, 0.1),
+        matHalfTimberOak
       );
-      tieBeam.position.set(bx, 3.66, -0.50);
+      tieBeam.position.set(bx, 3.68, 0.20);
       tieBeam.castShadow = true;
       workshopGroup.add(tieBeam);
 
       const brace = new THREE.Mesh(
         createBeveledBoxGeometry(THREE, 0.16, 0.72, 0.16, 0.012, 2, 0.6),
-        matSootBeam
+        matHalfTimberOak
       );
       brace.position.set(bx, 3.30, -1.85);
       brace.rotation.x = 0.68;
@@ -1063,26 +1854,24 @@ function initWorkshopApp() {
       workshopGroup.add(brace);
     }
 
-    // 上部を走る横母屋（パーリン）2本
-    for (const pz of [-1.25, 0.45]) {
+    for (const pz of [-1.25, 0.45, 2.15]) {
       const purlin = new THREE.Mesh(
-        createBeveledBoxGeometry(THREE, 9.6, 0.16, 0.18, 0.012, 2, 0.45, pz, 0.2),
-        matSootBeam
+        createBeveledBoxGeometry(THREE, 7.5, 0.16, 0.18, 0.012, 2, 0.45, pz, 0.2),
+        matHalfTimberOak
       );
-      purlin.position.set(-0.1, 3.96, pz);
+      purlin.position.set(-0.30, 3.98, pz);
       purlin.castShadow = true;
       workshopGroup.add(purlin);
     }
   }
 
-  // --- 重厚なオーク作業台：4枚の個別厚板＋作業痕頂点カラー＋長手足貫・横貫＋鍛鉄L字ブラケット8基＆六角ボルト32個 ---
+  // --- 重厚な無塗装古材オーク作業台：4枚板（roughness [0.96, 1.00, 0.95, 1.00] で濡れ光り完全排除） ---
   {
     const plankDepths = [0.38, 0.43, 0.40, 0.39];
     const plankGap = 0.008;
     const plankYOffsets = [-0.0018, 0.0020, -0.0012, 0.0022];
-    // 古材オーク心材テクスチャ(#6e482b基準)に乗算して目標色調(#7c5638, #67442a, #734e31, #5c3c25)を鮮明に発色させる正規化ティント
     const plankTintHexes = [0xd4b9a4, 0xb2947c, 0xc6a990, 0x9f826b];
-    const plankRoughnesses = [0.60, 0.72, 0.58, 0.76];
+    const plankRoughnesses = [0.96, 1.00, 0.95, 1.00];
     const plankUvOffsets = [
       [0.08, 0.05],
       [0.43, 0.37],
@@ -1095,24 +1884,20 @@ function initWorkshopApp() {
     let cursorZ = -totalBenchDepth * 0.5;
 
     function evalPlankStainColor(wx, wyLocal, wz) {
-      // 1) 炉 (X=-0.95, Z=-0.20) 周囲半径0.68m の炭化スス黒ずみ (最小輝度 0.34)
       const dForge = Math.hypot(wx - (-0.95), (wz - (-0.20)) * 1.15);
       const forgeT = clamp(1.0 - dForge / 0.68, 0.0, 1.0);
-      const forgeChar = 1.0 - forgeT * forgeT * 0.66; // 0.34 .. 1.0
+      const forgeChar = 1.0 - forgeT * forgeT * 0.66;
 
-      // 2) 金床 (X=+0.08, Z=+0.08) 周囲の打撃摩耗暗色化 (最小 0.62)
       const dAnvil = Math.hypot(wx - 0.08, wz - 0.08);
       const anvilT = clamp(1.0 - dAnvil / 0.52, 0.0, 1.0);
-      const anvilWear = 1.0 - anvilT * anvilT * 0.38; // 0.62 .. 1.0
+      const anvilWear = 1.0 - anvilT * anvilT * 0.40;
 
-      // 3) 旋盤受け皿 (X=+1.60, Z=+0.08) 周囲の切削油濡れ染み (最小 0.52)
       const dLathe = Math.hypot((wx - 1.60) * 0.85, wz - 0.08);
       const latheT = clamp(1.0 - dLathe / 0.62, 0.0, 1.0);
-      const oilStain = 1.0 - latheT * latheT * 0.48; // 0.52 .. 1.0
+      const oilStain = 1.0 - latheT * latheT * 0.46;
 
-      // 板の両端と下裏面の自然な落ち着き
       const endVignette = 1.0 - Math.pow(clamp((Math.abs(wx) - 2.3) / 0.9, 0.0, 1.0), 2) * 0.18;
-      const underShade = wyLocal < 0 ? 0.68 : 1.0;
+      const underShade = wyLocal < 0 ? 0.62 : 1.0;
 
       const c = forgeChar * anvilWear * oilStain * endVignette * underShade;
       return [
@@ -1128,41 +1913,42 @@ function initWorkshopApp() {
       cursorZ += pDepth + plankGap;
 
       const pMat = MATERIALS.MAT_OAK_WORKBENCH.clone();
-      pMat.name = 'MAT_OAK_WORKBENCH';
+      pMat.name = 'MAT_OAK_WORKBENCH_PLANK';
       pMat.color.setHex(plankTintHexes[pIdx]);
       pMat.roughness = plankRoughnesses[pIdx];
+      pMat.metalness = 0.0;
       pMat.vertexColors = true;
 
       const [uOff, vOff] = plankUvOffsets[pIdx];
       const plankGeom = createSubdividedBoxGeometry(
         THREE,
-        6.24,
+        6.14,
         0.115,
         pDepth,
         36,
         2,
         6,
         0.55,
-        (lx, ly, lz) => evalPlankStainColor(lx, ly, pz + lz),
+        (lx, ly, lz) => evalPlankStainColor(lx - 0.08, ly, pz + lz),
         uOff,
         vOff
       );
 
       const plankMesh = new THREE.Mesh(plankGeom, pMat);
-      plankMesh.position.set(0.0, BENCH_Y - 0.0575 + plankYOffsets[pIdx], pz);
+      plankMesh.position.set(-0.08, BENCH_Y - 0.0575 + plankYOffsets[pIdx], pz);
       plankMesh.castShadow = true;
       plankMesh.receiveShadow = true;
       workshopGroup.add(plankMesh);
     }
 
-    // 6本の太脚 (0.19m角) ＋ 前後2本の長手足貫（ストレッチャー 6.0m×0.09m×0.11m）＋ 3本の横貫（クロスブレース）
+    // 丸太切り株 (X=+0.08) と一切干渉しない柱割 (cx = -2.78, -0.52, +2.62)
     const legCoords = [
       [-2.78, -0.64],
       [-2.78, 0.64],
-      [0.0, -0.64],
-      [0.0, 0.64],
-      [2.78, -0.64],
-      [2.78, 0.64]
+      [-0.52, -0.64],
+      [-0.52, 0.64],
+      [2.62, -0.64],
+      [2.62, 0.64]
     ];
     const legGeom = createBeveledBoxGeometry(THREE, 0.19, 0.81, 0.19, 0.015, 2, 0.6);
     for (const [lx, lz] of legCoords) {
@@ -1174,20 +1960,18 @@ function initWorkshopApp() {
       addContactAO(workshopGroup, lx, 0, lz, 0.54, 0.54, 0.84);
     }
 
-    // 前後2本の長手足貫（ストレッチャー）
     for (const sz of [-0.64, 0.64]) {
       const stretcher = new THREE.Mesh(
-        createBeveledBoxGeometry(THREE, 6.0, 0.09, 0.11, 0.010, 2, 0.55, sz, 0.15),
+        createBeveledBoxGeometry(THREE, 5.84, 0.09, 0.11, 0.010, 2, 0.55, sz, 0.15),
         MATERIALS.MAT_OAK_WORKBENCH
       );
-      stretcher.position.set(0.0, 0.22, sz);
+      stretcher.position.set(-0.08, 0.22, sz);
       stretcher.castShadow = true;
       stretcher.receiveShadow = true;
       workshopGroup.add(stretcher);
     }
 
-    // 3本の横貫（クロスブレース）と天板下エプロン桁
-    for (const cx of [-2.78, 0.0, 2.78]) {
+    for (const cx of [-2.78, -0.52, 2.62]) {
       const crossBrace = new THREE.Mesh(
         createBeveledBoxGeometry(THREE, 0.11, 0.095, 1.34, 0.010, 2, 0.55, cx * 0.2, 0.3),
         MATERIALS.MAT_OAK_WORKBENCH
@@ -1206,16 +1990,15 @@ function initWorkshopApp() {
       workshopGroup.add(upperBearer);
     }
 
-    // 等間隔64個の球体水玉鋲を完全廃止 → 鍛鉄L字コーナー・柱接合ブラケット金具8基 ＋ 構造六角ボルト頭32個
     const bracketPlacements = [
       { x: -3.02, z: 0.818, flipZ: 1 },
       { x: -2.78, z: 0.818, flipZ: 1 },
-      { x: 0.0, z: 0.818, flipZ: 1 },
-      { x: 2.78, z: 0.818, flipZ: 1 },
+      { x: -0.52, z: 0.818, flipZ: 1 },
+      { x: 2.62, z: 0.818, flipZ: 1 },
       { x: -3.02, z: -0.818, flipZ: -1 },
       { x: -2.78, z: -0.818, flipZ: -1 },
-      { x: 0.0, z: -0.818, flipZ: -1 },
-      { x: 2.78, z: -0.818, flipZ: -1 }
+      { x: -0.52, z: -0.818, flipZ: -1 },
+      { x: 2.62, z: -0.818, flipZ: -1 }
     ];
 
     const bracketGeoms = [];
@@ -1223,7 +2006,6 @@ function initWorkshopApp() {
     const boltDummy = new THREE.Object3D();
 
     for (const bp of bracketPlacements) {
-      // 天板側面と脚柱上部を抱く鍛鉄L字ストラップ金具
       const vertStrap = createBeveledBoxGeometry(THREE, 0.11, 0.21, 0.014, 0.003, 1, 2.0);
       vertStrap.translate(bp.x, BENCH_Y - 0.108, bp.z);
       bracketGeoms.push(vertStrap);
@@ -1232,7 +2014,6 @@ function initWorkshopApp() {
       topLip.translate(bp.x, BENCH_Y + 0.002, bp.z - bp.flipZ * 0.028);
       bracketGeoms.push(topLip);
 
-      // 各ブラケットに4本（上下2列×左右2本＝計32個）の六角ボルト頭を構造配置
       const localBoltOffsets = [
         [-0.032, -0.042],
         [0.032, -0.042],
@@ -1256,7 +2037,7 @@ function initWorkshopApp() {
     workshopGroup.add(bracketsMesh);
 
     const hexBoltHeadGeom = createChamferedHexHeadGeometry(THREE, 0.014, 0.012, 1.0);
-    const matInstancedBolts = cloneInstancedMaterial(MATERIALS.MAT_FORGED_IRON);
+    const matInstancedBolts = cloneInstancedMaterial(MATERIALS.MAT_FORGED_IRON, 'BENCH_BOLTS');
     const benchBoltsInstanced = new THREE.InstancedMesh(
       hexBoltHeadGeom,
       matInstancedBolts,
@@ -1275,36 +2056,251 @@ function initWorkshopApp() {
     workshopGroup.add(benchBoltsInstanced);
   }
 
-  // 作業台上の煤けオリーブ帆布（油染み付きクロス）
+  // 作業台上の煤けオリーブ帆布（旋盤下〜右奥、丸太切り株 X=+0.08 に重ならない X = +1.56）
   const benchCloth = new THREE.Mesh(
-    createBeveledBoxGeometry(THREE, 2.38, 0.013, 0.94, 0.005, 2, 0.9),
+    createBeveledBoxGeometry(THREE, 2.02, 0.012, 0.92, 0.005, 2, 0.9),
     MATERIALS.MAT_WOVEN_CLOTH
   );
-  benchCloth.position.set(1.42, BENCH_Y + 0.006, 0.04);
+  benchCloth.position.set(1.56, BENCH_Y + 0.005, 0.04);
   benchCloth.receiveShadow = true;
   workshopGroup.add(benchCloth);
 
   // =========================================================================
-  // 3.5 空間3層レイヤリング設備（前景万力・トング鎖／中景Aフレームラック・ふいご・工具盤・水桶・作業灯）
+  // 3.5 前景マスター見本スタンド＆中間工程見本（開始1フレーム目で「ボルトを作る工房」と即座に読める構成）
+  // =========================================================================
+  {
+    // 1) 前景マスター六角ボルト＆半螺合ナット＋真鍮ノギス検査スタンド (X = -1.42, Y = BENCH_Y, Z = +0.58)
+    const standX = -1.42;
+    const standZ = 0.58;
+    addLeatherSeatPad(workshopGroup, standX, BENCH_Y, standZ, 0.396, 0.236);
+    addContactAO(workshopGroup, standX, BENCH_Y, standZ, 0.50, 0.34, 0.80);
+
+    const masterStandGroup = new THREE.Group();
+    masterStandGroup.position.set(standX, BENCH_Y + 0.005, standZ);
+    workshopGroup.add(masterStandGroup);
+
+    // 面取り焼締オーク台盤 (0.38m × 0.026m × 0.22m)
+    const standPlinth = new THREE.Mesh(
+      createBeveledBoxGeometry(THREE, 0.38, 0.026, 0.22, 0.005, 2, 1.2),
+      MATERIALS.MAT_OAK_HANDLE_DARK
+    );
+    standPlinth.position.set(0, 0.013, 0);
+    standPlinth.castShadow = true;
+    standPlinth.receiveShadow = true;
+    masterStandGroup.add(standPlinth);
+
+    // 四隅の真鍮飾り鋲4個 ＋ 上面左右2基のV字クレードル受け台（高さ0.048m）
+    const standBrassParts = [];
+    const studBase = new THREE.SphereGeometry(0.007, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55);
+    for (const [sx, sz] of [
+      [-0.168, -0.088],
+      [0.168, -0.088],
+      [-0.168, 0.088],
+      [0.168, 0.088]
+    ]) {
+      const st = studBase.clone();
+      st.translate(sx, 0.025, sz);
+      standBrassParts.push(st);
+    }
+    studBase.dispose();
+
+    const cradleConfigs = [
+      { lx: -0.095, lz: 0.025, h: 0.044 },
+      { lx: 0.065, lz: -0.032, h: 0.066 }
+    ];
+    for (const cc of cradleConfigs) {
+      const cs = new THREE.Shape();
+      cs.moveTo(-0.034, 0);
+      cs.lineTo(0.034, 0);
+      cs.lineTo(0.028, cc.h);
+      cs.lineTo(0.016, cc.h);
+      cs.lineTo(0.0, cc.h - 0.020);
+      cs.lineTo(-0.016, cc.h);
+      cs.lineTo(-0.028, cc.h);
+      cs.closePath();
+      const cg = new THREE.ExtrudeGeometry(cs, {
+        depth: 0.016,
+        bevelEnabled: true,
+        bevelThickness: 0.002,
+        bevelSize: 0.002,
+        bevelSegments: 1
+      });
+      cg.translate(0, 0, -0.008);
+      cg.rotateY(Math.PI * 0.5 - 0.38);
+      cg.translate(cc.lx, 0.025, cc.lz);
+      standBrassParts.push(cg);
+    }
+    const standBrassMesh = new THREE.Mesh(
+      mergeGeometries(THREE, standBrassParts),
+      MATERIALS.MAT_MACHINED_BRASS
+    );
+    standBrassMesh.castShadow = true;
+    masterStandGroup.add(standBrassMesh);
+
+    // マスター完成見本六角ボルト＋実際にねじ山中腹に螺合した六角ナット＋予備ナット
+    const matMasterBolt = attachBlackScaleRoughnessSplit(
+      MATERIALS.MAT_COMPLETED_BOLT_TEMPLATE.clone(),
+      'master-sample'
+    );
+    matMasterBolt.name = 'MAT_MASTER_BOLT_SAMPLE';
+    matMasterBolt.roughness = 0.14;
+    matMasterBolt.metalness = 0.96;
+    matMasterBolt.envMapIntensity = 1.52;
+    matMasterBolt.vertexColors = true;
+
+    const masterBoltPivot = new THREE.Group();
+    // 水平から +14度 頭を起こし、Y軸周りに -0.38 rad 振って面取り六角頭と螺旋ねじ山の両方を開始カメラ正面へ向ける
+    masterBoltPivot.position.set(-0.18, 0.098, 0.058);
+    masterBoltPivot.rotation.order = 'YXZ';
+    masterBoltPivot.rotation.y = -0.38;
+    masterBoltPivot.rotation.z = -(Math.PI * 0.5 - (14.0 * Math.PI) / 180.0);
+    masterStandGroup.add(masterBoltPivot);
+
+    const masterShaftMesh = new THREE.Mesh(
+      createHelicalThreadGeometry(THREE, {
+        shaftRadius: 0.094,
+        shaftLength: 0.46,
+        pitch: 0.040,
+        grooveDepth: 0.024,
+        carvedRatio: 1.0,
+        radialSegs: 56
+      }),
+      matMasterBolt
+    );
+    masterShaftMesh.castShadow = true;
+    masterShaftMesh.receiveShadow = true;
+    masterBoltPivot.add(masterShaftMesh);
+
+    const masterHeadMesh = new THREE.Mesh(
+      createChamferedHexHeadGeometry(THREE, 0.156, 0.080, 1.0),
+      matMasterBolt
+    );
+    masterHeadMesh.position.y = 0.46;
+    masterHeadMesh.castShadow = true;
+    masterHeadMesh.receiveShadow = true;
+    masterBoltPivot.add(masterHeadMesh);
+
+    const hexNutGeom = createThreadedHexNutGeometry(THREE, 0.146, 0.066, 0.074, 5);
+    const engagedNutMesh = new THREE.Mesh(hexNutGeom, matMasterBolt);
+    // 先端から 0.21m の中腹に実際に螺合して嵌まっている状態
+    engagedNutMesh.position.y = 0.21 - 0.033;
+    engagedNutMesh.rotation.y = 0.34;
+    engagedNutMesh.castShadow = true;
+    engagedNutMesh.receiveShadow = true;
+    masterBoltPivot.add(engagedNutMesh);
+
+    // 予備の同型六角ナット1個（台座右手前に寝かせて配置）
+    const spareNutMesh = new THREE.Mesh(hexNutGeom, matMasterBolt);
+    spareNutMesh.position.set(0.135, 0.026, 0.068);
+    spareNutMesh.rotation.y = 0.52;
+    spareNutMesh.castShadow = true;
+    spareNutMesh.receiveShadow = true;
+    masterStandGroup.add(spareNutMesh);
+
+    // 真鍮製バーニアノギス（全長0.31m、台座手前に斜め rotY = 0.24 rad で添える）
+    const caliperMesh = new THREE.Mesh(
+      createVernierCaliperGeometry(THREE),
+      MATERIALS.MAT_MACHINED_BRASS
+    );
+    caliperMesh.position.set(standX + 0.04, BENCH_Y + 0.002, standZ + 0.155);
+    caliperMesh.rotation.y = 0.24;
+    caliperMesh.castShadow = true;
+    caliperMesh.receiveShadow = true;
+    workshopGroup.add(caliperMesh);
+    addContactAO(workshopGroup, standX + 0.04, BENCH_Y, standZ + 0.155, 0.34, 0.12, 0.62);
+
+    // 2) 鍛造スウェージ型ブロック＆2段階中間素体見本（アンビル左手前 X = -0.34, Y = BENCH_Y, Z = +0.48）
+    const swageX = -0.41;
+    const swageZ = 0.47;
+    addLeatherSeatPad(workshopGroup, swageX, BENCH_Y, swageZ, 0.206, 0.146, 0.10);
+    addContactAO(workshopGroup, swageX, BENCH_Y, swageZ, 0.28, 0.22, 0.80);
+
+    const swageBlockMesh = new THREE.Mesh(
+      createSwageBlockGeometry(THREE),
+      MATERIALS.MAT_CAST_IRON_ROUGH
+    );
+    swageBlockMesh.position.set(swageX, BENCH_Y + 0.005, swageZ);
+    swageBlockMesh.rotation.y = 0.10;
+    swageBlockMesh.castShadow = true;
+    swageBlockMesh.receiveShadow = true;
+    workshopGroup.add(swageBlockMesh);
+
+    // ①切断直後の黒皮丸棒ビレット（半径0.056m, 長さ0.24m, 切断面のみ白銀）
+    const cutBilletSample = new THREE.Mesh(
+      createCutBilletSampleGeometry(THREE, 0.056, 0.24),
+      MATERIALS.MAT_RAW_STEEL_BAR
+    );
+    cutBilletSample.position.set(-0.27, BENCH_Y + 0.056, 0.56);
+    cutBilletSample.rotation.y = -0.26;
+    cutBilletSample.castShadow = true;
+    cutBilletSample.receiveShadow = true;
+    workshopGroup.add(cutBilletSample);
+    addContactAO(workshopGroup, -0.16, BENCH_Y, 0.53, 0.28, 0.14, 0.72);
+
+    // ②六角頭だけ据え込み鍛造された未ねじ切り黒皮ボルト素体（軸R=0.060, 軸長=0.20, 頭R=0.098, carvedRatio=0.0）
+    const matForgedBlankSample = attachBlackScaleRoughnessSplit(
+      MATERIALS.MAT_COMPLETED_BOLT_TEMPLATE.clone(),
+      'forged-blank-sample'
+    );
+    matForgedBlankSample.name = 'MAT_FORGED_BLANK_SAMPLE';
+    matForgedBlankSample.roughness = 0.26;
+    matForgedBlankSample.vertexColors = true;
+
+    const blankSampleGroup = new THREE.Group();
+    blankSampleGroup.position.set(-0.22, BENCH_Y + 0.064, 0.40);
+    blankSampleGroup.rotation.order = 'YXZ';
+    blankSampleGroup.rotation.y = -0.44;
+    blankSampleGroup.rotation.z = -(Math.PI * 0.5 - 0.18);
+
+    const blankShaft = new THREE.Mesh(
+      createHelicalThreadGeometry(THREE, {
+        shaftRadius: 0.060,
+        shaftLength: 0.20,
+        pitch: 0.030,
+        grooveDepth: 0.0,
+        carvedRatio: 0.0,
+        radialSegs: 36
+      }),
+      matForgedBlankSample
+    );
+    blankShaft.castShadow = true;
+    blankSampleGroup.add(blankShaft);
+
+    const blankHead = new THREE.Mesh(
+      createChamferedHexHeadGeometry(THREE, 0.098, 0.054, 0.92),
+      matForgedBlankSample
+    );
+    blankHead.position.y = 0.20;
+    blankHead.castShadow = true;
+    blankSampleGroup.add(blankHead);
+    workshopGroup.add(blankSampleGroup);
+    addContactAO(workshopGroup, -0.14, BENCH_Y, 0.37, 0.26, 0.16, 0.72);
+  }
+
+  // =========================================================================
+  // 3.6 空間レイヤリング設備＆工程動線と連動した4ゾーン工房道具配置（高所 toolBoardGroup 完全廃止）
   // =========================================================================
 
-  // --- 前景1: 作業台左手前の角 (X = -2.98, Z = +0.78) にボルト留めされ石畳床 (Y=0) まで接地する鋳鉄製鍛冶レッグバイス ---
+  // --- 前景左端: 鋳鉄製鍛冶レッグバイス (X = -2.98, Z = +0.84) ---
   {
     const viseGroup = new THREE.Group();
     const vx = -2.98;
     const vz = 0.84;
 
-    // 天板取付U字マウンティングブラケット
     const mountPlate = createBeveledBoxGeometry(THREE, 0.16, 0.10, 0.14, 0.008, 2, 1.8);
     mountPlate.translate(vx, BENCH_Y - 0.05, vz - 0.04);
 
-    // 石畳床(Y=0)まで伸びる鍛冶ポストレッグ（脚付き万力の象徴構造）
-    const legPost = new THREE.CylinderGeometry(0.024, 0.018, BENCH_Y + 0.16, 16);
-    legPost.translate(vx, (BENCH_Y + 0.16) * 0.5, vz + 0.02);
-    const footPad = new THREE.CylinderGeometry(0.045, 0.052, 0.024, 16);
-    footPad.translate(vx, 0.012, vz + 0.02);
+    const postPts = [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.052, 0.0),
+      new THREE.Vector2(0.045, 0.024),
+      new THREE.Vector2(0.018, 0.036),
+      new THREE.Vector2(0.024, BENCH_Y + 0.16),
+      new THREE.Vector2(0.0, BENCH_Y + 0.16)
+    ];
+    const legPost = new THREE.LatheGeometry(postPts, 16);
+    legPost.translate(vx, 0.0, vz + 0.02);
 
-    // 固定顎（奥側）とピボット可動顎（手前側）
     const fixedJaw = createBeveledBoxGeometry(THREE, 0.125, 0.24, 0.048, 0.008, 2, 1.8);
     fixedJaw.translate(vx, BENCH_Y + 0.08, vz + 0.02);
 
@@ -1312,107 +2308,71 @@ function initWorkshopApp() {
     movableJaw.rotateX(0.14);
     movableJaw.translate(vx, BENCH_Y + 0.01, vz + 0.115);
 
-    // 顎間の板ばね＆送りねじボックス
-    const screwBox = new THREE.CylinderGeometry(0.028, 0.028, 0.22, 18);
-    screwBox.rotateX(Math.PI * 0.5);
+    const screwBox = createBeveledBoxGeometry(THREE, 0.058, 0.058, 0.22, 0.012, 2, 1.8);
     screwBox.translate(vx, BENCH_Y - 0.02, vz + 0.08);
 
     const viseCastMesh = new THREE.Mesh(
-      mergeGeometries(THREE, [mountPlate, legPost, footPad, fixedJaw, movableJaw, screwBox]),
+      mergeGeometries(THREE, [mountPlate, legPost, fixedJaw, movableJaw, screwBox]),
       MATERIALS.MAT_CAST_IRON_ROUGH
     );
     viseCastMesh.castShadow = true;
     viseCastMesh.receiveShadow = true;
     viseGroup.add(viseCastMesh);
 
-    // T字送りハンドルバー（鋼製）
     const tHub = new THREE.CylinderGeometry(0.022, 0.022, 0.05, 16);
     tHub.rotateX(Math.PI * 0.5);
     tHub.translate(vx, BENCH_Y - 0.02, vz + 0.20);
-    const tBar = new THREE.CylinderGeometry(0.009, 0.009, 0.28, 12);
+    const tBar = new THREE.CylinderGeometry(0.009, 0.009, 0.26, 12);
     tBar.rotateZ(0.42);
     tBar.translate(vx, BENCH_Y - 0.02, vz + 0.215);
+    const ballA = new THREE.SphereGeometry(0.014, 10, 8);
+    ballA.translate(vx - Math.sin(0.42) * 0.13, BENCH_Y - 0.02 + Math.cos(0.42) * 0.13, vz + 0.215);
+    const ballB = new THREE.SphereGeometry(0.014, 10, 8);
+    ballB.translate(vx + Math.sin(0.42) * 0.13, BENCH_Y - 0.02 - Math.cos(0.42) * 0.13, vz + 0.215);
+
     const viseHandleMesh = new THREE.Mesh(
-      mergeGeometries(THREE, [tHub, tBar]),
+      mergeGeometries(THREE, [tHub, tBar, ballA, ballB]),
       MATERIALS.MAT_POLISHED_STEEL_WAYS
     );
     viseHandleMesh.castShadow = true;
     viseGroup.add(viseHandleMesh);
 
-    addContactAO(workshopGroup, vx, 0, vz + 0.02, 0.32, 0.32, 0.85);
+    addContactAO(workshopGroup, vx, 0, vz + 0.02, 0.34, 0.34, 0.85);
     workshopGroup.add(viseGroup);
   }
 
-  // --- 前景2: 作業台左側面に掛けられた鍛冶ヤットコ（トング）と鉄鎖 ---
+  // --- 中景左: 床置きAフレーム丸棒ストックラック＋両端3段面取り・長さばらつき予備丸棒14本 (X = -3.38, Z = -0.26) ---
   {
-    const sideProps = [];
-    const hookBar = createBeveledBoxGeometry(THREE, 0.03, 0.03, 0.52, 0.004, 1, 2.0);
-    hookBar.translate(-3.135, BENCH_Y - 0.05, 0.28);
-    sideProps.push(hookBar);
-
-    // 吊り下げ鍛冶ヤットコ
-    for (const s of [-1, 1]) {
-      const rein = new THREE.CylinderGeometry(0.006, 0.005, 0.44, 10);
-      rein.rotateX(s * 0.06);
-      rein.translate(-3.155, BENCH_Y - 0.28, 0.16 + s * 0.018);
-      sideProps.push(rein);
-
-      const jaw = createBeveledBoxGeometry(THREE, 0.016, 0.085, 0.014, 0.002, 1, 2.0);
-      jaw.translate(-3.155, BENCH_Y - 0.03, 0.16 + s * 0.014);
-      sideProps.push(jaw);
-    }
-
-    // 7リンクの垂れ下がり鍛鉄チェーン
-    for (let lk = 0; lk < 7; lk++) {
-      const link = new THREE.TorusGeometry(0.024, 0.006, 8, 16);
-      link.scale(0.75, 1.25, 1.0);
-      if (lk % 2 === 1) link.rotateY(Math.PI * 0.5);
-      link.translate(-3.15, BENCH_Y - 0.08 - lk * 0.044, 0.44);
-      sideProps.push(link);
-    }
-    const sidePropsMesh = new THREE.Mesh(
-      mergeGeometries(THREE, sideProps),
-      MATERIALS.MAT_FORGED_IRON
-    );
-    sidePropsMesh.castShadow = true;
-    workshopGroup.add(sidePropsMesh);
-  }
-
-  // --- 中景1: 床置きAフレーム丸棒ストックラック（浮遊予備丸棒14本の完全接地＋個体差 setColorAt） ---
-  {
-    const rackCenterX = -3.56;
-    const rackCenterZ = -0.22;
+    const rackCenterX = -3.38;
+    const rackCenterZ = -0.26;
     const rackFrameGeoms = [];
     const rackIronGeoms = [];
 
-    // 石畳床(Y=0)に立つ2基のAフレーム架台（高さ1.18m, 丸棒1.45mを左右2点でしっかり支える）
-    for (const fx of [rackCenterX - 0.46, rackCenterX + 0.46]) {
+    for (const fx of [rackCenterX - 0.42, rackCenterX + 0.42]) {
       for (const side of [-1, 1]) {
-        const leg = createBeveledBoxGeometry(THREE, 0.075, 1.20, 0.085, 0.008, 2, 0.6);
-        leg.rotateX(-side * 0.21);
-        leg.translate(fx, 0.58, rackCenterZ + side * 0.13);
+        const leg = createBeveledBoxGeometry(THREE, 0.072, 1.18, 0.082, 0.008, 2, 0.6);
+        leg.rotateX(-side * 0.20);
+        leg.translate(fx, 0.57, rackCenterZ + side * 0.125);
         rackFrameGeoms.push(leg);
       }
-      const topCap = createBeveledBoxGeometry(THREE, 0.09, 0.08, 0.18, 0.008, 2, 0.6);
-      topCap.translate(fx, 1.15, rackCenterZ);
+      const topCap = createBeveledBoxGeometry(THREE, 0.088, 0.078, 0.17, 0.008, 2, 0.6);
+      topCap.translate(fx, 1.13, rackCenterZ);
       rackFrameGeoms.push(topCap);
 
-      // 丸棒束を受ける鋳鉄U字クレードル腕金具（Y = 0.86m）
-      const cradleBar = createBeveledBoxGeometry(THREE, 0.065, 0.048, 0.64, 0.006, 2, 1.5);
+      const cradleBar = createBeveledBoxGeometry(THREE, 0.064, 0.046, 0.62, 0.006, 2, 1.5);
       cradleBar.translate(fx, 0.855, rackCenterZ);
       rackIronGeoms.push(cradleBar);
 
-      for (const stopZ of [-0.30, 0.30]) {
-        const lip = createBeveledBoxGeometry(THREE, 0.065, 0.095, 0.032, 0.005, 2, 1.5);
+      for (const stopZ of [-0.29, 0.29]) {
+        const lip = createBeveledBoxGeometry(THREE, 0.064, 0.092, 0.030, 0.005, 2, 1.5);
         lip.translate(fx, 0.91, rackCenterZ + stopZ);
         rackIronGeoms.push(lip);
       }
 
-      addContactAO(workshopGroup, fx, 0, rackCenterZ, 0.38, 0.72, 0.84);
+      addContactAO(workshopGroup, fx, 0, rackCenterZ, 0.36, 0.70, 0.84);
     }
 
-    // 2基のAフレームを繋ぐ下部オーク貫
-    const tieRail = createBeveledBoxGeometry(THREE, 1.08, 0.07, 0.08, 0.008, 2, 0.55);
+    const tieRail = createBeveledBoxGeometry(THREE, 0.98, 0.068, 0.078, 0.008, 2, 0.55);
     tieRail.translate(rackCenterX, 0.26, rackCenterZ);
     rackFrameGeoms.push(tieRail);
 
@@ -1432,11 +2392,10 @@ function initWorkshopApp() {
     rackIronMesh.receiveShadow = true;
     workshopGroup.add(rackIronMesh);
 
-    // 予備丸棒14本：Aフレームのクレードル受け金具(上面 Y=0.879m)の上に隙間なく積載
-    const spareRadius = 0.048;
-    const spareBarGeom = new THREE.CylinderGeometry(spareRadius, spareRadius, 1.44, 24);
-    spareBarGeom.rotateZ(Math.PI * 0.5);
-    const matSpareBars = cloneInstancedMaterial(MATERIALS.MAT_FORGED_IRON);
+    // 素のCylinderGeometryを廃止：両端3段面取り24分割丸棒＋長さスケール 0.93〜1.06 ばらつき
+    const spareRadius = 0.046;
+    const spareBarGeom = createChamferedSpareBarGeometry(THREE, 1.12, spareRadius);
+    const matSpareBars = cloneInstancedMaterial(MATERIALS.MAT_FORGED_IRON, 'SPARE_BARS');
     matSpareBars.color.setHex(0xffffff);
     const spareBarsInstanced = new THREE.InstancedMesh(spareBarGeom, matSpareBars, 14);
     spareBarsInstanced.castShadow = true;
@@ -1444,35 +2403,31 @@ function initWorkshopApp() {
 
     const dummy = new THREE.Object3D();
     const sCol = new THREE.Color();
-    const barTones = [
-      0x687382, // 青黒皮鋼
-      0x7c8694, // 冷鋼色
-      0x6d584d, // 赤錆び風化鋼
-      0x586270, // 濃黒皮鉄
-      0x8892a0  // 明るい圧延肌
-    ];
+    const barTones = [0x586372, 0x6c7684, 0x645248, 0x4c5664, 0x76808e];
 
     let idx = 0;
     const rows = [5, 5, 4];
-    const cradleTopY = 0.879;
+    const cradleTopY = 0.878;
     for (let r = 0; r < rows.length; r++) {
       const rowY = cradleTopY + spareRadius + r * (spareRadius * 1.74);
       const countInRow = rows[r];
-      const rowStartZ = rackCenterZ - ((countInRow - 1) * (spareRadius * 2.02)) * 0.5;
+      const rowStartZ = rackCenterZ - ((countInRow - 1) * (spareRadius * 2.04)) * 0.5;
       for (let c = 0; c < countInRow; c++) {
-        const xJitter = (detRand(idx, 173) - 0.5) * 0.19; // ±0.095m 長さ方向ズレ
-        const yawJitter = (detRand(idx, 181) - 0.5) * 0.028;
+        const lenScale = 0.93 + detRand(idx, 167) * 0.13; // 0.93..1.06 の個体長さ差
+        const xJitter = (detRand(idx, 173) - 0.5) * 0.11;
+        const yawJitter = (detRand(idx, 181) - 0.5) * 0.026;
         dummy.position.set(
-          rackCenterX + xJitter,
+          rackCenterX + 0.06 + xJitter,
           rowY,
-          rowStartZ + c * (spareRadius * 2.02)
+          rowStartZ + c * (spareRadius * 2.04)
         );
         dummy.rotation.set(detRand(idx, 191) * Math.PI, yawJitter, 0);
+        dummy.scale.set(lenScale, 1.0, 1.0);
         dummy.updateMatrix();
         spareBarsInstanced.setMatrixAt(idx, dummy.matrix);
 
         sCol.setHex(barTones[idx % barTones.length]);
-        sCol.multiplyScalar(0.88 + detRand(idx, 199) * 0.24);
+        sCol.multiplyScalar(0.86 + detRand(idx, 199) * 0.24);
         spareBarsInstanced.setColorAt(idx, sCol);
         idx++;
       }
@@ -1482,16 +2437,15 @@ function initWorkshopApp() {
     workshopGroup.add(spareBarsInstanced);
   }
 
-  // --- 中景2: 木と革の二段ふいご（ベローズ）＋鉄製送風管（羽口パイプ：bellowsDraftに応じて呼吸動作） ---
+  // --- 中景2: 木と革の二段ふいご（ベローズ）＋鉄製送風管 ---
   const bellowsUpperLeafGroup = new THREE.Group();
   let bellowsLeatherMesh = null;
   {
     const bellowsRoot = new THREE.Group();
     bellowsRoot.position.set(-1.62, 1.02, -1.04);
-    bellowsRoot.rotation.y = -0.36; // ノズル先端が鍛冶炉左側面へ向く角度
+    bellowsRoot.rotation.y = -0.36;
     workshopGroup.add(bellowsRoot);
 
-    // 床から支える木製ふいご架台脚2本
     for (const sz of [-0.20, 0.20]) {
       const standPost = new THREE.Mesh(
         createBeveledBoxGeometry(THREE, 0.075, 1.04, 0.075, 0.008, 2, 0.6),
@@ -1503,8 +2457,7 @@ function initWorkshopApp() {
     }
     addContactAO(workshopGroup, -1.68, 0, -1.04, 0.62, 0.68, 0.82);
 
-    // ティアドロップ（涙滴）型のふいご木板ジオメトリ生成
-    function createBellowsPaddleGeom(thickness = 0.032) {
+    function createBellowsPaddleGeom(thickness = 0.030) {
       const s = new THREE.Shape();
       s.moveTo(0.32, -0.045);
       s.lineTo(0.32, 0.045);
@@ -1521,12 +2474,8 @@ function initWorkshopApp() {
         bevelSegments: 2
       });
       g.rotateX(Math.PI * 0.5);
-      applyNormalToPaddle(g);
-      return g;
-    }
-
-    function applyNormalToPaddle(g) {
       g.computeVertexNormals();
+      return g;
     }
 
     const paddleGeom = createBellowsPaddleGeom(0.030);
@@ -1541,7 +2490,6 @@ function initWorkshopApp() {
     lowerBoard.castShadow = true;
     bellowsRoot.add(lowerBoard);
 
-    // 蛇腹革胴（アコーディオンプリーツ付き回転体）
     const pleatPts = [];
     for (let p = 0; p <= 10; p++) {
       const t = p / 10;
@@ -1555,7 +2503,6 @@ function initWorkshopApp() {
     bellowsLeatherMesh.castShadow = true;
     bellowsRoot.add(bellowsLeatherMesh);
 
-    // 呼吸動作する上板＋鍛鉄ヒンジ金具
     bellowsUpperLeafGroup.position.set(0.30, 0.08, 0);
     bellowsRoot.add(bellowsUpperLeafGroup);
 
@@ -1564,13 +2511,19 @@ function initWorkshopApp() {
     upperBoard.castShadow = true;
     bellowsUpperLeafGroup.add(upperBoard);
 
-    // 鋳鉄ノズルと炉左側面へ繋がる鉄製送風管（羽口パイプ TubeGeometry）
+    const nozzlePts = [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.044, 0.0),
+      new THREE.Vector2(0.036, 0.08),
+      new THREE.Vector2(0.022, 0.22),
+      new THREE.Vector2(0.0, 0.22)
+    ];
     const nozzle = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.022, 0.044, 0.22, 16),
+      new THREE.LatheGeometry(nozzlePts, 16),
       MATERIALS.MAT_CAST_IRON_ROUGH
     );
     nozzle.rotation.z = -Math.PI * 0.5;
-    nozzle.position.set(0.41, 0.04, 0);
+    nozzle.position.set(0.30, 0.04, 0);
     nozzle.castShadow = true;
     bellowsRoot.add(nozzle);
 
@@ -1588,124 +2541,308 @@ function initWorkshopApp() {
     workshopGroup.add(tuyerePipe);
   }
 
-  // --- 中景3: 左壁面の壁掛け工具ボード (X = -2.42, Y = 2.02, Z = -2.10) ＋ 形状の異なる鍛冶工具7点 ---
+  // --- ゾーン1（切断・計測ステーション背後：X = -2.62 .. -1.85, Y = 1.34 .. 1.76, Z = -2.10） ---
   {
-    const toolBoardGroup = new THREE.Group();
-    toolBoardGroup.position.set(-2.42, 2.02, -2.11);
-    workshopGroup.add(toolBoardGroup);
+    const zone1Group = new THREE.Group();
+    zone1Group.position.set(-2.22, 1.56, -2.11);
+    workshopGroup.add(zone1Group);
 
-    const backingBoard = new THREE.Mesh(
-      createBeveledBoxGeometry(THREE, 1.48, 0.72, 0.045, 0.008, 2, 0.65, 0.2, 0.4),
-      MATERIALS.MAT_OAK_WORKBENCH
-    );
-    backingBoard.castShadow = true;
-    backingBoard.receiveShadow = true;
-    toolBoardGroup.add(backingBoard);
-
-    const railStrip = new THREE.Mesh(
-      createBeveledBoxGeometry(THREE, 1.38, 0.036, 0.028, 0.004, 1, 1.5),
-      MATERIALS.MAT_FORGED_IRON
-    );
-    railStrip.position.set(0, 0.22, 0.032);
-    toolBoardGroup.add(railStrip);
-
-    const ironToolParts = [];
-    const woodToolParts = [];
-    const brassToolParts = [];
-    const zTool = 0.046;
-
-    // 工具1: 平口ヤットコ (x = -0.56)
-    for (const s of [-1, 1]) {
-      const h = new THREE.CylinderGeometry(0.0055, 0.0045, 0.38, 8);
-      h.rotateZ(s * 0.07);
-      h.translate(-0.56 + s * 0.015, -0.05, zTool);
-      ironToolParts.push(h);
-      const j = createBeveledBoxGeometry(THREE, 0.014, 0.08, 0.012, 0.002, 1);
-      j.translate(-0.56 + s * 0.010, 0.19, zTool);
-      ironToolParts.push(j);
+    // オーク横桟2本＋鍛鉄角テーパーペグ8本
+    const railParts = [];
+    for (const ry of [0.16, -0.14]) {
+      const rail = createBeveledBoxGeometry(THREE, 0.86, 0.058, 0.032, 0.006, 2, 0.7);
+      rail.translate(0, ry, 0);
+      railParts.push(rail);
     }
+    zone1Group.add(new THREE.Mesh(mergeGeometries(THREE, railParts), MATERIALS.MAT_OAK_WORKBENCH));
 
-    // 工具2: 丸口ヤットコ (x = -0.37)
-    for (const s of [-1, 1]) {
-      const h = new THREE.CylinderGeometry(0.0055, 0.0045, 0.36, 8);
-      h.rotateZ(s * 0.06);
-      h.translate(-0.37 + s * 0.014, -0.06, zTool);
-      ironToolParts.push(h);
+    const pegParts = [];
+    const pegXs = [-0.36, -0.25, -0.14, -0.04, 0.06, 0.14, 0.25, 0.34];
+    for (let i = 0; i < pegXs.length; i++) {
+      const py = i < 2 ? -0.14 : 0.16;
+      const peg = createBeveledBoxGeometry(THREE, 0.011, 0.013, 0.056, 0.002, 1, 3.0);
+      peg.rotateX(-0.14);
+      peg.translate(pegXs[i], py + 0.006, 0.026);
+      pegParts.push(peg);
     }
-    const ringBit = new THREE.TorusGeometry(0.024, 0.006, 8, 16);
-    ringBit.translate(-0.37, 0.18, zTool);
-    ironToolParts.push(ringBit);
+    const pegsMesh = new THREE.Mesh(mergeGeometries(THREE, pegParts), MATERIALS.MAT_FORGED_IRON);
+    pegsMesh.castShadow = true;
+    zone1Group.add(pegsMesh);
 
-    // 工具3: 片手クロスピーンハンマー (x = -0.17)
-    const smHead = createBeveledBoxGeometry(THREE, 0.11, 0.038, 0.038, 0.005, 2);
-    smHead.translate(-0.17, 0.21, zTool + 0.005);
-    ironToolParts.push(smHead);
-    const smHandle = new THREE.CylinderGeometry(0.012, 0.015, 0.36, 12);
-    smHandle.translate(-0.17, 0.01, zTool);
-    woodToolParts.push(smHandle);
+    // ①鋸歯付き予備弓ノコ刃2本（長さ0.42m、僅かに異なる傾きで下段桟に吊り下げ）
+    const spareBladeBase = createToothedSawBladeGeometry(THREE);
+    spareBladeBase.rotateY(Math.PI * 0.5); // Z長手 → X長手へ回転して壁面に沿わせる
+    const sb1 = spareBladeBase.clone();
+    sb1.rotateZ(0.038);
+    sb1.translate(-0.15, -0.165, 0.032);
+    const sb2 = spareBladeBase.clone();
+    sb2.rotateZ(-0.045);
+    sb2.translate(-0.13, -0.215, 0.038);
+    spareBladeBase.dispose();
 
-    // 工具4: 六角胴タガネ・ホットチゼル (x = 0.02)
-    const chiselBody = new THREE.CylinderGeometry(0.014, 0.012, 0.28, 6);
-    chiselBody.translate(0.02, 0.07, zTool);
-    const chiselTip = new THREE.CylinderGeometry(0.012, 0.003, 0.07, 6);
-    chiselTip.scale(1.3, 1.0, 0.45);
-    chiselTip.translate(0.02, -0.105, zTool);
-    ironToolParts.push(chiselBody, chiselTip);
-
-    // 工具5: 大型ディバイダパス・コンパス (x = 0.20)
-    for (const s of [-1, 1]) {
-      const leg = new THREE.CylinderGeometry(0.006, 0.002, 0.36, 8);
-      leg.rotateZ(s * 0.14);
-      leg.translate(0.20 + s * 0.026, 0.02, zTool);
-      ironToolParts.push(leg);
-    }
-    const compHinge = new THREE.CylinderGeometry(0.018, 0.018, 0.016, 14);
-    compHinge.rotateX(Math.PI * 0.5);
-    compHinge.translate(0.20, 0.20, zTool);
-    const compArc = new THREE.TorusGeometry(0.055, 0.004, 8, 16, Math.PI * 0.45);
-    compArc.rotateZ(-Math.PI * 0.72);
-    compArc.translate(0.20, 0.16, zTool + 0.004);
-    brassToolParts.push(compHinge, compArc);
-
-    // 工具6: 平ヤスリ＋木柄 (x = 0.39)
-    const fileBlade = createBeveledBoxGeometry(THREE, 0.028, 0.29, 0.007, 0.0015, 1);
-    fileBlade.translate(0.39, -0.02, zTool);
-    ironToolParts.push(fileBlade);
-    const fileGrip = new THREE.CylinderGeometry(0.014, 0.017, 0.12, 12);
-    fileGrip.translate(0.39, 0.18, zTool);
-    woodToolParts.push(fileGrip);
-
-    // 工具7: 鍛造片口スパナ (x = 0.57)
-    const wrenchShaft = createBeveledBoxGeometry(THREE, 0.026, 0.32, 0.011, 0.003, 1);
-    wrenchShaft.translate(0.57, 0.02, zTool);
-    const wrenchJaw = new THREE.TorusGeometry(0.032, 0.011, 8, 16, Math.PI * 1.35);
-    wrenchJaw.rotateZ(Math.PI * 0.82);
-    wrenchJaw.translate(0.57, 0.20, zTool);
-    ironToolParts.push(wrenchShaft, wrenchJaw);
-
-    const ironToolsMesh = new THREE.Mesh(
-      mergeGeometries(THREE, ironToolParts),
-      MATERIALS.MAT_FORGED_IRON
+    // ②鋼製直角曲尺・③真鍮ヒンジ大型ディバイダ・④ケガキ針＆木柄ヤスリ2本
+    const rackTools = createMeasuringRackToolsParts(THREE);
+    const z1SteelMesh = new THREE.Mesh(
+      mergeGeometries(THREE, [sb1, sb2, rackTools.steelGeom]),
+      MATERIALS.MAT_POLISHED_STEEL_WAYS
     );
-    ironToolsMesh.castShadow = true;
-    toolBoardGroup.add(ironToolsMesh);
+    z1SteelMesh.castShadow = true;
+    zone1Group.add(z1SteelMesh);
 
-    const woodToolsMesh = new THREE.Mesh(
-      mergeGeometries(THREE, woodToolParts),
-      MATERIALS.MAT_OAK_HANDLE_DARK
-    );
-    woodToolsMesh.castShadow = true;
-    toolBoardGroup.add(woodToolsMesh);
+    const z1BrassMesh = new THREE.Mesh(rackTools.brassGeom, MATERIALS.MAT_MACHINED_BRASS);
+    z1BrassMesh.castShadow = true;
+    zone1Group.add(z1BrassMesh);
 
-    const brassToolsMesh = new THREE.Mesh(
-      mergeGeometries(THREE, brassToolParts),
-      MATERIALS.MAT_MACHINED_BRASS
-    );
-    brassToolsMesh.castShadow = true;
-    toolBoardGroup.add(brassToolsMesh);
+    const z1WoodMesh = new THREE.Mesh(rackTools.woodGeom, MATERIALS.MAT_OAK_HANDLE_DARK);
+    z1WoodMesh.castShadow = true;
+    zone1Group.add(z1WoodMesh);
   }
 
-  // --- 中景4: 焼き入れ冷却水桶（タガ3本＋立てかけ火箸トング＋半径0.72mの濡れ水染みデカール） ---
+  // --- ゾーン2A（チムニー左脇の鍛鉄トング掛け：X = -1.74, Y = 1.48, Z = -1.96）：形状の異なるヤットコ3丁＋火かき棒 ---
+  {
+    const tongRackGroup = new THREE.Group();
+    tongRackGroup.position.set(-1.66, 1.54, -1.95);
+    workshopGroup.add(tongRackGroup);
+
+    const barBracket = createBeveledBoxGeometry(THREE, 0.44, 0.028, 0.045, 0.004, 1, 2.0);
+    barBracket.translate(0.0, 0.0, 0.015);
+
+    // 非対称な間隔・角度で吊るされたカシメ鋲ボス付き鍛冶ヤットコ3種＋L字火かき棒
+    const tongBolt = createBlacksmithTongsGeometry(THREE, 'bolt', 0.52);
+    tongBolt.rotateZ(0.04);
+    tongBolt.translate(-0.17, 0.0, 0.032);
+
+    const tongBox = createBlacksmithTongsGeometry(THREE, 'box', 0.46);
+    tongBox.rotateZ(-0.035);
+    tongBox.translate(-0.04, 0.0, 0.034);
+
+    const tongFlat = createBlacksmithTongsGeometry(THREE, 'flat', 0.41);
+    tongFlat.rotateZ(0.055);
+    tongFlat.translate(0.07, 0.0, 0.032);
+
+    const firePoker = createFirePokerGeometry(THREE, 0.58);
+    firePoker.rotateZ(-0.03);
+    firePoker.translate(0.18, 0.01, 0.032);
+
+    const hearthToolsMesh = new THREE.Mesh(
+      mergeGeometries(THREE, [barBracket, tongBolt, tongBox, tongFlat, firePoker]),
+      MATERIALS.MAT_FORGED_IRON
+    );
+    hearthToolsMesh.castShadow = true;
+    tongRackGroup.add(hearthToolsMesh);
+  }
+
+  // --- ゾーン3（石造アーチ窓の窓台：Y = 1.135, Z = -2.08）：真鍮長口オイラー＋2層透過切削油瓶2本＋扇形ピッチゲージ＋ウエス ---
+  {
+    const sillY = 1.135;
+    const sillZ = -2.08;
+
+    // ①真鍮製長口オイラー
+    const oilerMesh = new THREE.Mesh(
+      createBrassThumbOilerParts(THREE),
+      MATERIALS.MAT_MACHINED_BRASS
+    );
+    oilerMesh.position.set(0.24, sillY, sillZ + 0.02);
+    oilerMesh.rotation.y = -0.35;
+    oilerMesh.castShadow = true;
+    workshopGroup.add(oilerMesh);
+    addContactAO(workshopGroup, 0.24, sillY, sillZ + 0.02, 0.14, 0.14, 0.65);
+
+    // ②半透明琥珀色の切削油ガラス角瓶・丸瓶2本（外側薄緑透明ガラス＋内部琥珀色オイル液柱＋コルク栓）
+    const matBottleGlass = new THREE.MeshStandardMaterial({
+      name: 'MAT_OIL_BOTTLE_GLASS',
+      color: 0xd8efe4,
+      roughness: 0.08,
+      metalness: 0.04,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+      envMap,
+      envMapIntensity: 1.25
+    });
+    const matAmberOil = new THREE.MeshStandardMaterial({
+      name: 'MAT_AMBER_CUTTING_OIL',
+      color: 0xc87416,
+      roughness: 0.14,
+      metalness: 0.02,
+      transparent: true,
+      opacity: 0.78,
+      envMap,
+      envMapIntensity: 0.95
+    });
+    const matCork = MATERIALS.MAT_OAK_HANDLE_DARK.clone();
+    matCork.name = 'MAT_BOTTLE_CORK';
+    matCork.color.setHex(0xb89268);
+    matCork.roughness = 0.96;
+
+    const bottleConfigs = [
+      { x: 0.56, z: sillZ - 0.01, isSq: true, h: 0.19, ry: 0.28 },
+      { x: 0.69, z: sillZ + 0.03, isSq: false, h: 0.14, ry: -0.42 }
+    ];
+    for (const bc of bottleConfigs) {
+      const parts = createOilGlassBottleParts(THREE, bc.isSq, bc.h);
+      const bGrp = new THREE.Group();
+      bGrp.position.set(bc.x, sillY, bc.z);
+      bGrp.rotation.y = bc.ry;
+
+      const oilInner = new THREE.Mesh(parts.oilGeom, matAmberOil);
+      oilInner.renderOrder = 3;
+      bGrp.add(oilInner);
+
+      const glassOuter = new THREE.Mesh(parts.glassGeom, matBottleGlass);
+      glassOuter.castShadow = true; // 窓斜光で瓶のシルエット影を室内へ落とす
+      glassOuter.renderOrder = 4;
+      bGrp.add(glassOuter);
+
+      const corkTop = new THREE.Mesh(parts.corkGeom, matCork);
+      corkTop.castShadow = true;
+      bGrp.add(corkTop);
+
+      workshopGroup.add(bGrp);
+      addContactAO(workshopGroup, bc.x, sillY, bc.z, 0.11, 0.11, 0.66);
+    }
+
+    // ③扇形に開いたねじピッチゲージ束
+    const pitchGauge = createScrewPitchGaugeParts(THREE);
+    const pgGroup = new THREE.Group();
+    pgGroup.position.set(1.08, sillY, sillZ + 0.03);
+    pgGroup.rotation.y = -0.52;
+    const pgCase = new THREE.Mesh(pitchGauge.brassCaseGeom, MATERIALS.MAT_MACHINED_BRASS);
+    pgCase.castShadow = true;
+    const pgLeaves = new THREE.Mesh(pitchGauge.steelLeavesGeom, MATERIALS.MAT_POLISHED_STEEL_WAYS);
+    pgLeaves.castShadow = true;
+    pgGroup.add(pgCase, pgLeaves);
+    workshopGroup.add(pgGroup);
+
+    // ④丸めた油染みウエス布
+    const ragGeom = createIrregularMoundGeometry(THREE, 0.085, 0.034, 0.068, 18, 10, 0.34);
+    const ragMesh = new THREE.Mesh(ragGeom, MATERIALS.MAT_WOVEN_CLOTH);
+    ragMesh.position.set(1.34, sillY, sillZ + 0.02);
+    ragMesh.rotation.y = 0.65;
+    ragMesh.castShadow = true;
+    ragMesh.receiveShadow = true;
+    workshopGroup.add(ragMesh);
+  }
+
+  // --- ゾーン4（右袖壁2段棚：X = +3.03..+3.35, Y = 1.38 / 1.86, Z = -1.65 .. -0.35）：パーツ箱2箱＋ダイスハンドル＋予備チャック＋革エプロン ---
+  {
+    const shelfX = RIGHT_WALL_X - 0.16; // 3.19
+    const shelfZ = -1.00;
+    const shelfWoodParts = [];
+    const shelfIronParts = [];
+
+    for (const sy of [1.38, 1.86]) {
+      const board = createBeveledBoxGeometry(THREE, 0.32, 0.036, 1.34, 0.006, 2, 0.6);
+      board.translate(shelfX, sy, shelfZ);
+      shelfWoodParts.push(board);
+
+      for (const bz of [shelfZ - 0.48, shelfZ + 0.48]) {
+        const armH = createBeveledBoxGeometry(THREE, 0.28, 0.020, 0.026, 0.003, 1, 2.0);
+        armH.translate(shelfX + 0.01, sy - 0.028, bz);
+        const armV = createBeveledBoxGeometry(THREE, 0.020, 0.20, 0.026, 0.003, 1, 2.0);
+        armV.translate(RIGHT_WALL_X - 0.012, sy - 0.118, bz);
+        const strut = createBeveledBoxGeometry(THREE, 0.24, 0.016, 0.018, 0.002, 1, 2.0);
+        strut.rotateZ(0.62);
+        strut.translate(shelfX + 0.04, sy - 0.095, bz);
+        shelfIronParts.push(armH, armV, strut);
+      }
+    }
+
+    // ①仕切り付き木製パーツ箱2箱（上段 Y=1.86 上、箱縁から完成ストック風六角頭が覗く静的ディテール）
+    const boxBoltsGeoms = [];
+    for (let b = 0; b < 2; b++) {
+      const bx = shelfX - 0.01;
+      const by = 1.878;
+      const bz = shelfZ - 0.32 + b * 0.44;
+      const bw = 0.22;
+      const bh = 0.095;
+      const bd = 0.32;
+      const wt = 0.016;
+
+      const frontW = createBeveledBoxGeometry(THREE, wt, bh, bd, 0.003, 1, 0.9);
+      frontW.translate(bx - bw * 0.5 + wt * 0.5, by + bh * 0.5, bz);
+      const backW = createBeveledBoxGeometry(THREE, wt, bh, bd, 0.003, 1, 0.9);
+      backW.translate(bx + bw * 0.5 - wt * 0.5, by + bh * 0.5, bz);
+      const sideL = createBeveledBoxGeometry(THREE, bw, bh, wt, 0.003, 1, 0.9);
+      sideL.translate(bx, by + bh * 0.5, bz - bd * 0.5 + wt * 0.5);
+      const sideR = createBeveledBoxGeometry(THREE, bw, bh, wt, 0.003, 1, 0.9);
+      sideR.translate(bx, by + bh * 0.5, bz + bd * 0.5 - wt * 0.5);
+      const divider = createBeveledBoxGeometry(THREE, bw - wt, bh * 0.85, 0.012, 0.002, 1, 0.9);
+      divider.translate(bx, by + bh * 0.42, bz);
+      shelfWoodParts.push(frontW, backW, sideL, sideR, divider);
+
+      for (let k = 0; k < 4; k++) {
+        const hx = createChamferedHexHeadGeometry(THREE, 0.024, 0.020, 1.0);
+        hx.rotateZ(0.35 + k * 0.18);
+        hx.rotateX((k - 1.5) * 0.22);
+        hx.translate(bx - 0.03 + (k % 2) * 0.045, by + bh - 0.004, bz - 0.09 + k * 0.06);
+        boxBoltsGeoms.push(hx);
+      }
+    }
+
+    // 棚下の木釘ペグ
+    const apronPeg = new THREE.CylinderGeometry(0.012, 0.015, 0.08, 12);
+    apronPeg.rotateZ(Math.PI * 0.5);
+    apronPeg.translate(RIGHT_WALL_X - 0.035, 1.24, -0.52);
+    shelfWoodParts.push(apronPeg);
+
+    const rightShelvesWood = new THREE.Mesh(
+      mergeGeometries(THREE, shelfWoodParts),
+      MATERIALS.MAT_OAK_WORKBENCH
+    );
+    rightShelvesWood.castShadow = true;
+    rightShelvesWood.receiveShadow = true;
+    workshopGroup.add(rightShelvesWood);
+
+    // ②T字タップハンドル＆丸ダイスホルダー（下段 Y=1.38 上）
+    const dieStock = createTapDieStockGeometry(THREE);
+    dieStock.rotateY(1.22);
+    dieStock.translate(shelfX - 0.02, 1.398, -1.28);
+    shelfIronParts.push(dieStock);
+    shelfIronParts.push(...boxBoltsGeoms);
+
+    const rightShelvesIron = new THREE.Mesh(
+      mergeGeometries(THREE, shelfIronParts),
+      MATERIALS.MAT_FORGED_IRON
+    );
+    rightShelvesIron.castShadow = true;
+    workshopGroup.add(rightShelvesIron);
+
+    // ③予備の小型三つ爪チャック1基（下段 Y=1.38 上）
+    const spareChuckPts = [
+      new THREE.Vector2(0.022, 0.0),
+      new THREE.Vector2(0.072, 0.0),
+      new THREE.Vector2(0.072, 0.044),
+      new THREE.Vector2(0.024, 0.044)
+    ];
+    const spareChuckParts = [new THREE.LatheGeometry(spareChuckPts, 24)];
+    for (let j = 0; j < 3; j++) {
+      const ang = (j / 3) * Math.PI * 2.0;
+      const sj = createBeveledBoxGeometry(THREE, 0.038, 0.018, 0.016, 0.002, 1, 2.5);
+      sj.translate(0.042, 0.052, 0);
+      sj.rotateY(ang);
+      spareChuckParts.push(sj);
+    }
+    const spareChuckMesh = new THREE.Mesh(
+      mergeGeometries(THREE, spareChuckParts),
+      MATERIALS.MAT_POLISHED_STEEL_WAYS
+    );
+    spareChuckMesh.position.set(shelfX - 0.02, 1.398, -0.76);
+    spareChuckMesh.castShadow = true;
+    workshopGroup.add(spareChuckMesh);
+
+    // ④棚下の木釘に掛けられた革の鍛冶エプロン
+    const leatherApronMesh = new THREE.Mesh(
+      createDrapedLeatherApronGeometry(THREE),
+      MATERIALS.MAT_LEATHER_BELLOWS
+    );
+    leatherApronMesh.position.set(RIGHT_WALL_X - 0.02, 1.12, -0.52);
+    leatherApronMesh.castShadow = true;
+    leatherApronMesh.receiveShadow = true;
+    workshopGroup.add(leatherApronMesh);
+  }
+
+  // --- 中景4: 焼き入れ冷却水桶（2層水深表現：opacity=0.74 の水面越しに暗い濡れ木内底 Y=0.10m と沈殿黒鉄スケール片7個が透ける） ---
   const barrelGroup = new THREE.Group();
   barrelGroup.position.set(-2.35, 0.0, -1.38);
   const barrelWood = new THREE.Mesh(
@@ -1730,46 +2867,71 @@ function initWorkshopApp() {
     barrelGroup.add(hoop);
   }
 
+  // 水面下の暗い濡れ木底板（Y = 0.103m）＋沈殿した黒鉄鍛造スケール片7個
+  {
+    const matSubmergedWood = MATERIALS.MAT_OAK_WORKBENCH.clone();
+    matSubmergedWood.name = 'MAT_BARREL_SUBMERGED_BOTTOM';
+    matSubmergedWood.color.setHex(0x22201c);
+    matSubmergedWood.roughness = 0.95;
+    const innerBottom = new THREE.Mesh(new THREE.CircleGeometry(0.264, 28), matSubmergedWood);
+    innerBottom.rotation.x = -Math.PI * 0.5;
+    innerBottom.position.y = 0.103;
+    barrelGroup.add(innerBottom);
+
+    const sedGeoms = [];
+    for (let s = 0; s < 7; s++) {
+      const ang = s * 0.92 + 0.3;
+      const rad = 0.04 + (s % 4) * 0.048;
+      const flake = createIrregularLumpGeometry(THREE, 0.024 + (s % 3) * 0.008, s % 3);
+      flake.scale(1.2, 0.28, 0.95);
+      flake.rotateY(ang * 1.7);
+      flake.translate(Math.cos(ang) * rad, 0.112, Math.sin(ang) * rad);
+      sedGeoms.push(flake);
+    }
+    const sedimentMesh = new THREE.Mesh(
+      mergeGeometries(THREE, sedGeoms),
+      MATERIALS.MAT_FORGE_SCALE_FLAKES
+    );
+    barrelGroup.add(sedimentMesh);
+  }
+
   const quenchWaterMesh = new THREE.Mesh(
     new THREE.CircleGeometry(0.295, 36),
     MATERIALS.MAT_QUENCH_WATER
   );
   quenchWaterMesh.rotation.x = -Math.PI * 0.5;
   quenchWaterMesh.position.y = 0.59;
+  quenchWaterMesh.renderOrder = 3;
   barrelGroup.add(quenchWaterMesh);
 
-  // 水桶の縁に立てかけた火箸トング1丁
+  // 水桶に立てかけた肉厚鍛造トング
   {
-    const leanTongs = [];
-    for (const s of [-1, 1]) {
-      const rod = new THREE.CylinderGeometry(0.006, 0.005, 0.84, 8);
-      rod.translate(s * 0.012, 0.42, 0);
-      leanTongs.push(rod);
-    }
     const leanTongsMesh = new THREE.Mesh(
-      mergeGeometries(THREE, leanTongs),
+      createBlacksmithTongsGeometry(THREE, 'flat', 0.68),
       MATERIALS.MAT_FORGED_IRON
     );
-    leanTongsMesh.position.set(0.37, 0.0, 0.14);
-    leanTongsMesh.rotation.z = 0.23;
+    leanTongsMesh.position.set(0.32, 0.64, 0.12);
+    leanTongsMesh.rotation.z = 0.24;
     leanTongsMesh.rotation.x = -0.08;
     leanTongsMesh.castShadow = true;
     barrelGroup.add(leanTongsMesh);
   }
 
-  // 水桶周囲の石畳に広がる濡れた暗い水染みデカール（半径0.72m -> 直径1.44m）
   const waterStainMat = new THREE.MeshStandardMaterial({
     name: 'MAT_WATER_STAIN_DECAL',
     color: 0x090e14,
     alphaMap: texWaterStain,
     map: texWaterStain,
     transparent: true,
-    opacity: 0.82,
-    roughness: 0.14,
-    metalness: 0.12,
+    opacity: 0.80,
+    roughness: 0.16,
+    metalness: 0.04,
     depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
     envMap,
-    envMapIntensity: 0.95
+    envMapIntensity: 0.85
   });
   const waterStainDecal = new THREE.Mesh(sharedAOPlane, waterStainMat);
   waterStainDecal.position.set(-2.32, 0.0025, -1.34);
@@ -1780,80 +2942,75 @@ function initWorkshopApp() {
   addContactAO(workshopGroup, -2.35, 0, -1.38, 0.96, 0.96, 0.88);
   workshopGroup.add(barrelGroup);
 
-  // --- 床の小石・鍛造スラグ粒 pebblesInstanced (72個)：数学的円周を廃止し4箇所の自然な粗密クラスタ＋個体色差 ---
+  // --- 床の鍛造スラグ塊72個：Dodecahedron1種複製を完全廃止し、3種類の異なる非対称ジオメトリ（24個×3種）に分割 ---
   {
-    const pebbleGeom = new THREE.DodecahedronGeometry(0.036, 1);
-    const matPebbles = cloneInstancedMaterial(MATERIALS.MAT_CAST_IRON_ROUGH);
-    matPebbles.color.setHex(0xffffff);
-    const pebblesInstanced = new THREE.InstancedMesh(pebbleGeom, matPebbles, 72);
-    pebblesInstanced.receiveShadow = true;
-
-    // 4箇所の発生源クラスタ：0=金床脚元、1=炉前床、2=水桶周り、3=作業台脚元
     const clusters = [
       { cx: 0.08, cz: 0.82, rx: 0.65, rz: 0.42 },
       { cx: -0.95, cz: 0.86, rx: 0.72, rz: 0.48 },
       { cx: -2.28, cz: -1.12, rx: 0.68, rz: 0.56 },
       { cx: 1.65, cz: 0.80, rx: 0.75, rz: 0.40 }
     ];
-    const slagColors = [
-      0x262930, // 黒鉄鍛造スラグ
-      0x1c1a19, // 石炭コークス殻
-      0x524a42, // 砂岩欠片
-      0x3a322e  // 酸化スケール塊
-    ];
-
+    const slagColors = [0x262930, 0x1c1a19, 0x4e4842, 0x38322e];
     const dummy = new THREE.Object3D();
     const pCol = new THREE.Color();
-    for (let i = 0; i < 72; i++) {
-      const cl = clusters[i % clusters.length];
-      // 2乱数の積で中心ほど密・外側ほど疎になる自然なガウス風クラスタ分布
-      const rNorm = Math.pow(detRand(i, 211), 0.78);
-      const theta = detRand(i, 223) * Math.PI * 2.0;
-      const px = cl.cx + Math.cos(theta) * rNorm * cl.rx;
-      const pz = cl.cz + Math.sin(theta) * rNorm * cl.rz;
-      const sc = 0.36 + detRand(i, 229) * 0.78;
 
-      dummy.position.set(px, 0.013 * sc, pz);
-      dummy.scale.set(sc * (0.9 + detRand(i, 233) * 0.5), sc * 0.48, sc);
-      dummy.rotation.set(detRand(i, 239) * 3.1, detRand(i, 241) * 6.2, detRand(i, 251) * 3.1);
-      dummy.updateMatrix();
-      pebblesInstanced.setMatrixAt(i, dummy.matrix);
+    for (let vIdx = 0; vIdx < 3; vIdx++) {
+      const lumpGeom = createIrregularLumpGeometry(THREE, 0.036, vIdx);
+      const matSlag = cloneInstancedMaterial(MATERIALS.MAT_CAST_IRON_ROUGH, `FLOOR_SLAG_${vIdx}`);
+      matSlag.color.setHex(0xffffff);
+      const slagInstanced = new THREE.InstancedMesh(lumpGeom, matSlag, 24);
+      slagInstanced.receiveShadow = true;
 
-      pCol.setHex(slagColors[i % slagColors.length]);
-      pCol.multiplyScalar(0.80 + detRand(i, 257) * 0.42);
-      pebblesInstanced.setColorAt(i, pCol);
+      for (let k = 0; k < 24; k++) {
+        const i = vIdx * 24 + k;
+        const cl = clusters[i % clusters.length];
+        const rNorm = Math.pow(detRand(i, 211), 0.78);
+        const theta = detRand(i, 223) * Math.PI * 2.0;
+        const px = cl.cx + Math.cos(theta) * rNorm * cl.rx;
+        const pz = cl.cz + Math.sin(theta) * rNorm * cl.rz;
+        const sc = 0.40 + detRand(i, 229) * 0.75;
+
+        dummy.position.set(px, 0.012 * sc, pz);
+        dummy.scale.set(sc * (0.88 + detRand(i, 233) * 0.45), sc * 0.62, sc);
+        dummy.rotation.set(detRand(i, 239) * 0.5, detRand(i, 241) * 6.28, detRand(i, 251) * 0.5);
+        dummy.updateMatrix();
+        slagInstanced.setMatrixAt(k, dummy.matrix);
+
+        pCol.setHex(slagColors[i % slagColors.length]);
+        pCol.multiplyScalar(0.80 + detRand(i, 257) * 0.42);
+        slagInstanced.setColorAt(k, pCol);
+      }
+      slagInstanced.instanceMatrix.needsUpdate = true;
+      slagInstanced.instanceColor.needsUpdate = true;
+      workshopGroup.add(slagInstanced);
     }
-    pebblesInstanced.instanceMatrix.needsUpdate = true;
-    pebblesInstanced.instanceColor.needsUpdate = true;
-    workshopGroup.add(pebblesInstanced);
   }
 
   // =========================================================================
-  // 4. 各工程の3D作業ステーション構築（主役スケール1.65倍＆脱・素図形設備）
+  // 4. 各工程の3D作業ステーション構築（全ワールド判定座標を1ミリも変えずに維持）
   // =========================================================================
 
-  // --- ステーション1: 丸棒送り台＆切断機（90度V溝付き鋳鉄Vブロック2基＋視覚半径0.086m太丸棒） ---
+  // --- ステーション1: 丸棒送り台＆28山鋸歯ブレード・挽物柄弓ノコ切断機 ---
   const cutterStation = new THREE.Group();
   workshopGroup.add(cutterStation);
 
-  const RAW_BAR_RADIUS = 0.086; // 0.052 -> 0.086m (直径17.2cm相当の堂々たる主役丸棒)
+  const RAW_BAR_RADIUS = 0.086;
   const RAW_BAR_ORIGIN_X = -2.82;
   const RAW_BAR_LEN = 1.35;
   const RAW_BAR_Y = BENCH_Y + 0.215;
   const RAW_BAR_Z = 0.10;
 
-  // 本物の90度V溝付き鋳鉄Vブロック×2 (vx = -2.70, -1.54：丸棒外周がV字斜面に隙間なく接地)
   const vBlockGeom = createCastVBlockGeometry(THREE);
   for (const vx of [-2.70, -1.54]) {
+    addLeatherSeatPad(cutterStation, vx, BENCH_Y, RAW_BAR_Z, 0.196, 0.276);
     const vBlock = new THREE.Mesh(vBlockGeom, MATERIALS.MAT_CAST_IRON_ROUGH);
-    vBlock.position.set(vx, BENCH_Y, RAW_BAR_Z);
+    vBlock.position.set(vx, BENCH_Y + 0.004, RAW_BAR_Z);
     vBlock.castShadow = true;
     vBlock.receiveShadow = true;
     cutterStation.add(vBlock);
     addContactAO(cutterStation, vx, BENCH_Y, RAW_BAR_Z, 0.34, 0.40, 0.80);
   }
 
-  // スライドガイドレール＆鋳鉄支柱（拡大丸棒に合わせて高さを整合）
   const guideRail = new THREE.Mesh(
     new THREE.CylinderGeometry(0.024, 0.024, 1.38, 24),
     MATERIALS.MAT_POLISHED_STEEL_WAYS
@@ -1864,17 +3021,17 @@ function initWorkshopApp() {
   cutterStation.add(guideRail);
 
   for (const px of [-2.78, -1.46]) {
+    addLeatherSeatPad(cutterStation, px, BENCH_Y, RAW_BAR_Z - 0.20, 0.112, 0.132);
     const post = new THREE.Mesh(
       createBeveledBoxGeometry(THREE, 0.095, 0.54, 0.115, 0.012, 2, 1.6),
       MATERIALS.MAT_CAST_IRON_ROUGH
     );
-    post.position.set(px, BENCH_Y + 0.27, RAW_BAR_Z - 0.20);
+    post.position.set(px, BENCH_Y + 0.272, RAW_BAR_Z - 0.20);
     post.castShadow = true;
     cutterStation.add(post);
     addContactAO(cutterStation, px, BENCH_Y, RAW_BAR_Z - 0.20, 0.24, 0.26, 0.76);
   }
 
-  // 切断対象の主役丸棒（黒皮鋼外周と白銀Vノッチ新生面を頂点カラーで鮮烈に対比）
   const rawBarMesh = new THREE.Mesh(
     createNotchedRawBarGeometry(THREE, RAW_BAR_LEN, RAW_BAR_RADIUS, 0.54, 0.0),
     MATERIALS.MAT_RAW_STEEL_BAR
@@ -1884,22 +3041,24 @@ function initWorkshopApp() {
   rawBarMesh.receiveShadow = true;
   cutterStation.add(rawBarMesh);
 
-  // 切断刃キャリッジ（弓ノコフレーム＋鋼ブレード＋焼締オークグリップ）
   const sawCarriageGroup = new THREE.Group();
   sawCarriageGroup.position.set(-2.08, RAW_BAR_Y + 0.13, RAW_BAR_Z);
   cutterStation.add(sawCarriageGroup);
 
   const sawFrameParts = [];
-  const topSpine = createBeveledBoxGeometry(THREE, 0.046, 0.042, 0.48, 0.008, 2, 2.0);
+  const topSpine = createBeveledBoxGeometry(THREE, 0.044, 0.040, 0.48, 0.008, 2, 2.0);
   topSpine.translate(0, 0.175, -0.02);
-  const rearArm = createBeveledBoxGeometry(THREE, 0.044, 0.19, 0.044, 0.007, 2, 2.0);
+  const rearArm = createBeveledBoxGeometry(THREE, 0.042, 0.19, 0.042, 0.007, 2, 2.0);
   rearArm.translate(0, 0.095, -0.23);
-  const frontArm = createBeveledBoxGeometry(THREE, 0.044, 0.19, 0.044, 0.007, 2, 2.0);
+  const frontArm = createBeveledBoxGeometry(THREE, 0.042, 0.19, 0.042, 0.007, 2, 2.0);
   frontArm.translate(0, 0.095, 0.19);
   const guideSleeve = new THREE.CylinderGeometry(0.036, 0.036, 0.10, 20);
   guideSleeve.rotateZ(Math.PI * 0.5);
   guideSleeve.translate(0, 0.165, -0.30);
   sawFrameParts.push(topSpine, rearArm, frontArm, guideSleeve);
+
+  const sawHandleParts = createTurnedSawHandleParts(THREE);
+  sawFrameParts.push(sawHandleParts.brassGeom);
 
   const sawBowArch = new THREE.Mesh(
     mergeGeometries(THREE, sawFrameParts),
@@ -1909,23 +3068,21 @@ function initWorkshopApp() {
   sawCarriageGroup.add(sawBowArch);
 
   const sawBladeMesh = new THREE.Mesh(
-    createBeveledBoxGeometry(THREE, 0.014, 0.088, 0.42, 0.0025, 2, 2.2),
+    createToothedSawBladeGeometry(THREE),
     MATERIALS.MAT_POLISHED_STEEL_WAYS
   );
-  sawBladeMesh.position.set(0, 0.0, -0.02);
+  sawBladeMesh.position.set(0, 0.014, -0.02);
   sawBladeMesh.castShadow = true;
   sawCarriageGroup.add(sawBladeMesh);
 
   const sawHandleGrip = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.027, 0.032, 0.19, 20),
+    sawHandleParts.woodGripGeom,
     MATERIALS.MAT_OAK_HANDLE_DARK
   );
-  sawHandleGrip.rotation.x = Math.PI * 0.5;
-  sawHandleGrip.position.set(0, 0.11, 0.28);
   sawHandleGrip.castShadow = true;
   sawCarriageGroup.add(sawHandleGrip);
 
-  // --- ステーション2A: 石造り鍛冶炉＋中空板金リベットフード＋不規則火床マウンド (X: -0.95, Z: -0.20) ---
+  // --- ステーション2A: 耐火レンガ鍛冶炉＋中空板金リベットフード＋3種非対称コークス塊56個 (FORGE_POS = (-0.95, 1.14, -0.20)) ---
   const FORGE_POS = new THREE.Vector3(-0.95, BENCH_Y + 0.22, -0.20);
   const forgeGroup = new THREE.Group();
   forgeGroup.position.set(FORGE_POS.x, BENCH_Y, FORGE_POS.z);
@@ -1959,11 +3116,8 @@ function initWorkshopApp() {
   forgeBackWall.castShadow = true;
   forgeGroup.add(forgeBackWall);
 
-  // 素の4角錐 ConeGeometry を廃止した中空板金リベットフード＆3節クリンプ煙突アセンブリ
-  const forgeHoodAssembly = createForgeHoodAssembly(THREE, MATERIALS);
-  forgeGroup.add(forgeHoodAssembly);
+  forgeGroup.add(createForgeHoodAssembly(THREE, MATERIALS));
 
-  // 不規則凹凸マウンド火床＋赤熱コークス塊56個（全56インスタンスに白熱個体差 setColorAt）
   const emberBedMesh = new THREE.Mesh(
     createIrregularMoundGeometry(THREE, 0.30, 0.105, 0.26, 36, 20, 0.24),
     MATERIALS.MAT_GLOWING_EMBER
@@ -1971,49 +3125,104 @@ function initWorkshopApp() {
   emberBedMesh.position.set(0, 0.235, 0.02);
   forgeGroup.add(emberBedMesh);
 
-  const coalGeom = new THREE.DodecahedronGeometry(0.042, 1);
-  const matEmberLumps = cloneInstancedMaterial(MATERIALS.MAT_GLOWING_EMBER);
-  const emberLumpsInstanced = new THREE.InstancedMesh(coalGeom, matEmberLumps, 56);
+  // 赤熱コークス塊56個：19 + 19 + 18 の3種非対称塊 InstancedMesh に分割
+  const emberLumpMaterials = [];
   {
+    const counts = [19, 19, 18];
     const dummy = new THREE.Object3D();
     const eCol = new THREE.Color();
-    for (let i = 0; i < 56; i++) {
-      const a = detRand(i, 263) * Math.PI * 2.0;
-      const r = Math.pow(detRand(i, 269), 0.65) * 0.28;
-      dummy.position.set(
-        Math.cos(a) * r * 1.08,
-        0.245 + (1.0 - r / 0.30) * 0.072 + detRand(i, 271) * 0.024,
-        0.02 + Math.sin(a) * r * 0.88
-      );
-      const sc = 0.62 + detRand(i, 277) * 0.68;
-      dummy.scale.set(sc * 1.15, sc * 0.78, sc * 0.95);
-      dummy.rotation.set(detRand(i, 281) * 6.2, detRand(i, 283) * 6.2, detRand(i, 293) * 6.2);
-      dummy.updateMatrix();
-      emberLumpsInstanced.setMatrixAt(i, dummy.matrix);
+    let globalIdx = 0;
 
-      // 中心付近は白熱し外縁は灰を被ったコークスになる個体差
-      const coreFactor = clamp(1.15 - r / 0.28, 0.45, 1.15);
-      eCol.setRGB(coreFactor, coreFactor * 0.96, coreFactor * 0.92);
-      emberLumpsInstanced.setColorAt(i, eCol);
+    for (let vIdx = 0; vIdx < 3; vIdx++) {
+      const cnt = counts[vIdx];
+      const cokeGeom = createIrregularLumpGeometry(THREE, 0.042, vIdx);
+      const matCoke = cloneInstancedMaterial(MATERIALS.MAT_GLOWING_EMBER, `COKE_${vIdx}`);
+      emberLumpMaterials.push(matCoke);
+      const inst = new THREE.InstancedMesh(cokeGeom, matCoke, cnt);
+
+      for (let k = 0; k < cnt; k++) {
+        const i = globalIdx++;
+        const a = detRand(i, 263) * Math.PI * 2.0;
+        const r = Math.pow(detRand(i, 269), 0.65) * 0.28;
+        dummy.position.set(
+          Math.cos(a) * r * 1.08,
+          0.245 + (1.0 - r / 0.30) * 0.072 + detRand(i, 271) * 0.024,
+          0.02 + Math.sin(a) * r * 0.88
+        );
+        const sc = 0.62 + detRand(i, 277) * 0.68;
+        dummy.scale.set(sc * 1.12, sc * 0.82, sc * 0.96);
+        dummy.rotation.set(detRand(i, 281) * 6.2, detRand(i, 283) * 6.2, detRand(i, 293) * 6.2);
+        dummy.updateMatrix();
+        inst.setMatrixAt(k, dummy.matrix);
+
+        const coreFactor = clamp(1.15 - r / 0.28, 0.45, 1.15);
+        eCol.setRGB(coreFactor, coreFactor * 0.96, coreFactor * 0.92);
+        inst.setColorAt(k, eCol);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.instanceColor.needsUpdate = true;
+      forgeGroup.add(inst);
     }
-    emberLumpsInstanced.instanceMatrix.needsUpdate = true;
-    emberLumpsInstanced.instanceColor.needsUpdate = true;
   }
-  forgeGroup.add(emberLumpsInstanced);
 
-  // --- ステーション2B: 2素材分離ロンドンアンビル（砂型鋳鉄胴体＋研磨鋼天面）＆鍛造ハンマー ---
+  // --- ステーション2B: 床貫通タガ締めオーク丸太切り株＋一体シルエットロンドンアンビル (ANVIL_POS=(0.08,0.92,0.08), ANVIL_FACE_Y=1.335厳守) ---
   const ANVIL_POS = new THREE.Vector3(0.08, BENCH_Y, 0.08);
-  const ANVIL_FACE_Y = BENCH_Y + 0.415;
+  const ANVIL_FACE_Y = BENCH_Y + 0.415; // 1.335m 完全維持
 
-  const anvilPlinth = new THREE.Mesh(
-    createBeveledBoxGeometry(THREE, 0.58, 0.044, 0.36, 0.008, 2, 0.8),
-    MATERIALS.MAT_OAK_HANDLE_DARK
-  );
-  anvilPlinth.position.set(ANVIL_POS.x, BENCH_Y + 0.020, ANVIL_POS.z);
-  anvilPlinth.receiveShadow = true;
-  anvilPlinth.castShadow = true;
-  workshopGroup.add(anvilPlinth);
-  addContactAO(workshopGroup, ANVIL_POS.x, BENCH_Y, ANVIL_POS.z, 0.74, 0.52, 0.86);
+  {
+    const { stumpWoodGeom, ironBindingsGeom } = createBoundOakAnvilStumpGeometry(THREE, BENCH_Y);
+    const matStumpWood = MATERIALS.MAT_OAK_WORKBENCH.clone();
+    matStumpWood.name = 'MAT_OAK_ANVIL_STUMP_VC';
+    matStumpWood.color.setHex(0xb89a80);
+    matStumpWood.roughness = 0.98;
+    matStumpWood.metalness = 0.0;
+    matStumpWood.vertexColors = true;
+
+    const stumpGroup = new THREE.Group();
+    stumpGroup.position.set(ANVIL_POS.x, 0.0, ANVIL_POS.z);
+    workshopGroup.add(stumpGroup);
+
+    const stumpWoodMesh = new THREE.Mesh(stumpWoodGeom, matStumpWood);
+    stumpWoodMesh.castShadow = true;
+    stumpWoodMesh.receiveShadow = true;
+    stumpGroup.add(stumpWoodMesh);
+
+    const stumpIronMesh = new THREE.Mesh(ironBindingsGeom, MATERIALS.MAT_FORGED_IRON);
+    stumpIronMesh.castShadow = true;
+    stumpIronMesh.receiveShadow = true;
+    stumpGroup.add(stumpIronMesh);
+
+    // 床面(Y=0)と天板貫通部(Y=BENCH_Y)の両方に重厚な接触影AOを付与
+    addContactAO(workshopGroup, ANVIL_POS.x, 0.0, ANVIL_POS.z, 0.86, 0.86, 0.90);
+    addContactAO(workshopGroup, ANVIL_POS.x, BENCH_Y, ANVIL_POS.z, 0.74, 0.74, 0.84);
+
+    // ゾーン2B: 切り株右側面（ワールド X = +0.34, Y = 1.06 付近）に打ち込んだ鍛鉄ループホルダ＋八角胴ホットチゼル＆片手ボールピーンハンマー
+    const holderLoop = createBeveledBoxGeometry(THREE, 0.085, 0.024, 0.16, 0.004, 1, 2.5);
+    holderLoop.translate(0.26, 0.96, 0.04);
+    const sideTools = createStumpSideToolsParts(THREE);
+
+    const hotChisel = sideTools.chiselGeom;
+    hotChisel.rotateZ(-0.10);
+    hotChisel.translate(0.265, 1.12, -0.01);
+
+    const bpHead = sideTools.bpHeadGeom;
+    bpHead.rotateY(0.35);
+    bpHead.translate(0.27, 1.11, 0.085);
+
+    const bpHandle = sideTools.bpHandleGeom;
+    bpHandle.translate(0.27, 1.11, 0.085);
+
+    const holderIronMesh = new THREE.Mesh(
+      mergeGeometries(THREE, [holderLoop, hotChisel, bpHead]),
+      MATERIALS.MAT_FORGED_IRON
+    );
+    holderIronMesh.castShadow = true;
+    stumpGroup.add(holderIronMesh);
+
+    const holderWoodMesh = new THREE.Mesh(bpHandle, MATERIALS.MAT_OAK_HANDLE_DARK);
+    holderWoodMesh.castShadow = true;
+    stumpGroup.add(holderWoodMesh);
+  }
 
   const { castBodyGeom: anvilBodyGeom, polishedFaceGeom: anvilFaceGeom } =
     createLondonAnvilParts(THREE);
@@ -2029,7 +3238,6 @@ function initWorkshopApp() {
   anvilFaceMesh.receiveShadow = true;
   workshopGroup.add(anvilFaceMesh);
 
-  // 金床上の素体足元に追従する動的接触影
   const workpieceAnvilAO = addContactAO(
     workshopGroup,
     ANVIL_POS.x,
@@ -2041,7 +3249,6 @@ function initWorkshopApp() {
   );
   workpieceAnvilAO.visible = false;
 
-  // 鍛造ハンマー
   const hammerGroup = new THREE.Group();
   hammerGroup.position.set(ANVIL_POS.x + 0.24, ANVIL_FACE_Y + 0.65, ANVIL_POS.z + 0.04);
   workshopGroup.add(hammerGroup);
@@ -2058,22 +3265,25 @@ function initWorkshopApp() {
   hammerHandleMesh.castShadow = true;
   hammerGroup.add(hammerHandleMesh);
 
-  // --- ステーション3: 複合旋盤（鋳鉄肉抜きベッド・研磨Vウェイ・親ねじ・心押台・60度超硬バイト）＋実螺旋ばね真鍮受け皿 ---
+  // --- ステーション3: 複合旋盤＋防振革パッド＋深緑ホーローグースネック作業灯＋実螺旋ばね真鍮受け皿 ---
   const latheGroup = new THREE.Group();
   workshopGroup.add(latheGroup);
 
+  addLeatherSeatPad(latheGroup, 1.01, BENCH_Y, LATHE_AXIS_Z, 0.236, 0.436);
+  addLeatherSeatPad(latheGroup, 2.13, BENCH_Y, LATHE_AXIS_Z, 0.236, 0.436);
+
   const latheAssembly = createLatheMachineAssembly(THREE, MATERIALS, {
-    benchY: BENCH_Y,
+    benchY: BENCH_Y + 0.004,
     chuckX: LATHE_CHUCK_X,
     axisY: LATHE_AXIS_Y,
     axisZ: LATHE_AXIS_Z
   });
   latheGroup.add(latheAssembly.rootGroup);
   const leadscrewMesh = latheAssembly.leadscrewMesh;
-  addContactAO(latheGroup, 1.00, BENCH_Y, LATHE_AXIS_Z, 0.36, 0.56, 0.85);
-  addContactAO(latheGroup, 2.16, BENCH_Y, LATHE_AXIS_Z, 0.36, 0.56, 0.85);
+  addContactAO(latheGroup, 1.01, BENCH_Y, LATHE_AXIS_Z, 0.36, 0.56, 0.85);
+  addContactAO(latheGroup, 2.13, BENCH_Y, LATHE_AXIS_Z, 0.36, 0.56, 0.85);
 
-  // 旋盤奥の天板縁 (X = 1.62, Z = -0.48) に固定されたグースネック作業灯メッシュ（深緑ホーローシェード＋発光球）
+  // 深緑ホーローシェード（#123828）グースネック作業灯
   {
     const lampGroup = new THREE.Group();
     const clampBase = new THREE.Mesh(
@@ -2097,10 +3307,9 @@ function initWorkshopApp() {
     neckTube.castShadow = true;
     lampGroup.add(neckTube);
 
-    // ホーローシェード：外面深緑 (#16261e, roughness: 0.32)、内面反射白、内部に発光フィラメント球
     const shadeHead = new THREE.Group();
     shadeHead.position.set(1.58, 1.95, -0.17);
-    shadeHead.lookAt(1.52, LATHE_AXIS_Y, LATHE_AXIS_Z);
+    shadeHead.lookAt(1.50, LATHE_AXIS_Y, LATHE_AXIS_Z);
     lampGroup.add(shadeHead);
 
     const shadeOuterPts = [
@@ -2128,28 +3337,31 @@ function initWorkshopApp() {
     const matReflectorWhite = new THREE.MeshStandardMaterial({
       name: 'MAT_LAMP_REFLECTOR',
       color: 0xf5efe2,
-      roughness: 0.28,
-      metalness: 0.05,
-      emissive: new THREE.Color(0xfff0d0),
-      emissiveIntensity: 0.55
+      roughness: 0.35,
+      metalness: 0.00,
+      emissive: new THREE.Color(0xffe6b8),
+      emissiveIntensity: 0.65
     });
-    shadeHead.add(new THREE.Mesh(shadeInnerGeom, matReflectorWhite));
+    const innerMesh = new THREE.Mesh(shadeInnerGeom, matReflectorWhite);
+    innerMesh.castShadow = false;
+    shadeHead.add(innerMesh);
 
     const bulbMat = new THREE.MeshStandardMaterial({
       name: 'MAT_LAMP_FILAMENT_BULB',
       color: 0xfff8e8,
       roughness: 0.15,
-      emissive: new THREE.Color(0xffe9b8),
-      emissiveIntensity: 3.4
+      metalness: 0.00,
+      emissive: new THREE.Color(0xffe6b2),
+      emissiveIntensity: 3.6
     });
-    const bulbMesh = new THREE.Mesh(new THREE.SphereGeometry(0.030, 16, 12), bulbMat);
-    bulbMesh.position.set(0, 0, 0.082);
+    const bulbMesh = new THREE.Mesh(new THREE.SphereGeometry(0.028, 16, 12), bulbMat);
+    bulbMesh.position.set(0, 0, 0.072);
+    bulbMesh.castShadow = false;
     shadeHead.add(bulbMesh);
 
     workshopGroup.add(lampGroup);
   }
 
-  // 回転スピンドル＆拡大連動三つ爪チャック（半径0.215mへ拡大、爪開口径も HERO_RADIAL_SCALE に完全連動）
   const spindleGroup = new THREE.Group();
   spindleGroup.position.set(LATHE_CHUCK_X, LATHE_AXIS_Y, LATHE_AXIS_Z);
   latheGroup.add(spindleGroup);
@@ -2172,7 +3384,6 @@ function initWorkshopApp() {
   spindleGroup.add(chuckBody);
 
   const chuckJaws = [];
-  // 段付き3つ爪形状
   const jawStep1 = createBeveledBoxGeometry(THREE, 0.068, 0.046, 0.040, 0.005, 2, 2.0);
   const jawStep2 = createBeveledBoxGeometry(THREE, 0.038, 0.028, 0.036, 0.004, 2, 2.0);
   jawStep2.translate(0.022, -0.022, 0);
@@ -2188,13 +3399,11 @@ function initWorkshopApp() {
     chuckJaws.push(jawMesh);
   }
 
-  // 切削バイト台キャリッジ（アリ溝サドル＋ハンドホイール＋角鋼シャンク＋先端60度V形超硬チップ）
   const carriageGroup = new THREE.Group();
   carriageGroup.position.set(1.86, LATHE_AXIS_Y, LATHE_AXIS_Z + 0.30);
   carriageGroup.add(latheAssembly.carriageVisualGroup);
   latheGroup.add(carriageGroup);
 
-  // 実3D螺旋コイルばね4本で支えられた真鍮切粉受け皿＋不規則切粉マウンド（素の円柱・素の半球を完全廃止）
   const TRAY_BASE_X = 1.58;
   const TRAY_BASE_Z = LATHE_AXIS_Z + 0.05;
   const SPRING_FREE_LEN = 0.062;
@@ -2202,13 +3411,12 @@ function initWorkshopApp() {
 
   const brassSprings = [];
   const springGeom = createHelicalCoilSpringGeometry(THREE, 0.022, 0.0046, 4.5, SPRING_FREE_LEN, 54, 10);
-  const springOffsets = [
+  for (const [sx, sz] of [
     [-0.27, -0.17],
     [0.27, -0.17],
     [-0.27, 0.17],
     [0.27, 0.17]
-  ];
-  for (const [sx, sz] of springOffsets) {
+  ]) {
     const sp = new THREE.Mesh(springGeom, MATERIALS.MAT_MACHINED_BRASS);
     sp.position.set(TRAY_BASE_X + sx, BENCH_Y + 0.013, TRAY_BASE_Z + sz);
     sp.castShadow = true;
@@ -2229,9 +3437,10 @@ function initWorkshopApp() {
   brassTrayMesh.receiveShadow = true;
   brassTrayGroup.add(brassTrayMesh);
 
-  // 受け皿内部で切粉質量とともに盛り上がる不規則金属切粉マウンド
-  const shavingsMoundGeom = createIrregularMoundGeometry(THREE, 0.31, 0.095, 0.22, 36, 20, 0.24);
-  const shavingsMoundMesh = new THREE.Mesh(shavingsMoundGeom, MATERIALS.MAT_SHAVING_FILINGS);
+  const shavingsMoundMesh = new THREE.Mesh(
+    createIrregularMoundGeometry(THREE, 0.31, 0.095, 0.22, 36, 20, 0.24),
+    MATERIALS.MAT_SHAVING_FILINGS
+  );
   shavingsMoundMesh.position.set(0, 0.015, 0);
   shavingsMoundMesh.scale.set(0.01, 0.01, 0.01);
   shavingsMoundMesh.visible = false;
@@ -2239,110 +3448,153 @@ function initWorkshopApp() {
   brassTrayGroup.add(shavingsMoundMesh);
 
   // =========================================================================
-  // 5. 蓄積要素1: 完成ボルト陳列棚（RACK_BOLT_SCALE = 1.28・ソケット半径0.092m・8列ピッチ0.308m・棚板幅2.68m）
+  // 5. 蓄積要素1: 完成ボルト陳列棚（Torus24個廃止 → S字スクロール鋳鉄支柱＋段別面取り座ぐり真鍮ベゼル＋仕切りリブ）
   // =========================================================================
-  const RACK_ORIGIN = new THREE.Vector3(1.14, BENCH_Y + 0.40, -0.58);
+  const RACK_ORIGIN = new THREE.Vector3(1.06, BENCH_Y + 0.38, -0.60);
   const boltRackGroup = new THREE.Group();
   boltRackGroup.position.copy(RACK_ORIGIN);
-  boltRackGroup.rotation.x = 0.24;
+  boltRackGroup.rotation.x = 0.22;
   workshopGroup.add(boltRackGroup);
-  addContactAO(workshopGroup, RACK_ORIGIN.x, BENCH_Y, RACK_ORIGIN.z, 2.95, 0.70, 0.86);
+  addContactAO(workshopGroup, RACK_ORIGIN.x, BENCH_Y, RACK_ORIGIN.z, 2.55, 0.68, 0.86);
 
   const SHELF_COLS = 8;
   const SHELF_TIERS = 3;
   const TOTAL_SOCKETS = SHELF_COLS * SHELF_TIERS;
-
-  const rackBackboard = new THREE.Mesh(
-    createBeveledBoxGeometry(THREE, 2.76, 0.66, 0.08, 0.016, 3, 0.55),
-    MATERIALS.MAT_OAK_WORKBENCH
-  );
-  rackBackboard.position.set(0, 0.15, -0.23);
-  rackBackboard.castShadow = true;
-  rackBackboard.receiveShadow = true;
-  boltRackGroup.add(rackBackboard);
-
-  const socketRingGeom = new THREE.TorusGeometry(0.092, 0.012, 12, 32);
-  socketRingGeom.rotateX(Math.PI * 0.5);
-  const matRackSockets = cloneInstancedMaterial(MATERIALS.MAT_MACHINED_BRASS);
-  const rackSocketsInstanced = new THREE.InstancedMesh(
-    socketRingGeom,
-    matRackSockets,
-    TOTAL_SOCKETS
-  );
   const socketLocalPositions = [];
+
   {
+    const rackWidth = 2.34;
+    const rackBackboard = new THREE.Mesh(
+      createBeveledBoxGeometry(THREE, rackWidth + 0.06, 0.64, 0.065, 0.014, 2, 0.55),
+      MATERIALS.MAT_OAK_WORKBENCH
+    );
+    rackBackboard.position.set(0, 0.14, -0.23);
+    rackBackboard.castShadow = true;
+    rackBackboard.receiveShadow = true;
+    boltRackGroup.add(rackBackboard);
+
+    // 左右両端のS字スクロール肉抜き鋳鉄サイドブラケット支柱2基
+    const scrollBracketGeom = createCastScrollBracketGeometry(THREE);
+    for (const side of [-1, 1]) {
+      const brk = new THREE.Mesh(scrollBracketGeom, MATERIALS.MAT_CAST_IRON_ROUGH);
+      brk.position.set(side * (rackWidth * 0.5 + 0.022), 0.02, -0.02);
+      brk.castShadow = true;
+      brk.receiveShadow = true;
+      boltRackGroup.add(brk);
+    }
+
+    // 下段（大径ヘビーボルト用八角面取りベゼル8基）と中上段（標準精密面取りベゼル16基）を分けて構築
+    const heavySocketInst = new THREE.InstancedMesh(
+      createBeveledBrassSocketGeometry(THREE, true),
+      cloneInstancedMaterial(MATERIALS.MAT_MACHINED_BRASS, 'RACK_HEAVY'),
+      SHELF_COLS
+    );
+    heavySocketInst.castShadow = true;
+    heavySocketInst.receiveShadow = true;
+
+    const stdSocketInst = new THREE.InstancedMesh(
+      createBeveledBrassSocketGeometry(THREE, false),
+      cloneInstancedMaterial(MATERIALS.MAT_MACHINED_BRASS, 'RACK_STD'),
+      SHELF_COLS * 2
+    );
+    stdSocketInst.castShadow = true;
+    stdSocketInst.receiveShadow = true;
+
     const dummy = new THREE.Object3D();
     const rCol = new THREE.Color();
-    let sIdx = 0;
+    const dividerGeoms = [];
+    let heavyIdx = 0;
+    let stdIdx = 0;
+
+    // 4本ごとのグループ間に少し広い仕切りスペースを設け、機械的等間隔感を解消
+    const colOffsetsX = [-0.99, -0.73, -0.47, -0.21, 0.21, 0.47, 0.73, 0.99];
+
     for (let tier = 0; tier < SHELF_TIERS; tier++) {
-      const ty = -0.12 + tier * 0.17;
+      const ty = -0.12 + tier * 0.168;
       const tz = 0.15 - tier * 0.145;
 
       const ledge = new THREE.Mesh(
-        createBeveledBoxGeometry(THREE, 2.68, 0.056, 0.21, 0.010, 2, 0.55, tier * 0.27, 0.12),
+        createBeveledBoxGeometry(THREE, rackWidth, 0.052, 0.205, 0.009, 2, 0.55, tier * 0.27, 0.12),
         MATERIALS.MAT_OAK_WORKBENCH
       );
-      ledge.position.set(0, ty - 0.026, tz);
+      ledge.position.set(0, ty - 0.024, tz);
       ledge.castShadow = true;
       ledge.receiveShadow = true;
       boltRackGroup.add(ledge);
 
-      const liner = new THREE.Mesh(
-        createBeveledBoxGeometry(THREE, 2.58, 0.012, 0.175, 0.004, 2, 0.9),
-        MATERIALS.MAT_WOVEN_CLOTH
-      );
-      liner.position.set(0, ty + 0.004, tz);
-      liner.receiveShadow = true;
-      boltRackGroup.add(liner);
+      // 中央の木製ゲージ仕切りリブ＋真鍮インデックスプレート
+      const divRib = createBeveledBoxGeometry(THREE, 0.036, 0.034, 0.185, 0.005, 1, 0.8);
+      divRib.translate(0.0, ty + 0.016, tz);
+      dividerGeoms.push(divRib);
 
       for (let col = 0; col < SHELF_COLS; col++) {
-        const sx = -1.078 + col * 0.308;
-        const pos = new THREE.Vector3(sx, ty + 0.014, tz);
-        socketLocalPositions.push(pos);
+        const sx = colOffsetsX[col];
+        const pos = new THREE.Vector3(sx, ty + 0.002, tz);
+        socketLocalPositions.push(new THREE.Vector3(sx, ty + 0.016, tz));
+
         dummy.position.copy(pos);
+        dummy.rotation.set(0, (col * 0.4 + tier * 0.7) * 0.15, 0);
         dummy.updateMatrix();
-        rackSocketsInstanced.setMatrixAt(sIdx, dummy.matrix);
-        const tint = 0.92 + detRand(sIdx, 307) * 0.16;
-        rCol.setRGB(tint, tint * 0.98, tint * 0.95);
-        rackSocketsInstanced.setColorAt(sIdx, rCol);
-        sIdx++;
+        const tint = 0.90 + detRand(tier * 8 + col, 307) * 0.18;
+        rCol.setRGB(tint, tint * 0.98, tint * 0.94);
+
+        if (tier === 0) {
+          heavySocketInst.setMatrixAt(heavyIdx, dummy.matrix);
+          heavySocketInst.setColorAt(heavyIdx, rCol);
+          heavyIdx++;
+        } else {
+          stdSocketInst.setMatrixAt(stdIdx, dummy.matrix);
+          stdSocketInst.setColorAt(stdIdx, rCol);
+          stdIdx++;
+        }
       }
     }
-    rackSocketsInstanced.instanceMatrix.needsUpdate = true;
-    rackSocketsInstanced.instanceColor.needsUpdate = true;
-  }
-  boltRackGroup.add(rackSocketsInstanced);
 
+    const dividersMesh = new THREE.Mesh(
+      mergeGeometries(THREE, dividerGeoms),
+      MATERIALS.MAT_OAK_HANDLE_DARK
+    );
+    dividersMesh.castShadow = true;
+    boltRackGroup.add(dividersMesh);
+
+    heavySocketInst.instanceMatrix.needsUpdate = true;
+    heavySocketInst.instanceColor.needsUpdate = true;
+    stdSocketInst.instanceMatrix.needsUpdate = true;
+    stdSocketInst.instanceColor.needsUpdate = true;
+    boltRackGroup.add(heavySocketInst, stdSocketInst);
+  }
+
+  // 完成ボルト陳列グループ（ゲーム開始時 0本 を厳守）
   const completedBoltMeshesGroup = new THREE.Group();
   boltRackGroup.add(completedBoltMeshesGroup);
 
-  /**
-   * 完成したボルト1本を実メッシュ（面取り六角頭＋7点プロファイル螺旋ねじ山）で生成して陳列棚に追加
-   */
   function addCompletedBoltToShelf(boltRecord) {
     const slotIdx = boltRecord.index;
     const baseSlot = socketLocalPositions[slotIdx % TOTAL_SOCKETS];
     const stackLayer = Math.floor(slotIdx / TOTAL_SOCKETS);
 
-    const boltMat = MATERIALS.MAT_COMPLETED_BOLT_TEMPLATE.clone();
-    boltMat.name = 'MAT_COMPLETED_BOLT_TEMPLATE';
+    const boltMat = attachBlackScaleRoughnessSplit(
+      MATERIALS.MAT_COMPLETED_BOLT_TEMPLATE.clone(),
+      'racked-' + slotIdx
+    );
+    boltMat.name = 'MAT_COMPLETED_BOLT_RACKED';
     boltMat.vertexColors = true;
     boltMat.roughness = boltRecord.surfaceRoughness;
-    boltMat.metalness = boltRecord.grade === 'MIRROR_HEAVY' ? 0.97 : 0.91;
-    boltMat.envMapIntensity = boltRecord.grade === 'MIRROR_HEAVY' ? 1.85 : 1.22;
+    boltMat.metalness = boltRecord.grade === 'MIRROR_HEAVY' ? 0.97 : 0.93;
+    boltMat.envMapIntensity = boltRecord.grade === 'MIRROR_HEAVY' ? 1.75 : 1.32;
     if (boltRecord.grade === 'MIRROR_HEAVY') {
       boltMat.color.setRGB(0.95, 0.98, 1.04);
     } else {
       const w = boltRecord.warmTint;
-      boltMat.color.setRGB(0.80 + w * 0.12, 0.83 + w * 0.06, 0.88 - w * 0.06);
+      boltMat.color.setRGB(0.84 + w * 0.10, 0.87 + w * 0.05, 0.92 - w * 0.05);
     }
 
-    const scaledShaftLen = boltRecord.shaftLength * 1.16;
+    const scaledShaftLen = boltRecord.shaftLength * 1.14;
     const scaledShaftR = boltRecord.shaftRadius * RACK_BOLT_SCALE;
     const scaledHeadW = boltRecord.headWidth * RACK_BOLT_SCALE;
     const scaledHeadH = boltRecord.headHeight * RACK_BOLT_SCALE;
     const scaledGroove = boltRecord.threadGrooveDepth * RACK_BOLT_SCALE;
-    const scaledPitch = boltRecord.threadPitch * 1.22;
+    const scaledPitch = boltRecord.threadPitch * 1.20;
 
     const boltUnit = new THREE.Group();
     const headMesh = new THREE.Mesh(
@@ -2363,24 +3615,23 @@ function initWorkshopApp() {
     headMesh.position.y = scaledShaftLen;
     headMesh.castShadow = true;
     shaftMesh.castShadow = true;
-    boltUnit.add(shaftMesh);
-    boltUnit.add(headMesh);
+    boltUnit.add(shaftMesh, headMesh);
 
     boltUnit.position.set(
-      baseSlot.x + stackLayer * 0.038,
+      baseSlot.x + stackLayer * 0.036,
       baseSlot.y + stackLayer * 0.022,
-      baseSlot.z + stackLayer * 0.042
+      baseSlot.z + stackLayer * 0.040
     );
     boltUnit.rotation.y = (slotIdx * 1.15) % (Math.PI * 2);
 
     addContactAO(
       boltRackGroup,
       boltUnit.position.x,
-      baseSlot.y - 0.006,
+      baseSlot.y - 0.004,
       boltUnit.position.z,
-      scaledHeadW * 2.9,
-      scaledHeadW * 2.9,
-      0.68
+      scaledHeadW * 2.8,
+      scaledHeadW * 2.8,
+      0.66
     );
 
     boltUnit.userData.flyT = 0.0;
@@ -2394,15 +3645,15 @@ function initWorkshopApp() {
   }
 
   // =========================================================================
-  // 6. 蓄積要素2: 消えずに降り積もる金属の削りくず群（3種 InstancedMesh）＋火花
+  // 6. 蓄積要素2: 金属の削りくず群（三日月マイクロチップ・鍛造スケール・旋削コイル）＋涙滴スピンドル火花
   // =========================================================================
   const MAX_CUT_DUST = 420;
   const MAX_FORGE_SCALE = 360;
   const MAX_THREAD_COILS = 420;
 
   const cutDustInstanced = new THREE.InstancedMesh(
-    new THREE.TetrahedronGeometry(0.012, 0),
-    cloneInstancedMaterial(MATERIALS.MAT_SHAVING_FILINGS),
+    createCrescentSawChipGeometry(THREE),
+    cloneInstancedMaterial(MATERIALS.MAT_SHAVING_FILINGS, 'CUT_DUST'),
     MAX_CUT_DUST
   );
   cutDustInstanced.castShadow = false;
@@ -2410,8 +3661,8 @@ function initWorkshopApp() {
   workshopGroup.add(cutDustInstanced);
 
   const forgeScaleInstanced = new THREE.InstancedMesh(
-    createBeveledBoxGeometry(THREE, 0.024, 0.004, 0.020, 0.001, 1),
-    cloneInstancedMaterial(MATERIALS.MAT_FORGE_SCALE_FLAKES),
+    createIrregularLumpGeometry(THREE, 0.014, 0),
+    cloneInstancedMaterial(MATERIALS.MAT_FORGE_SCALE_FLAKES, 'FORGE_SCALE'),
     MAX_FORGE_SCALE
   );
   forgeScaleInstanced.receiveShadow = true;
@@ -2419,14 +3670,14 @@ function initWorkshopApp() {
 
   const threadCoilsInstanced = new THREE.InstancedMesh(
     createMetalRibbonCoilGeometry(THREE),
-    cloneInstancedMaterial(MATERIALS.MAT_SHAVING_FILINGS),
+    cloneInstancedMaterial(MATERIALS.MAT_SHAVING_FILINGS, 'THREAD_COILS'),
     MAX_THREAD_COILS
   );
   threadCoilsInstanced.castShadow = true;
   threadCoilsInstanced.receiveShadow = true;
   workshopGroup.add(threadCoilsInstanced);
 
-  // r128仕様厳守: setColorAtは this.count === MAX 状態で全インスタンス(0..MAX-1)に実行してフルサイズVBOを確保した後に count = 0 とする
+  // r128仕様厳守: count === maxCount 状態で全インスタンスに setColorAt を実行してから count = 0 に変更
   {
     const cTmp = new THREE.Color();
     for (let i = 0; i < MAX_CUT_DUST; i++) {
@@ -2437,19 +3688,18 @@ function initWorkshopApp() {
     cutDustInstanced.instanceColor.needsUpdate = true;
 
     for (let i = 0; i < MAX_FORGE_SCALE; i++) {
-      const s = 0.72 + detRand(i, 317) * 0.48;
+      const s = 0.70 + detRand(i, 317) * 0.48;
       cTmp.setRGB(s, s * 0.96, s * 0.94);
       forgeScaleInstanced.setColorAt(i, cTmp);
     }
     forgeScaleInstanced.instanceColor.needsUpdate = true;
 
     for (let i = 0; i < MAX_THREAD_COILS; i++) {
-      // 切削熱でわずかにテンパーカラー（麦わら〜青白）を帯びたリアルな旋削切粉の個体差
       const temper = detRand(i, 331);
       if (temper > 0.78) {
-        cTmp.setRGB(0.86, 0.90, 1.04); // テンパーブルー混じり
+        cTmp.setRGB(0.84, 0.90, 1.05);
       } else if (temper > 0.56) {
-        cTmp.setRGB(1.02, 0.96, 0.86); // ストローゴールド混じり
+        cTmp.setRGB(1.02, 0.95, 0.84);
       } else {
         const s = 0.88 + temper * 0.22;
         cTmp.setRGB(s, s * 1.01, s * 1.04);
@@ -2491,20 +3741,20 @@ function initWorkshopApp() {
       }
 
       const overflow = fsm.elements.brassChipTray.overflowSpillActive;
-      let floorY = BENCH_Y + 0.014;
+      let floorY = BENCH_Y + 0.012;
       if (kind === 'THREAD_COIL') {
         const spillsOut = overflow && Math.random() < 0.42;
         floorY = spillsOut
           ? Math.random() < 0.45
             ? 0.018
-            : BENCH_Y + 0.018
+            : BENCH_Y + 0.016
           : brassTrayGroup.position.y + 0.024 + Math.min(0.082, threadCoilsCursor * 0.00024);
       }
 
       const sc =
         kind === 'THREAD_COIL'
           ? 0.78 + Math.random() * 0.80 + fsm.params.threadBiteDepth * 0.48
-          : 0.70 + Math.random() * 0.78;
+          : 0.72 + Math.random() * 0.76;
 
       activeShavingParticles.push({
         mesh,
@@ -2536,19 +3786,29 @@ function initWorkshopApp() {
     }
   }
 
-  // 火花エフェクトプール（36粒）
+  // 進行方向へ伸びる涙滴スピンドル火花プール（36粒）
   const MAX_SPARKS = 36;
   const sparksInstanced = new THREE.InstancedMesh(
-    new THREE.OctahedronGeometry(0.011, 0),
-    cloneInstancedMaterial(MATERIALS.MAT_SPARK_GLOW),
+    createTeardropSparkGeometry(THREE),
+    cloneInstancedMaterial(MATERIALS.MAT_SPARK_GLOW, 'SPARKS'),
     MAX_SPARKS
   );
+  {
+    const spCol = new THREE.Color();
+    for (let i = 0; i < MAX_SPARKS; i++) {
+      const w = 0.88 + detRand(i, 401) * 0.24;
+      spCol.setRGB(1.0, 0.86 * w, 0.62 * w);
+      sparksInstanced.setColorAt(i, spCol);
+    }
+    sparksInstanced.instanceColor.needsUpdate = true;
+  }
   sparksInstanced.count = MAX_SPARKS;
   workshopGroup.add(sparksInstanced);
+
   const sparkPool = Array.from({ length: MAX_SPARKS }, () => ({
     life: 0,
-    pos: new THREE.Vector3(0, -10, 0),
-    vel: new THREE.Vector3()
+    pos: new THREE.Vector3(0, -20, 0),
+    vel: new THREE.Vector3(0, 1, 0)
   }));
   let sparkCursor = 0;
 
@@ -2567,7 +3827,7 @@ function initWorkshopApp() {
   }
 
   // =========================================================================
-  // 7. 加工中の主役ワークピース（視覚1.65倍スケール）＆破綻スクラップメッシュ
+  // 7. 加工中の主役ワークピース＆ねじり破断専用スクラップメッシュ（素のCylinderGeometry廃止）
   // =========================================================================
   const activeWorkpieceGroup = new THREE.Group();
   activeWorkpieceGroup.visible = false;
@@ -2596,34 +3856,33 @@ function initWorkshopApp() {
   activeHeadMesh.receiveShadow = true;
   activeWorkpieceGroup.add(activeHeadMesh);
 
-  // 目標不成立（破綻3種）用の独立スクラップメッシュ群（vertexColors整合を厳守）
   const scrapGroup = new THREE.Group();
   scrapGroup.visible = false;
   workshopGroup.add(scrapGroup);
 
   const scrapPartA = new THREE.Mesh(
-    createBeveledBoxGeometry(THREE, 0.13, 0.11, 0.11, 0.015, 2),
-    MATERIALS.MAT_FORGE_SCALE_FLAKES
+    createChamferedHexHeadGeometry(THREE, 0.09, 0.06, 0.65),
+    MATERIALS.MAT_FORGE_SCALE_SCRAP_VC
   );
   scrapPartA.castShadow = true;
   scrapGroup.add(scrapPartA);
 
   const scrapPartB = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.068, 0.078, 0.22, 22),
-    MATERIALS.MAT_FORGE_SCALE_FLAKES
+    createFracturedShaftGeometry(THREE, 0.054 * HERO_RADIAL_SCALE, 0.24),
+    MATERIALS.MAT_FORGE_SCALE_SCRAP_VC
   );
   scrapPartB.castShadow = true;
   scrapGroup.add(scrapPartB);
 
   // =========================================================================
-  // 8. FSMインスタンスとジオメトリ同期ロジック（主役視覚スケール適用）
+  // 8. FSMインスタンスとジオメトリ同期ロジック
   // =========================================================================
   const fsm = new ProcessStateMachine();
   const audio = new WorkshopAudio();
 
   let cachedBarSig = '';
   let cachedWorkpieceSig = '';
-  let billetFreePos = new THREE.Vector3(-1.54, RAW_BAR_Y, RAW_BAR_Z);
+  const billetFreePos = new THREE.Vector3(-1.54, RAW_BAR_Y, RAW_BAR_Z);
   let completionAutoFeedTimer = 0;
   let cameraImpactKick = 0;
 
@@ -2702,11 +3961,11 @@ function initWorkshopApp() {
     const dims = getVisualWorkpieceDims(fsm.params);
 
     if (failStateId === STATE_IDS.TERMINAL_FAIL_SHORT_DROP) {
-      scrapGroup.position.set(-1.72, BENCH_Y + 0.08, RAW_BAR_Z + 0.26);
+      scrapGroup.position.set(-1.72, BENCH_Y + 0.08, RAW_BAR_Z + 0.24);
       scrapPartA.visible = true;
       scrapPartB.visible = false;
       scrapPartA.geometry.dispose();
-      scrapPartA.geometry = createNotchedRawBarGeometry(THREE, 0.11, RAW_BAR_RADIUS, 0.5, 0.0);
+      scrapPartA.geometry = createCutBilletSampleGeometry(THREE, RAW_BAR_RADIUS, 0.11);
       scrapPartA.material = MATERIALS.MAT_RAW_STEEL_BAR;
       scrapPartA.position.set(-0.055, 0, 0);
       scrapPartA.rotation.set(0.45, 0.3, 0.32);
@@ -2726,13 +3985,12 @@ function initWorkshopApp() {
       scrapPartA.rotation.set(0.95, 0.2, 0.6);
 
       scrapPartB.geometry.dispose();
-      scrapPartB.geometry = new THREE.CylinderGeometry(
-        0.046 * HERO_RADIAL_SCALE,
-        0.058 * HERO_RADIAL_SCALE,
-        0.24,
-        22
+      scrapPartB.geometry = createFracturedShaftGeometry(
+        THREE,
+        0.052 * HERO_RADIAL_SCALE,
+        0.24
       );
-      scrapPartB.material = MATERIALS.MAT_FORGE_SCALE_FLAKES;
+      scrapPartB.material = MATERIALS.MAT_FORGE_SCALE_SCRAP_VC;
       scrapPartB.position.set(0.11, 0.02, -0.02);
       scrapPartB.rotation.set(1.48, 0.4, -0.5);
     } else if (failStateId === STATE_IDS.TERMINAL_FAIL_THREAD_SHEAR) {
@@ -2751,16 +4009,9 @@ function initWorkshopApp() {
       scrapPartA.rotation.set(0.2, 0.0, -Math.PI * 0.5);
 
       scrapPartB.geometry.dispose();
-      scrapPartB.geometry = createHelicalThreadGeometry(THREE, {
-        shaftRadius: dims.visShaftRadius,
-        shaftLength: 0.28,
-        pitch: dims.visPitch,
-        grooveDepth: dims.visShaftRadius * 0.36,
-        carvedRatio: Math.max(0.25, fsm.params.threadAxialProgress),
-        radialSegs: 36
-      });
+      scrapPartB.geometry = createFracturedShaftGeometry(THREE, dims.visShaftRadius, 0.26);
       scrapPartB.material = MATERIALS.MAT_FORGE_SCALE_SCRAP_VC;
-      scrapPartB.position.set(0.06, 0.0, 0.04);
+      scrapPartB.position.set(0.06, 0.01, 0.04);
       scrapPartB.rotation.set(0.3, 0.5, 1.32);
     }
   }
@@ -2823,7 +4074,7 @@ function initWorkshopApp() {
   }
 
   // =========================================================================
-  // 9. タップ＆ドラッグ物理インタラクション（全操作・Z平面投影座標系を完全維持）
+  // 9. タップ＆ドラッグ物理インタラクション（全操作・Z平面投影座標系を1ミリも変えずに完全維持）
   // =========================================================================
   const raycaster = new THREE.Raycaster();
   const pointerNDC = new THREE.Vector2();
@@ -2832,7 +4083,7 @@ function initWorkshopApp() {
 
   const interaction = {
     active: false,
-    mode: 'NONE', // 'CUTTER' | 'BILLET_MOVE' | 'HAMMER_SWING' | 'FORGED_DRAG' | 'THREAD_BIT' | 'SCRAP_CLEAR' | 'ORBIT'
+    mode: 'NONE',
     pointerId: null,
     startX: 0,
     startY: 0,
@@ -2992,8 +4243,8 @@ function initWorkshopApp() {
     interaction.totalPixelTravel += Math.hypot(dxPx, dyPx);
 
     if (interaction.mode === 'ORBIT') {
-      userOrbitYaw = clamp(userOrbitYaw - dxPx * 0.0055, -0.92, 0.92);
-      userOrbitPitch = clamp(userOrbitPitch + dyPx * 0.0042, -0.30, 0.48);
+      userOrbitYaw = clamp(userOrbitYaw - dxPx * 0.0048, -0.62, 0.62);
+      userOrbitPitch = clamp(userOrbitPitch + dyPx * 0.0038, -0.26, 0.42);
     } else if (interaction.mode === 'CUTTER' && fsm.stateId === STATE_IDS.STAGE_CUT) {
       projectToZPlane(RAW_BAR_Z, planeHit);
       const dWorldX = planeHit.x - interaction.lastWorld.x;
@@ -3207,18 +4458,25 @@ function initWorkshopApp() {
   canvas.addEventListener('pointercancel', finishPointerInteraction);
 
   // =========================================================================
-  // 10. 毎フレーム更新ループ（照明追従・ふいご呼吸・親ねじ連動・カメラフレーミング・描画）
+  // 10. カメラリグ（開始パノラマ3/4構図 ↔ 切断ストローク補間）＆毎フレーム更新ループ
   // =========================================================================
-  const initBladeX = RAW_BAR_ORIGIN_X + RAW_BAR_LEN * (0.12 + 0.54 * 0.78);
-  const camTargetPos = new THREE.Vector3(initBladeX * 0.38 - 0.48, 1.72, 1.96);
-  const camTargetLook = new THREE.Vector3(initBladeX * 0.42 - 0.62, 1.16, -0.08);
-  const camCurrentLook = camTargetLook.clone();
-  camera.position.copy(camTargetPos);
+  const camPosWide = new THREE.Vector3(-1.62, 2.14, 4.18);
+  const camLookWide = new THREE.Vector3(-0.46, 1.22, -0.18);
+  const camPosCut = new THREE.Vector3();
+  const camLookCut = new THREE.Vector3();
+
+  // 起動1フレーム目を camPosWide / camLookWide で即時初期化
+  const camTargetPos = camPosWide.clone();
+  const camTargetLook = camLookWide.clone();
+  const camCurrentLook = camLookWide.clone();
+  camera.position.copy(camPosWide);
   camera.lookAt(camCurrentLook);
 
+  const initBladeX = RAW_BAR_ORIGIN_X + RAW_BAR_LEN * (0.12 + 0.54 * 0.78);
   const heroSpotGoal = new THREE.Vector3(initBladeX, RAW_BAR_Y, RAW_BAR_Z);
   const thermalColorTmp = new THREE.Color();
   const matrixDummy = new THREE.Object3D();
+  const sparkLookTarget = new THREE.Vector3();
 
   let lastFrameTime = performance.now();
 
@@ -3226,15 +4484,21 @@ function initWorkshopApp() {
     const p = fsm.params;
     const st = fsm.stateId;
 
-    // 開始画面（STAGE_CUT）カメラフレーミング改善＋各工程の主役追従
     if (st === STATE_IDS.STAGE_CUT) {
       const bladeWorldX = RAW_BAR_ORIGIN_X + RAW_BAR_LEN * (0.12 + p.cutPosition * 0.78);
-      camTargetLook.set(bladeWorldX * 0.42 - 0.62, 1.16, -0.08);
-      camTargetPos.set(
-        bladeWorldX * 0.38 - 0.48,
-        1.72 - p.cutProgress * 0.14,
-        1.96 - p.cutProgress * 0.32
+      const cutFocus = clamp(
+        p.cutProgress * 1.35 + (interaction.mode === 'CUTTER' ? 0.22 : 0.0),
+        0.0,
+        1.0
       );
+      // iPad (1.43:1) 〜 16:9 では (-1.62, 2.14, 4.18) そのまま、4:3 等の狭横幅画面のみ僅かに引いて左端丸棒切れを防止
+      const narrowPull = Math.max(0.0, 1.42 - camera.aspect);
+      camPosWide.set(-1.62 - narrowPull * 0.45, 2.14 + narrowPull * 0.22, 4.18 + narrowPull * 3.85);
+      camLookWide.set(-0.46 - narrowPull * 0.38, 1.22, -0.18);
+      camPosCut.set(bladeWorldX * 0.36 - 0.82, 1.76, 2.36);
+      camLookCut.set(bladeWorldX * 0.44 - 0.56, 1.18, -0.06);
+      camTargetPos.lerpVectors(camPosWide, camPosCut, cutFocus);
+      camTargetLook.lerpVectors(camLookWide, camLookCut, cutFocus);
       heroSpotGoal.set(bladeWorldX, RAW_BAR_Y, RAW_BAR_Z);
     } else if (st === STATE_IDS.STAGE_HEAT) {
       camTargetLook.set(-0.62, 1.24, -0.14);
@@ -3278,7 +4542,7 @@ function initWorkshopApp() {
       st === STATE_IDS.TERMINAL_BOLT_MIRROR_HEAVY
     ) {
       camTargetLook.set(0.98, 1.44, -0.34);
-      camTargetPos.set(0.90, 2.02, 2.42);
+      camTargetPos.set(0.88, 2.02, 2.42);
       heroSpotGoal.set(RACK_ORIGIN.x, RACK_ORIGIN.y + 0.12, RACK_ORIGIN.z);
     } else {
       camTargetLook.copy(scrapGroup.position);
@@ -3292,28 +4556,32 @@ function initWorkshopApp() {
 
     cameraImpactKick = Math.max(0, cameraImpactKick - dt * 0.35);
 
-    // 主役追従スポットライトの滑らかな目標更新
+    // 主役追従ピンポイントスポット（目標 + (0.55, 1.25, 0.95)）
     const spotSmooth = 1.0 - Math.exp(-dt * 8.0);
     heroWorkpieceSpot.target.position.lerp(heroSpotGoal, spotSmooth);
     heroWorkpieceSpot.position.set(
-      heroWorkpieceSpot.target.position.x + 0.65,
-      heroWorkpieceSpot.target.position.y + 1.35,
-      heroWorkpieceSpot.target.position.z + 1.15
+      heroWorkpieceSpot.target.position.x + 0.55,
+      heroWorkpieceSpot.target.position.y + 1.25,
+      heroWorkpieceSpot.target.position.z + 0.95
     );
 
-    // 背景ドラッグによる3D透視オービット視差合成
+    // 背景ドラッグによるオービット回転（左右袖壁の内側へ滑らかにクランプし壁裏抜け・虚空切れを防止）
     const offset = camTargetPos.clone().sub(camTargetLook);
     const radius = offset.length();
     const baseYaw = Math.atan2(offset.x, offset.z);
     const basePitch = Math.asin(clamp(offset.y / Math.max(0.01, radius), -0.85, 0.85));
 
     const finalYaw = baseYaw + userOrbitYaw;
-    const finalPitch = clamp(basePitch + userOrbitPitch, 0.08, 1.15);
+    const finalPitch = clamp(basePitch + userOrbitPitch, 0.08, 1.05);
 
     const orbitedPos = new THREE.Vector3(
-      camTargetLook.x + radius * Math.cos(finalPitch) * Math.sin(finalYaw),
-      camTargetLook.y + radius * Math.sin(finalPitch) + Math.sin(elapsed * 0.7) * 0.005,
-      camTargetLook.z + radius * Math.cos(finalPitch) * Math.cos(finalYaw)
+      clamp(
+        camTargetLook.x + radius * Math.cos(finalPitch) * Math.sin(finalYaw),
+        LEFT_WALL_X + 0.32,
+        RIGHT_WALL_X - 0.32
+      ),
+      camTargetLook.y + radius * Math.sin(finalPitch) + Math.sin(elapsed * 0.7) * 0.004,
+      Math.max(-1.65, camTargetLook.z + radius * Math.cos(finalPitch) * Math.cos(finalYaw))
     );
 
     const smooth = 1.0 - Math.exp(-dt * 5.2);
@@ -3328,7 +4596,7 @@ function initWorkshopApp() {
     lastFrameTime = now;
     const elapsed = now * 0.001;
 
-    // 1. 工程ごとの物理時間更新（炉の蓄熱・自然放熱・完成後の次棒材供給）
+    // 1. 工程ごとの物理時間更新
     if (fsm.stateId === STATE_IDS.STAGE_HEAT) {
       fsm.dispatch({ type: 'FURNACE_HEAT_STEP', dt });
     } else if (fsm.stateId === STATE_IDS.STAGE_FORGE) {
@@ -3345,20 +4613,21 @@ function initWorkshopApp() {
       }
     }
 
-    // 2. 炉の白熱ダイナミックレンジ (待機 2.1 〜 送風加熱 3.6)・ふいご呼吸・水面ゆらぎ
+    // 2. 炉の赤熱脈動（2.6〜4.2）・ふいご呼吸・水面ゆらぎ・窓外煙突の宵煙たなびき
     const emberInt = fsm.elements.furnace.emberIntensity;
     const draft = fsm.elements.furnace.bellowsDraft;
     const normEmber = clamp((emberInt - 0.42) / 0.58, 0.0, 1.0);
     const flicker = 0.93 + Math.sin(elapsed * 11.3) * 0.045 + Math.cos(elapsed * 17.7) * 0.035;
 
-    const targetEmissiveInt = (2.1 + normEmber * 1.5) * flicker;
+    const targetEmissiveInt = (2.15 + normEmber * 1.55) * flicker;
     MATERIALS.MAT_GLOWING_EMBER.emissiveIntensity = targetEmissiveInt;
-    emberLumpsInstanced.material.emissiveIntensity = targetEmissiveInt;
-    forgeFireLight.intensity = (2.85 + normEmber * 1.55) * flicker;
-    forgeCoreLight.intensity = (1.10 + normEmber * 0.95) * flicker;
+    for (const mCoke of emberLumpMaterials) {
+      mCoke.emissiveIntensity = targetEmissiveInt;
+    }
+    forgeFireLight.intensity = (2.80 + normEmber * 1.35) * flicker;
+    forgeCoreLight.intensity = (1.15 + normEmber * 0.90) * flicker;
     audio.setForgeIntensity(emberInt);
 
-    // 二段ふいご（ベローズ）の上板・革蛇腹の呼吸動作
     const bellowsPump =
       draft > 0.02
         ? (0.5 + 0.5 * Math.sin(elapsed * (3.2 + draft * 3.6))) * draft
@@ -3368,39 +4637,42 @@ function initWorkshopApp() {
       bellowsLeatherMesh.scale.y = 0.92 + bellowsPump * 0.24;
     }
 
-    // 水桶の水面波紋シフト
     texWater.map.offset.x = Math.sin(elapsed * 0.35) * 0.02;
     texWater.map.offset.y = Math.cos(elapsed * 0.28) * 0.02;
     texWater.bumpMap.offset.x = -Math.sin(elapsed * 0.45) * 0.025;
+
+    for (const wisp of smokeWisps) {
+      const ph = wisp.userData.phase;
+      wisp.position.x = wisp.userData.baseX + Math.sin(elapsed * 0.42 + ph) * 0.14;
+      wisp.position.y = wisp.userData.baseY + Math.cos(elapsed * 0.35 + ph) * 0.06;
+    }
 
     // 3. 各ステーション治具とワークピースの3D姿勢同期
     const p = fsm.params;
     const st = fsm.stateId;
     const dims = getVisualWorkpieceDims(p);
 
-    // 切断刃キャリッジ位置と切り込みストローク (cutDepthY = p.cutProgress * 0.086)
     const bladeTargetX = RAW_BAR_ORIGIN_X + RAW_BAR_LEN * (0.12 + p.cutPosition * 0.78);
     sawCarriageGroup.position.x = lerp(sawCarriageGroup.position.x, bladeTargetX, 0.35);
     const cutDepthY = p.cutProgress * 0.086;
     const idleSawBob =
       st === STATE_IDS.STAGE_CUT && interaction.mode !== 'CUTTER'
-        ? Math.sin(elapsed * 3.4) * 0.012
+        ? Math.sin(elapsed * 3.4) * 0.010
         : 0;
     sawCarriageGroup.position.y = RAW_BAR_Y + 0.130 - cutDepthY + idleSawBob;
 
-    // ワークピースの熱放射・光沢マテリアル更新
+    // ワークピースの熱放射＆切削面ラフネス更新（黒皮側は onBeforeCompile で常時 0.58 に保たれる）
     const glowIntensity = evaluateThermalGlow(p.heatAccumulated, thermalColorTmp);
     MATERIALS.MAT_ACTIVE_WORKPIECE.emissive.copy(thermalColorTmp);
     MATERIALS.MAT_ACTIVE_WORKPIECE.emissiveIntensity = glowIntensity;
     if (st === STATE_IDS.STAGE_THREAD) {
-      MATERIALS.MAT_ACTIVE_WORKPIECE.roughness = p.surfaceRoughness;
+      MATERIALS.MAT_ACTIVE_WORKPIECE.roughness = clamp(p.surfaceRoughness * 0.65, 0.12, 0.28);
       MATERIALS.MAT_ACTIVE_WORKPIECE.metalness = 0.95;
     } else {
-      MATERIALS.MAT_ACTIVE_WORKPIECE.roughness = clamp(0.42 - p.grainDensity * 0.14, 0.22, 0.48);
-      MATERIALS.MAT_ACTIVE_WORKPIECE.metalness = 0.90;
+      MATERIALS.MAT_ACTIVE_WORKPIECE.roughness = clamp(0.34 - p.grainDensity * 0.12, 0.18, 0.36);
+      MATERIALS.MAT_ACTIVE_WORKPIECE.metalness = 0.93;
     }
 
-    // ワークピースのステージ別配置と金床接触AO追従
     workpieceAnvilAO.visible = false;
     if (st === STATE_IDS.STAGE_HEAT) {
       activeWorkpieceGroup.visible = true;
@@ -3455,7 +4727,7 @@ function initWorkshopApp() {
       }
     }
 
-    // 要素伝播1（3つ爪チャックの拡大径連動＆スピンドル＋親ねじ連動回転）
+    // 要素伝播1（3つ爪チャック径追従＆スピンドル＋親ねじ連動回転）
     const chuckState = fsm.elements.latheChuck;
     const jawRadial = Math.max(0.082, chuckState.jawApertureRadius * HERO_RADIAL_SCALE + 0.032);
     for (const jawMesh of chuckJaws) {
@@ -3469,7 +4741,7 @@ function initWorkshopApp() {
       }
     }
 
-    // 要素伝播2（切粉総質量による実3D螺旋ばねの圧縮沈み込みと不規則切粉マウンド隆起）
+    // 要素伝播2（切粉総質量による螺旋ばね圧縮沈み込み＆不規則切粉マウンド隆起）
     const trayComp = fsm.elements.brassChipTray.springCompression;
     const springScaleY = Math.max(0.38, 1.0 - trayComp * 0.56);
     const targetTrayY = BENCH_Y + 0.013 + SPRING_FREE_LEN * springScaleY;
@@ -3538,18 +4810,22 @@ function initWorkshopApp() {
     if (scaleDirty) forgeScaleInstanced.instanceMatrix.needsUpdate = true;
     if (coilDirty) threadCoilsInstanced.instanceMatrix.needsUpdate = true;
 
-    // 6. 火花パーティクル更新
+    // 6. 涙滴スピンドル火花パーティクル更新（進行方向へベクトル整列）
     for (let i = 0; i < MAX_SPARKS; i++) {
       const sp = sparkPool[i];
       if (sp.life > 0) {
         sp.life -= dt;
         sp.vel.y -= 5.2 * dt;
         sp.pos.addScaledVector(sp.vel, dt);
-        const s = Math.max(0.01, sp.life * 3.8);
+        const s = Math.max(0.25, sp.life * 4.2);
+        const speedStretch = clamp(sp.vel.length() * 0.65, 0.8, 2.2);
         matrixDummy.position.copy(sp.pos);
-        matrixDummy.scale.set(s, s, s * 1.8);
+        sparkLookTarget.copy(sp.pos).add(sp.vel);
+        matrixDummy.lookAt(sparkLookTarget);
+        matrixDummy.scale.set(s, s, s * speedStretch);
       } else {
         matrixDummy.position.set(0, -20, 0);
+        matrixDummy.rotation.set(0, 0, 0);
         matrixDummy.scale.setScalar(0.001);
       }
       matrixDummy.updateMatrix();
@@ -3568,11 +4844,18 @@ function initWorkshopApp() {
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     renderer.setSize(w, h);
+    updateCameraRigAndHeroSpot(10.0, 0.0);
     renderer.render(scene, camera);
   }
 
   window.addEventListener('resize', handleResize);
   syncRawBarGeometry();
+  // 初回フレームを即時描画し開始1フレーム目からパノラマ全体構図を表示
+  updateCameraRigAndHeroSpot(10.0, 0.0);
+  camera.position.copy(camTargetPos);
+  camCurrentLook.copy(camTargetLook);
+  camera.lookAt(camCurrentLook);
+  renderer.render(scene, camera);
   requestAnimationFrame(animate);
 }
 
@@ -3583,34 +4866,29 @@ if (document.readyState === 'complete') {
 }
 
 /* ============================================================================
- * 【完了条件1】全マテリアル・素材名と使用プロシージャルマップ対応表
+ * 【完了条件1】物理整合マテリアル＆プロシージャルPBRマップ対応表（二重乗算解消・anisotropy=8）
  * ----------------------------------------------------------------------------
- * - MAT_GROUND_COBBLE          : 石畳・煤土・油染み地面 (1024x1024 repeat 3x3, envMapIntensity 0.14)
- * - MAT_OAK_WORKBENCH          : 古材ダークオーク (1024x1024 山形年輪・3節・U軸導管, 4枚板個別クローン, envMapIntensity 0.18)
- * - MAT_OAK_HANDLE_DARK        : 焼締オーク柄 (1024x1024 map/bump/roughness)
- * - MAT_KILN_BRICK(_WEATHERED) : 128個4系統耐火レンガ (1024x1024 + 空間黒煤・湿気頂点カラー, envMapIntensity 0.10)
- * - MAT_STONE_TRIM             : 石造巾木・窓台・11楔石＋要石セグメンタルアーチ
- * - MAT_CAST_IRON_ROUGH        : 等方性砂型鋳鉄 (512x512 砂目ピンホール, 旋盤ベッド・主軸台・心押台・Vブロック・炉フード・万力・金床胴)
- * - MAT_FORGED_IRON            : 黒皮鍛造鉄 (512x512 酸化皮膜・槌目, ハンマー頭・補強リブ・リベット・金具・ヤットコ・工具群)
- * - MAT_POLISHED_STEEL_WAYS    : 旋削・研磨鋼 (512x512 平行ツールマーク, 金床天面・ホーン先端・旋盤Vウェイ・親ねじ・チャック胴)
- * - MAT_RAW_STEEL_BAR          : 切断主役丸棒 (512x512 + vertexColors: 黒皮[0.44,0.48,0.54] vs 白銀Vノッチ新生面[1,1,1])
- * - MAT_ACTIVE_WORKPIECE       : 加工中主役ボルト (512x512 旋削鋼 + vertexColors + 濁りなし熱放射グロー)
- * - MAT_MACHINED_BRASS         : 削り出し真鍮 (512x512 光沢溝 vs 酸化緑青凹部, 切粉受け皿・実螺旋ばね・銘板・刃物台・棚ソケット)
- * - MAT_WOVEN_CLOTH            : 煤けオリーブ帆布＋油染み (512x512, envMapIntensity 0.04)
- * - MAT_LEATHER_BELLOWS        : 二段ふいご革蛇腹
- * - MAT_ENAMEL_LAMP_SHADE      : 旋盤グースネック作業灯の深緑ホーローシェード (#16261e, roughness 0.32)
- * - MAT_QUENCH_WATER           : 焼き入れ水桶水面 (512x512 深藍緑色, rough 10..26) ＋ 水染みデカール
- * - MAT_GLOWING_EMBER          : 白熱コークス火床 (512x512 黒殻 -> 深紅 -> 鮮橙 -> 黄白コア RGB 255,246,204)
- * - MAT_SHAVING_FILINGS        : 永続蓄積切粉・旋削リボンコイル・不規則切粉マウンド
- * - MAT_COMPLETED_BOLT_TEMPLATE: 完成棚永続陳列ボルト (個体別鏡面/サテン粗さクローン + 7点断面螺旋実メッシュ)
- * - MAT_DISTANT_SLATE / GLOW   : 窓外の宵の山並み (96x20 3D稜線) と隣棟切妻工房3棟・暖色窓灯り
- * - MAT_CONTACT_SHADOW_AO      : 作業台下・壁際・全脚・設備・金床素体追従の接触影AO
+ * - MAT_AGED_PLASTER(_VC)      : 古漆喰・石灰モルタル壁 (1024x1024 repeat 2x2, metalness 0.00, 実効roughness 0.88..0.99, env 0.03)
+ * - MAT_STONE_DADO(_VC)        : 乱石積み・切石腰壁 (1024x1024 repeat 2x1, metalness 0.00, 実効roughness 0.83..0.98, env 0.04)
+ * - MAT_KILN_BRICK(_WEATHERED) : イングリッシュボンド耐火レンガ (1024x1024, metalness 0.00, 実効roughness 0.81..0.97, 炉裏チムニー限定)
+ * - MAT_WOVEN_CLOTH            : 厚手オリーブ帆布 (512x512 repeat 2x2, metalness 0.00, 実効roughness 0.77..0.99, env 0.02)
+ * - MAT_GROUND_COBBLE          : 乾いた煤土と石畳床 (1024x1024 repeat 3x3, metalness 0.00, 実効roughness 0.80..1.00, env 0.05)
+ * - MAT_OAK_WORKBENCH          : 無塗装古材オーク作業台・梁・丸太切り株 (1024x1024, metalness 0.00, 実効roughness 0.73..0.97, env 0.06)
+ * - MAT_OAK_HANDLE_DARK        : 手脂で磨かれた堅木柄・検査台 (1024x1024, metalness 0.00, 実効roughness 0.59..0.72, env 0.12)
+ * - MAT_LEATHER_BELLOWS        : 経年オイルドレザーふいご・エプロン・防振座面 (512x512, metalness 0.00, 実効roughness 0.53..0.84)
+ * - MAT_CAST_IRON_ROUGH        : 砂型鋳鉄設備群 (512x512 repeat 2x2, metalness 0.82, 実効roughness 0.66..0.85, env 0.46)
+ * - MAT_FORGED_IRON            : 黒皮鍛造鉄・ヤットコ・タガ帯・金具 (512x512, metalness 0.88, 実効roughness 0.49..0.68, env 0.74)
+ * - MAT_MACHINED_BRASS         : 削り出し真鍮・ノギス・油差し・面取りベゼル (512x512, metalness 0.93, 実効roughness 0.25..0.64)
+ * - MAT_POLISHED_STEEL_WAYS    : 精密研削鋼・金床天面・28山鋸刃 (512x512, metalness 0.96, 実効roughness 0.14..0.19, env 1.42)
+ * - MAT_RAW_STEEL_BAR / ACTIVE : onBeforeCompile 頂点輝度分離（黒皮 roughness 0.58 vs 切削ねじ山・Vノッチ白銀 0.10..0.22）
+ * - MAT_WINDOW_GLASS / OIL / WATER : 煤結露曇りガラス6区画・2層透過琥珀切削油瓶2本・樽底と沈殿物が透ける焼き入れ水桶(opacity 0.74)
  *
  * ============================================================================
- * 【完了条件2・3】2段階状態伝播ルール（2系統）および有効入力範囲内の3つの具体的入力値による排他的到達状態遷移対応表
+ * 【インタラクティブ実装の完了条件 2・3・4】2段階状態伝播ルール（2系統）および
+ * 有効入力範囲内の3つの具体的入力値による排他的到達状態遷移対応表
  * （js/processTable.js 無変更・window.__verifyInteractiveStates() にて自動アサーション検証済み）
  * ----------------------------------------------------------------------------
- * ■ 2段階以上の要素間状態伝播ルール：
+ * ■ 2段階以上の要素間状態伝播ルール（2系統）：
  *   - 系統1: 炉 ForgeFurnace (ACTIVE_BLAST_HEATING) → 素体 BilletWorkpiece (AUSTENITE_PLASTIC → FORGED_HEX_READY & clampedRadius)
  *            → 旋盤三つ爪チャック LatheThreeJawChuck (clampedRadius参照で3爪径追従把持・CHUCK_ENGAGED_SPINNING回転起動)
  *   - 系統2: バイト台 ThreadingToolCarriage (CUTTING_ENGAGED) → 切粉蓄積 shavingsPile (コイル放出・totalMass増加)
@@ -3633,5 +4911,5 @@ if (document.readyState === 'complete') {
  *   - 具体的入力値 : biteDepth = 0.93 (UI有効範囲[0.0, 1.0]の最大過負荷域), feedVelocity = 0.45, axialDelta = 0.15
  *   - 発火条件式   : input.type === 'THREAD_CUT_DRAG' && (input.biteDepth > 0.84 || (input.biteDepth > 0.35 && input.feedVelocity > 0.92))
  *   - 到達状態ID   : TERMINAL_FAIL_THREAD_SHEAR（目標不成立・過負荷破綻状態、自動補正なし）
- *   - 構造変化     : ボルト軸がせん断破断して真鍮受け皿上に噛み込み落下(scrapGroup表示)、旋盤主軸緊急停止(spindleRpm=0)、完成棚は増えず次操作は CLEAR_SCRAP（破断片排除）のみに制限
+ *   - 構造変化     : ボルト軸がねじりせん断破断して真鍮受け皿上に噛み込み落下(scrapGroup表示)、旋盤主軸緊急停止(spindleRpm=0)、完成棚は増えず次操作は CLEAR_SCRAP（破断片排除）のみに制限
  * ============================================================================ */
