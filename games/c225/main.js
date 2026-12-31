@@ -1,14 +1,16 @@
 /**
  * main.js
- * 「あみだに せんを かきたす 3D」本編モジュール（Three.js r128 完全対応・3D表現全面刷新版）
- * - PMREMGenerator によるプロシージャル IBL（空・夕映え・川面森の照り返し環境マップ）
- * - 明暗コントラストのある太陽光・逆光リムライト・軒下局所提灯灯り・遠景線形フォグ
- * - 断面水深と川底玉石・2層進行波とIBL反射の澄んだ川・水流ストリーク＆橋脚水紋
- * - 蛇行する自然石積み護岸・水際アシ群落・起伏のある川岸苔芝テラス・全オブジェクト完全接地
- * - 画面左（+X）：切妻屋根と3段ひな壇・黒漆飾り皿14枚・特等席を持つ「川辺の景品屋台」＆拾い物木桶
- * - 画面右（-X）：木挽き馬・予備檜角材・焼杉背板・角面取り縦桟6本・釣灯籠6基を持つ「橋大工の組木架台」
- * - あみだ縦棒：Box投影UV木目・U字溝底濃色ライナー・真鍮沓キャップ・0.95mピッチほぞ穴＆真鍮鳩目ソケット
- * - 3樹種（しだれ柳8本・広葉樹22本・針葉樹16本）＋低木68株＋上流水車と遠景朱塗太鼓橋＋里山＋遠景連山
+ * 「あみだに せんを かきたす 3D」本編モジュール（Three.js r128 完全対応・3D視覚設計全面改修版）
+ * - 主役あみだの図地分離：下部横桁(y=-0.34m)・耳桁(y=-0.26m)の暗色沈下、鳩目廃止、小型発進ゲート、
+ *   高明度木曽檜縦棒(幅0.38m, 上面y=0.22m)＋白木象牙ガイドインレイ、面一白木固定横棒、手すり無し鏡面朱漆反り橋、
+ *   埋没ゼロの一筆書き連続3Dフィレット予測光路チューブ、0.35m水面ギャップ＋真鍮渡り樋のゴール台座
+ * - 川の水深と流れ：流心y=-2.18mのBeer-Lambert水深吸収＋橋下水影0.32、onBeforeCompile 2層異方性法線合成＆
+ *   橋下空反射抑制(0.38)、流速差のある湾曲水流リボン80本、下流へ34°で開くV字ケルビン航跡32基
+ * - 樹種別骨格と枝透け：しだれ柳8本(3型・交差柳簾240房)、川辺の棚枝モミジ8本(2型・水平葉層)、
+ *   箒立ち大ケヤキ14本(3型・枝先葉房148個)、里山裾の杉・檜32本(3型・非対称針葉枝棚、円錐・球塊ゼロ)
+ * - 建築・石・光・3層空間：照り反りいぶし銀本瓦屋根4棟、6スパン懸垂紅白幕、軒下落ち影Linear AO、
+ *   角丸矩形Contact AO(fog:false)、蕨手＆格子和紙火袋付き石灯籠、3階層野面積み護岸212個、
+ *   斜め横前方太陽光(-22, 13.5, camFocusZ+4.5)、実画角内の左右下隅前景＆左上柳枝先、上流S字蛇行と里の家並み・川霧
  * - ゲームの核（amidaGraph.js・全ステージ数値・操作・2系統連鎖・2系統蓄積・完全非言語・検証関数）完全維持
  */
 (function () {
@@ -157,7 +159,7 @@
   }
 
   // =========================================================================
-  // Web Audio 合成サウンド（外部音源なし・文字なし3D半鐘櫓でミュート切替可能）
+  // Web Audio 合成サウンド（無変更で完全維持）
   // =========================================================================
   var SoundEngine = (function () {
     var ctx = null;
@@ -248,7 +250,7 @@
   })();
 
   // =========================================================================
-  // 決定論ノイズ・川岸蛇行・地形高さ関数（全オブジェクトの完全接地に使用）
+  // 決定論ノイズ・上流S字蛇行・水深断面・川岸地形高さ関数
   // =========================================================================
   function detRand(seed) {
     var s = Math.sin(seed * 127.1 + 311.7) * 43758.5453;
@@ -260,7 +262,21 @@
     return c * c * (3 - 2 * c);
   }
 
-  // Z方向に沿った自然な水際ラインの蛇行オフセット（±0.22m 以内）
+  function clampVal(v, lo, hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  // 3-6-2. z > 27m の上流領域で左奥（-X側）山あいの谷へ優雅にカーブするS字蛇行オフセット（z <= 27m は厳密に 0）
+  function upstreamBendX(z) {
+    if (z <= 27.0) return 0.0;
+    return -smooth01((z - 27.0) / 38.0) * 14.5;
+  }
+
+  // 水際ラインの自然な微細蛇行オフセット（±0.22m 以内）
   function bankMeanderOffset(sideSign, z) {
     return (
       0.15 * Math.sin(z * 0.22 + (sideSign > 0 ? 0.5 : 2.3)) +
@@ -268,34 +284,39 @@
     );
   }
 
-  // 川底断面高さ（流心 x=0 で y≈-1.74m、岸際 |x|=5.3m で y≈-0.94m、|x|>=5.6m で -0.82m）
+  // 3-2-1. 川底断面高さ：水面 y=-0.76m に対し岸際 |lx|=5.3m で y=-0.85m（水深0.09m）、流心 lx=0 で y=-2.18m（水深1.42m）
   function riverbedHeightAt(x, z) {
-    var ax = Math.abs(x);
-    if (ax >= 5.6) return -0.82;
-    var t = 1 - Math.pow(ax / 5.6, 1.85);
+    var lx = x - upstreamBendX(z);
+    var ax = Math.abs(lx);
+    if (ax >= 5.75) return -0.78;
+    if (ax >= 5.3) {
+      var edgeT = (ax - 5.3) / 0.45;
+      return -0.85 + 0.07 * edgeT;
+    }
+    var t = 1 - Math.pow(ax / 5.3, 1.72);
     var micro =
-      0.032 * Math.sin(x * 1.9 + z * 0.75) + 0.018 * Math.cos(x * 3.3 - z * 1.4);
-    return -0.88 - 0.86 * t + micro;
+      (0.025 * Math.sin(lx * 1.9 + z * 0.75) + 0.015 * Math.cos(lx * 3.3 - z * 1.4)) * t;
+    return -0.85 - 1.33 * t + micro;
   }
 
-  // 左右岸の連続ハイトフィールド高さ（水際 -0.82m → 護岸斜面 → 平坦テラス 0.0..0.14m → 里山裾 +4.2m）
+  // 左右岸の連続ハイトフィールド高さ（上流の川蛇行に完全同期）
   function terrainHeightAt(x, z) {
-    var sideSign = x >= 0 ? 1 : -1;
-    var ax = Math.abs(x);
+    var lx = x - upstreamBendX(z);
+    var sideSign = lx >= 0 ? 1 : -1;
+    var ax = Math.abs(lx);
     var meander = bankMeanderOffset(sideSign, z);
     var waterToe = 5.3 + meander * 0.45;
     var terraceStart = 5.85 + meander;
 
     if (ax <= waterToe) {
-      return -0.82;
+      return -0.85;
     }
     if (ax < terraceStart) {
       var st = smooth01((ax - waterToe) / Math.max(0.2, terraceStart - waterToe));
-      return -0.82 + 0.84 * st;
+      return -0.85 + 0.87 * st;
     }
     if (ax <= 10.5) {
       var tt = (ax - terraceStart) / Math.max(1.0, 10.5 - terraceStart);
-      // 屋台・組木架台周辺 (|x| 6.5..9.5, z 6.5..12.5) は整地された安定テラス y≈0.04m に落ち着かせる
       var padWeight =
         smooth01(1 - Math.abs(ax - 7.7) / 2.6) * smooth01(1 - Math.abs(z - 9.6) / 4.2);
       var undulation =
@@ -309,12 +330,12 @@
     var hillRidge =
       0.55 * Math.sin(z * 0.09 + ax * 0.11 + sideSign) +
       0.32 * Math.cos(z * 0.19 - ax * 0.15) +
-      0.18 * Math.sin((x + z) * 0.31);
-    return 0.11 + 4.15 * Math.pow(ht, 1.32) + hillRidge * (0.22 + 1.15 * ht);
+      0.18 * Math.sin((lx + z) * 0.31);
+    return 0.11 + 4.25 * Math.pow(ht, 1.32) + hillRidge * (0.22 + 1.15 * ht);
   }
 
   // =========================================================================
-  // 立体ジオメトリビルダー（Box投影UV正規化・面取り木工・外向きCCW回転体）
+  // 立体ジオメトリビルダー（縦棒・反り橋・本瓦屋根・懸垂幕・蕨手灯籠・樹種別骨格＆葉叢・V字航跡）
   // =========================================================================
   var GeoBuilders = (function () {
     function createRoundedRectShape(w, h, r) {
@@ -337,12 +358,12 @@
     function createChamferedBeam(w, h, length, bevel, primaryAxis) {
       var b = bevel || Math.min(w, h) * 0.16;
       var shape = createRoundedRectShape(
-        Math.max(0.03, w - b * 1.5),
-        Math.max(0.03, h - b * 1.5),
+        Math.max(0.02, w - b * 1.5),
+        Math.max(0.02, h - b * 1.5),
         b
       );
       var geo = new THREE.ExtrudeGeometry(shape, {
-        depth: Math.max(0.03, length - b * 2),
+        depth: Math.max(0.02, length - b * 2),
         bevelEnabled: true,
         bevelSegments: 4,
         steps: 1,
@@ -355,35 +376,73 @@
       return geo;
     }
 
-    // U字溝付きの縦線木工レール断面（bevelSegments: 5, bevelSize: 0.028 + Box投影UV正規化）
+    // 3-1-2. あみだ縦棒断面（幅 0.38m、U字溝内幅 0.14m、bevelSegments: 5, bevelSize: 0.024m）
+    // y=+0.06m 配置時に上面が厳密に y=+0.22m になるようローカル上端を +0.16m に設計
     function createGroovedRailGeo(length) {
       var shape = new THREE.Shape();
-      shape.moveTo(-0.22, -0.11);
-      shape.lineTo(0.22, -0.11);
-      shape.quadraticCurveTo(0.26, -0.11, 0.26, -0.06);
-      shape.lineTo(0.26, 0.09);
-      shape.quadraticCurveTo(0.26, 0.14, 0.2, 0.14);
-      shape.lineTo(0.135, 0.14);
-      shape.quadraticCurveTo(0.105, 0.018, 0.0, 0.018);
-      shape.quadraticCurveTo(-0.105, 0.018, -0.135, 0.14);
-      shape.lineTo(-0.2, 0.14);
-      shape.quadraticCurveTo(-0.26, 0.14, -0.26, 0.09);
-      shape.lineTo(-0.26, -0.06);
-      shape.quadraticCurveTo(-0.26, -0.11, -0.22, -0.11);
+      shape.moveTo(-0.142, -0.096);
+      shape.lineTo(0.142, -0.096);
+      shape.quadraticCurveTo(0.166, -0.096, 0.166, -0.062);
+      shape.lineTo(0.166, 0.106);
+      shape.quadraticCurveTo(0.166, 0.136, 0.132, 0.136);
+      shape.lineTo(0.092, 0.136);
+      shape.quadraticCurveTo(0.072, 0.026, 0.0, 0.026);
+      shape.quadraticCurveTo(-0.072, 0.026, -0.092, 0.136);
+      shape.lineTo(-0.132, 0.136);
+      shape.quadraticCurveTo(-0.166, 0.136, -0.166, 0.106);
+      shape.lineTo(-0.166, -0.062);
+      shape.quadraticCurveTo(-0.166, -0.096, -0.142, -0.096);
 
       var geo = new THREE.ExtrudeGeometry(shape, {
-        depth: length,
+        depth: Math.max(0.1, length - 0.048),
         bevelEnabled: true,
         bevelSegments: 5,
         steps: 1,
-        bevelSize: 0.028,
-        bevelThickness: 0.028
+        bevelSize: 0.024,
+        bevelThickness: 0.024
       });
-      AmidaTextures.applyBoxProjectedUV(geo, 1.9, 0.32, 'z');
+      geo.translate(0, 0, 0.024);
+
+      if (geo.index !== null) {
+        var nonIdx = geo.toNonIndexed();
+        geo.setIndex(null);
+        geo.setAttribute('position', nonIdx.attributes.position);
+      }
+      geo.computeVertexNormals();
+
+      // 上面・溝内のみ u=0.5 中心の溝・象牙肩プロファイルへ投影し、外側面は明るい木曽檜柾目域へ投影
+      var pos = geo.attributes.position;
+      var norm = geo.attributes.normal;
+      var uvs = new Float32Array(pos.count * 2);
+      for (var i = 0; i < pos.count; i += 3) {
+        var ny = (norm.getY(i) + norm.getY(i + 1) + norm.getY(i + 2)) / 3;
+        var anz = Math.abs((norm.getZ(i) + norm.getZ(i + 1) + norm.getZ(i + 2)) / 3);
+        for (var k = 0; k < 3; k++) {
+          var vi = i + k;
+          var px = pos.getX(vi);
+          var py = pos.getY(vi);
+          var pz = pos.getZ(vi);
+          var u, v;
+          if (anz > 0.75) {
+            u = clampVal(0.04 + (px + 0.19) * 0.45, 0.02, 0.24);
+            v = py * 0.8 + 0.5;
+          } else if (ny > 0.18 || Math.abs(px) < 0.125) {
+            u = clampVal(px / 0.38 + 0.5, 0.01, 0.99);
+            v = pz * 0.34;
+          } else {
+            var sideBand = clampVal((py + 0.12) * 0.55, 0.02, 0.20);
+            u = px >= 0 ? 0.98 - sideBand : 0.02 + sideBand;
+            v = pz * 0.34;
+          }
+          uvs[vi * 2] = u;
+          uvs[vi * 2 + 1] = v;
+        }
+      }
+      geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
       return geo;
     }
 
-    // 外向き法線（y単調増加）を厳守した回転体（LatheGeometry）による木製ピン／擬宝珠柱
+    // 外向き法線（y単調増加 CCW）厳守の回転体
     function createTurnedPostGeo(radius, height) {
       var pts = [new THREE.Vector2(0.002, 0)];
       var segs = 14;
@@ -401,41 +460,32 @@
       return new THREE.LatheGeometry(pts, 24);
     }
 
-    // 宝珠付き六角灯籠笠屋根（y単調増加で外向き法線保証）
-    function createHexLanternRoofGeo(radius, height) {
-      var pts = [
-        new THREE.Vector2(0.004, 0),
-        new THREE.Vector2(radius, 0),
-        new THREE.Vector2(radius * 1.04, height * 0.12),
-        new THREE.Vector2(radius * 0.72, height * 0.42),
-        new THREE.Vector2(radius * 0.32, height * 0.7),
-        new THREE.Vector2(radius * 0.14, height * 0.78),
-        new THREE.Vector2(radius * 0.2, height * 0.88),
-        new THREE.Vector2(0.003, height * 1.04)
-      ];
-      return new THREE.LatheGeometry(pts, 6);
-    }
-
-    // バッファジオメトリ簡易マージ（同一マテリアル複数パーツの結合）
+    // バッファジオメトリ結合（vertexColors 属性がある場合も欠落なく結合）
     function mergeGeometries(geos) {
       var totalVerts = 0;
+      var hasColors = false;
       var nonIndexedList = [];
       for (var i = 0; i < geos.length; i++) {
         var g = geos[i].index ? geos[i].toNonIndexed() : geos[i];
+        if (g.attributes.color) hasColors = true;
         nonIndexedList.push(g);
         totalVerts += g.attributes.position.count;
       }
       var posArr = new Float32Array(totalVerts * 3);
       var normArr = new Float32Array(totalVerts * 3);
       var uvArr = new Float32Array(totalVerts * 2);
+      var colArr = hasColors ? new Float32Array(totalVerts * 3) : null;
       var offset = 0;
 
       for (var k = 0; k < nonIndexedList.length; k++) {
         var ng = nonIndexedList[k];
-        ng.computeVertexNormals();
+        if (!ng.attributes.normal) {
+          ng.computeVertexNormals();
+        }
         var p = ng.attributes.position;
         var n = ng.attributes.normal;
         var u = ng.attributes.uv;
+        var c = ng.attributes.color;
         for (var v = 0; v < p.count; v++) {
           var o3 = (offset + v) * 3;
           var o2 = (offset + v) * 2;
@@ -447,6 +497,11 @@
           normArr[o3 + 2] = n ? n.getZ(v) : 0;
           uvArr[o2] = u ? u.getX(v) : 0.5;
           uvArr[o2 + 1] = u ? u.getY(v) : 0.5;
+          if (colArr) {
+            colArr[o3] = c ? c.getX(v) : 1.0;
+            colArr[o3 + 1] = c ? c.getY(v) : 1.0;
+            colArr[o3 + 2] = c ? c.getZ(v) : 1.0;
+          }
         }
         offset += p.count;
       }
@@ -455,36 +510,536 @@
       out.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
       out.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
       out.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+      if (colArr) {
+        out.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+      }
       return out;
     }
 
-    // ゴツゴツした自然河原岩・護岸石ジオメトリ生成
+    // 3-4-2. 6隅に巻き上がる蕨手（わらびて）彫刻を備えた六角灯籠笠屋根ジオメトリ
+    function createHexLanternRoofGeo(radius, height, withWarabite) {
+      var pts = [
+        new THREE.Vector2(0.004, 0),
+        new THREE.Vector2(radius, 0),
+        new THREE.Vector2(radius * 1.05, height * 0.12),
+        new THREE.Vector2(radius * 0.70, height * 0.42),
+        new THREE.Vector2(radius * 0.30, height * 0.70),
+        new THREE.Vector2(radius * 0.13, height * 0.78),
+        new THREE.Vector2(radius * 0.21, height * 0.89),
+        new THREE.Vector2(0.003, height * 1.06)
+      ];
+      var baseRoof = new THREE.LatheGeometry(pts, 6);
+      if (!withWarabite) return baseRoof;
+
+      var parts = [baseRoof];
+      for (var k = 0; k < 6; k++) {
+        var ang = (k / 6) * Math.PI * 2 + Math.PI * 0.5;
+        var ca = Math.cos(ang);
+        var sa = Math.sin(ang);
+        var r0 = radius * 0.84;
+        var r1 = radius * 1.08;
+        var r2 = radius * 1.18;
+        var r3 = radius * 1.09;
+        var wCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(ca * r0, height * 0.15, sa * r0),
+          new THREE.Vector3(ca * r1, height * 0.08, sa * r1),
+          new THREE.Vector3(ca * r2, height * 0.20, sa * r2),
+          new THREE.Vector3(ca * r3, height * 0.30, sa * r3)
+        ]);
+        parts.push(new THREE.TubeGeometry(wCurve, 8, radius * 0.068, 6, false));
+      }
+      return mergeGeometries(parts);
+    }
+
+    // 3-3. 先細り＆根張り対応の樹木曲幹・枝スイープチューブ生成（配管のような等径円柱を排除）
+    function createTaperedCurveTubeGeo(curve, tubularSegs, radialSegs, rStart, rEnd, rootFlare) {
+      var pts = curve.getSpacedPoints(tubularSegs);
+      var rings = [];
+      var prevUp = new THREE.Vector3(0, 0, 1);
+
+      for (var i = 0; i <= tubularSegs; i++) {
+        var t = i / tubularSegs;
+        var p = pts[i];
+        var tan = curve.getTangent(t).normalize();
+        if (i === 0 && Math.abs(tan.dot(prevUp)) > 0.92) {
+          prevUp.set(1, 0, 0);
+        }
+        var binorm = new THREE.Vector3().crossVectors(tan, prevUp);
+        if (binorm.lengthSq() < 1e-6) {
+          binorm.set(1, 0, 0);
+        } else {
+          binorm.normalize();
+        }
+        var norm = new THREE.Vector3().crossVectors(binorm, tan).normalize();
+        prevUp.copy(norm);
+
+        var radBase = lerp(rStart, rEnd, Math.pow(t, 0.82));
+        var ringVerts = [];
+        for (var j = 0; j <= radialSegs; j++) {
+          var theta = (j / radialSegs) * Math.PI * 2;
+          var flare = 1.0;
+          if (rootFlare && t < 0.24) {
+            var ft = 1 - t / 0.24;
+            flare = 1 + ft * ft * (0.28 + 0.24 * Math.cos(theta * 5));
+          }
+          var rr = Math.max(0.004, radBase * flare);
+          var vx = p.x + (norm.x * Math.cos(theta) + binorm.x * Math.sin(theta)) * rr;
+          var vy = p.y + (norm.y * Math.cos(theta) + binorm.y * Math.sin(theta)) * rr;
+          var vz = p.z + (norm.z * Math.cos(theta) + binorm.z * Math.sin(theta)) * rr;
+          ringVerts.push(vx, vy, vz, j / radialSegs, t * 2.5);
+        }
+        rings.push(ringVerts);
+      }
+
+      var quadCount = tubularSegs * radialSegs;
+      var posArr = new Float32Array(quadCount * 6 * 3);
+      var uvArr = new Float32Array(quadCount * 6 * 2);
+      var ptr3 = 0;
+      var ptr2 = 0;
+
+      function pushRV(rv, idx) {
+        var b = idx * 5;
+        posArr[ptr3++] = rv[b];
+        posArr[ptr3++] = rv[b + 1];
+        posArr[ptr3++] = rv[b + 2];
+        uvArr[ptr2++] = rv[b + 3];
+        uvArr[ptr2++] = rv[b + 4];
+      }
+
+      for (var ti = 0; ti < tubularSegs; ti++) {
+        var rA = rings[ti];
+        var rB = rings[ti + 1];
+        for (var ri = 0; ri < radialSegs; ri++) {
+          pushRV(rA, ri);
+          pushRV(rA, ri + 1);
+          pushRV(rB, ri + 1);
+
+          pushRV(rA, ri);
+          pushRV(rB, ri + 1);
+          pushRV(rB, ri);
+        }
+      }
+
+      var geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+      geo.computeVertexNormals();
+      return geo;
+    }
+
+    // 3-4-3. 角張りと割れ面を持つ野面積み自然石ジオメトリ
     function createNaturalBoulderGeo(radius, detail, seedOffset) {
-      var geo = new THREE.IcosahedronGeometry(radius, detail || 2);
+      var geo = new THREE.IcosahedronGeometry(radius, detail || 1);
       var pos = geo.attributes.position;
       for (var i = 0; i < pos.count; i++) {
         var x = pos.getX(i);
         var y = pos.getY(i);
         var z = pos.getZ(i);
-        var n1 = Math.sin(x * 3.7 + seedOffset) * Math.cos(z * 3.4 - seedOffset * 0.7);
-        var n2 = Math.sin((x + y * 1.3) * 6.2 + seedOffset * 1.9);
-        var flatten = y < 0 ? 0.68 : 0.86;
-        var scale = 1.0 + n1 * 0.22 + n2 * 0.08;
-        pos.setXYZ(i, x * scale * 1.12, y * scale * flatten, z * scale * 0.98);
+        var n1 = Math.sin(x * 3.9 + seedOffset) * Math.cos(z * 3.6 - seedOffset * 0.7);
+        var n2 = Math.cos((y * 1.4 - x) * 5.2 + seedOffset * 1.7);
+        // 平面的な割れ面・角張りを残す非線形クランプ
+        var facet = Math.sign(n1) * Math.pow(Math.abs(n1), 0.58) * 0.24 + n2 * 0.09;
+        var flatten = y < 0 ? 0.64 : 0.84;
+        var scale = 1.0 + facet;
+        var cutX = Math.max(-radius * 1.08, Math.min(radius * 1.08, x * scale * 1.15));
+        pos.setXYZ(i, cutX, y * scale * flatten, z * scale * 0.96);
       }
       AmidaTextures.applyBoxProjectedUV(geo, 0.85, 0.85, 'z');
       return geo;
     }
 
-    // 水際のアシ・菖蒲5枚ブレード束ジオメトリ生成
+    // 3-4-1. 12分割の照り反り曲面本瓦屋根スロープ＋軒先丸瓦小口列ジオメトリ
+    function createCurvedKawaraRoofSlopeGeo(width, depthSpan, riseH, sagAmt, thickness, uTiles) {
+      var segs = 12;
+      var hw = width * 0.5;
+      var ht = (thickness || 0.075) * 0.5;
+      var tileRepU = uTiles || Math.max(1, width / 1.15);
+      var tileRepV = Math.max(0.6, depthSpan / 1.25);
+
+      var topPts = [];
+      var botPts = [];
+      for (var i = 0; i <= segs; i++) {
+        var t = i / segs; // 0=棟側, 1=軒先側
+        var z = t * depthSpan;
+        var y = riseH * (1 - t) - sagAmt * Math.sin(t * Math.PI);
+        topPts.push({ y: y + ht, z: z, v: t * tileRepV });
+        botPts.push({ y: y - ht, z: z, v: t * tileRepV });
+      }
+
+      var tris = [];
+      var uvs = [];
+      function addQuad(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, u0, v0, u1, v1) {
+        tris.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+        uvs.push(u0, v0, u1, v0, u1, v1);
+        tris.push(ax, ay, az, cx, cy, cz, dx, dy, dz);
+        uvs.push(u0, v0, u1, v1, u0, v1);
+      }
+
+      for (var s = 0; s < segs; s++) {
+        var t0 = topPts[s];
+        var t1 = topPts[s + 1];
+        var b0 = botPts[s];
+        var b1 = botPts[s + 1];
+        // 上面
+        addQuad(-hw, t0.y, t0.z, -hw, t1.y, t1.z, hw, t1.y, t1.z, hw, t0.y, t0.z, 0, t0.v, tileRepU, t1.v);
+        // 下面
+        addQuad(hw, b0.y, b0.z, hw, b1.y, b1.z, -hw, b1.y, b1.z, -hw, b0.y, b0.z, 0, b0.v, tileRepU, b1.v);
+        // 左右破風側面
+        addQuad(-hw, b0.y, b0.z, -hw, b1.y, b1.z, -hw, t1.y, t1.z, -hw, t0.y, t0.z, t0.v, 0, t1.v, 0.2);
+        addQuad(hw, t0.y, t0.z, hw, t1.y, t1.z, hw, b1.y, b1.z, hw, b0.y, b0.z, t0.v, 0, t1.v, 0.2);
+      }
+      // 棟端・軒先端
+      addQuad(-hw, topPts[segs].y, topPts[segs].z, -hw, botPts[segs].y, botPts[segs].z, hw, botPts[segs].y, botPts[segs].z, hw, topPts[segs].y, topPts[segs].z, 0, 0, tileRepU, 0.15);
+      addQuad(hw, topPts[0].y, topPts[0].z, hw, botPts[0].y, botPts[0].z, -hw, botPts[0].y, botPts[0].z, -hw, topPts[0].y, topPts[0].z, 0, 0, tileRepU, 0.15);
+
+      var slabGeo = new THREE.BufferGeometry();
+      slabGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tris), 3));
+      slabGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+      slabGeo.computeVertexNormals();
+
+      // 軒先の丸瓦小口列（16本マージ）
+      var eaveCount = Math.max(10, Math.min(18, Math.round(width / 0.28)));
+      var parts = [slabGeo];
+      var eaveY = topPts[segs].y - ht * 0.25;
+      var eaveZ = topPts[segs].z - 0.05;
+      for (var e = 0; e < eaveCount; e++) {
+        var ex = -hw + 0.14 + (e / Math.max(1, eaveCount - 1)) * (width - 0.28);
+        var cyl = new THREE.CylinderGeometry(0.046, 0.046, 0.22, 8);
+        cyl.rotateX(Math.PI * 0.5 + 0.28);
+        cyl.translate(ex, eaveY + 0.02, eaveZ);
+        parts.push(cyl);
+      }
+      return mergeGeometries(parts);
+    }
+
+    // 3-4-1. 6スパンの懸垂線（花飾り留め垂れ）と縦ドレープ波を持つ紅白飾り幕ジオメトリ
+    function createDrapedValanceGeo(width, height) {
+      var geo = new THREE.PlaneGeometry(width, height, 48, 8);
+      var pos = geo.attributes.position;
+      var cols = new Float32Array(pos.count * 3);
+      var redC = new THREE.Color(0xc93838);
+      var whiteC = new THREE.Color(0xf4ead8);
+
+      for (var i = 0; i < pos.count; i++) {
+        var x = pos.getX(i);
+        var y = pos.getY(i); // +height/2 (上端) .. -height/2 (下端)
+        var u = (x + width * 0.5) / width; // 0..1
+        var vDown = (height * 0.5 - y) / height; // 0=上端留め口, 1=下端裾
+
+        // 6スパンの懸垂垂れ（花留め位置でキュッと持ち上がり、中間で優美に垂れる）
+        var spanPhase = Math.abs(Math.sin(u * Math.PI * 6));
+        var catenaryDrop = spanPhase * spanPhase * 0.13 * (0.25 + 0.75 * vDown);
+        // 縦ドレープひだ波
+        var drapeZ =
+          Math.sin(u * Math.PI * 30) * 0.028 * (0.2 + 0.8 * vDown) +
+          spanPhase * 0.045 * Math.sin(vDown * Math.PI * 0.85);
+        var hemScallop = Math.sin(u * Math.PI * 30) * 0.012 * vDown;
+
+        pos.setXYZ(i, x, y - catenaryDrop + hemScallop, drapeZ);
+
+        // 12パネルの紅白塗り分け＋ひだ谷の自然な陰影
+        var panelIdx = Math.min(11, Math.floor(u * 12));
+        var baseC = panelIdx % 2 === 0 ? redC : whiteC;
+        var foldShade = 0.84 + 0.16 * Math.sin(u * Math.PI * 30);
+        cols[i * 3] = baseC.r * foldShade;
+        cols[i * 3 + 1] = baseC.g * foldShade;
+        cols[i * 3 + 2] = baseC.b * foldShade;
+      }
+
+      geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      geo.computeVertexNormals();
+      return geo;
+    }
+
+    // 3-2-3. 流速感を生む細長テーパー湾曲水流リボン（分割 2×10）
+    function createTaperedStreamRibbonGeo() {
+      var geo = new THREE.PlaneGeometry(0.15, 1.0, 2, 10);
+      geo.rotateX(-Math.PI * 0.5);
+      var pos = geo.attributes.position;
+      for (var i = 0; i < pos.count; i++) {
+        var x = pos.getX(i);
+        var z = pos.getZ(i); // -0.5 .. +0.5
+        var vn = z + 0.5; // 0..1
+        var taper = Math.sin(vn * Math.PI);
+        var curveX = Math.sin(vn * Math.PI * 1.5) * 0.035;
+        pos.setX(i, x * (0.25 + 0.85 * taper) + curveX);
+      }
+      geo.computeVertexNormals();
+      return geo;
+    }
+
+    // 3-2-3. 橋脚・石台座から下流（+Z）へ開き角34°で二股に伸びるV字ケルビン航跡リボン（分割 12×8）
+    function createKelvinWakeGeo() {
+      var segU = 6; // 片腕6分割 × 左右2腕 = 12分割
+      var segV = 8; // 上流先頭→下流 8分割
+      var halfAngleTan = Math.tan((17 * Math.PI) / 180); // 開き角 34° = ±17°
+      var wakeLen = 2.2;
+
+      var tris = [];
+      var uvs = [];
+
+      function buildArm(sideSign) {
+        var grid = [];
+        for (var iv = 0; iv <= segV; iv++) {
+          var v = iv / segV;
+          var zCenter = -0.08 * (1 - v) + v * wakeLen;
+          var xCenter = sideSign * (0.13 + halfAngleTan * (v * wakeLen) + 0.07 * Math.sqrt(v));
+          var halfRibW = 0.085 + v * 0.145;
+          var row = [];
+          for (var iu = 0; iu <= segU; iu++) {
+            var u = iu / segU; // 0=内側, 1=外側
+            var off = (u - 0.5) * 2 * halfRibW;
+            var nx = sideSign * 0.94;
+            var nz = -0.34;
+            row.push({
+              x: xCenter + nx * off,
+              y: 0,
+              z: zCenter + nz * off,
+              u: u,
+              v: v
+            });
+          }
+          grid.push(row);
+        }
+
+        for (var jv = 0; jv < segV; jv++) {
+          for (var ju = 0; ju < segU; ju++) {
+            var a = grid[jv][ju];
+            var b = grid[jv + 1][ju];
+            var c = grid[jv + 1][ju + 1];
+            var d = grid[jv][ju + 1];
+            if (sideSign > 0) {
+              tris.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+              uvs.push(a.u, a.v, b.u, b.v, c.u, c.v);
+              tris.push(a.x, a.y, a.z, c.x, c.y, c.z, d.x, d.y, d.z);
+              uvs.push(a.u, a.v, c.u, c.v, d.u, d.v);
+            } else {
+              tris.push(a.x, a.y, a.z, c.x, c.y, c.z, b.x, b.y, b.z);
+              uvs.push(a.u, a.v, c.u, c.v, b.u, b.v);
+              tris.push(a.x, a.y, a.z, d.x, d.y, d.z, c.x, c.y, c.z);
+              uvs.push(a.u, a.v, d.u, d.v, c.u, c.v);
+            }
+          }
+        }
+      }
+
+      buildArm(-1);
+      buildArm(1);
+
+      var geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tris), 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+      geo.computeVertexNormals();
+      return geo;
+    }
+
+    // 3-3-1. しだれ柳の交差曲面柳簾カード（幅 0.48m × 長さ 2.8m、2×10分割を弓なりに反らせて直交クロス結合）
+    function createWillowCurtainCardGeo() {
+      var parts = [];
+      var angles = [0, Math.PI * 0.46];
+      for (var a = 0; a < 2; a++) {
+        var pg = new THREE.PlaneGeometry(0.66, 2.85, 2, 10);
+        // 上端を y=0 支点にして下方向（-2.8m）へ滝のように垂らす
+        pg.translate(0, -1.4, 0);
+        var pos = pg.attributes.position;
+        var ca = Math.cos(angles[a]);
+        var sa = Math.sin(angles[a]);
+        for (var i = 0; i < pos.count; i++) {
+          var lx = pos.getX(i);
+          var ly = pos.getY(i); // 0 .. -2.8
+          var t = Math.min(1, Math.max(0, -ly / 2.8));
+          var bow = Math.sin(t * Math.PI * 0.78) * 0.16 * (a === 0 ? 1 : -0.8);
+          var rx = lx * ca - bow * sa;
+          var rz = lx * sa + bow * ca;
+          pos.setXYZ(i, rx, ly, rz);
+        }
+        pg.computeVertexNormals();
+        parts.push(pg);
+      }
+      return mergeGeometries(parts);
+    }
+
+    // 3-3-2. モミジの水平棚枝（たなえだ）葉層パッド（厚み 0.28m × 広がり 1.55m、アルファ葉カード10枚積層マージ）
+    function createMapleShelfPadGeo(variantSeed) {
+      var parts = [];
+      for (var i = 0; i < 10; i++) {
+        var ang = i * 2.39996 + variantSeed * 1.7;
+        var ringR = i === 0 ? 0.05 : 0.22 + Math.sqrt(i / 10) * 0.46;
+        var cardW = 0.82 + (i % 3) * 0.12;
+        var pg = new THREE.PlaneGeometry(cardW, cardW, 2, 2);
+        pg.rotateX(-Math.PI * 0.5);
+
+        var pos = pg.attributes.position;
+        var cols = new Float32Array(pos.count * 3);
+        var layerH = ((i / 9) - 0.5) * 0.22;
+        var tiltX = Math.sin(ang) * 0.24;
+        var tiltZ = Math.cos(ang) * 0.24;
+        var rotY = ang + variantSeed;
+        var cy = Math.cos(rotY);
+        var sy = Math.sin(rotY);
+
+        for (var v = 0; v < pos.count; v++) {
+          var vx = pos.getX(v);
+          var vz = pos.getZ(v);
+          var arch = (1 - (vx * vx + vz * vz) / (cardW * cardW * 0.5)) * 0.055;
+          var rx = vx * cy - vz * sy;
+          var rz = vx * sy + vz * cy;
+          var wy = layerH + arch + rx * tiltX + rz * tiltZ;
+          pos.setXYZ(v, Math.cos(ang) * ringR + rx, wy, Math.sin(ang) * ringR + rz);
+
+          var shade = 0.62 + 0.46 * smooth01((wy + 0.14) / 0.28);
+          cols[v * 3] = shade;
+          cols[v * 3 + 1] = shade;
+          cols[v * 3 + 2] = shade;
+        }
+        pg.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+        pg.computeVertexNormals();
+        parts.push(pg);
+      }
+      return mergeGeometries(parts);
+    }
+
+    // 3-3-3. 大ケヤキの枝先葉房クラスタ（球塊を使わず、外周アルファ葉カード8枚を傘状に立体交差）
+    function createKeyakiFoliageClusterGeo(variantSeed) {
+      var parts = [];
+      for (var i = 0; i < 8; i++) {
+        var az = (i / 8) * Math.PI * 2 + variantSeed * 1.1;
+        var rad = i < 2 ? 0.10 : 0.30 + (i % 2) * 0.14;
+        var pg = new THREE.PlaneGeometry(1.06, 0.98, 2, 2);
+        // 葉房の根元から外側へ扇状に開く角度
+        pg.rotateX(-Math.PI * 0.34 - (i % 3) * 0.12);
+        pg.rotateY(az);
+
+        var pos = pg.attributes.position;
+        var cols = new Float32Array(pos.count * 3);
+        var yOff = (i < 2 ? 0.16 : -0.04 + (i % 3) * 0.08);
+        for (var v = 0; v < pos.count; v++) {
+          var px = pos.getX(v) + Math.cos(az) * rad;
+          var py = pos.getY(v) + yOff;
+          var pz = pos.getZ(v) + Math.sin(az) * rad;
+          pos.setXYZ(v, px, py, pz);
+
+          var sunT = smooth01((py + 0.36) / 0.82);
+          var shade = 0.46 + 0.64 * sunT;
+          cols[v * 3] = shade;
+          cols[v * 3 + 1] = shade;
+          cols[v * 3 + 2] = shade * 0.96;
+        }
+        pg.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+        pg.computeVertexNormals();
+        parts.push(pg);
+      }
+      return mergeGeometries(parts);
+    }
+
+    // 3-3-4. 杉・檜の非対称な反り垂れ扇形針葉ブレード群（7〜9段・枝間の隙間付き・ConeGeometry完全廃止）
+    function createCedarCrownGeo(variantIdx) {
+      var parts = [];
+      var numTiers = 7 + (variantIdx % 3); // 7, 8, 9段
+      var baseH = 0.88;
+      var topH = 5.35 + variantIdx * 0.32;
+
+      for (var tier = 0; tier < numTiers; tier++) {
+        var t = tier / (numTiers - 1);
+        var yTier = lerp(baseH, topH, Math.pow(t, 0.92));
+        var spread = lerp(1.58, 0.38, Math.pow(t, 0.86)) * (0.9 + detRand(variantIdx * 31 + tier) * 0.22);
+        var bladesInTier = tier === numTiers - 1 ? 3 : 3 + ((tier + variantIdx) % 3); // 3〜5枚
+
+        for (var b = 0; b < bladesInTier; b++) {
+          // 非対称な回転角と自然な枝欠け（隙間）
+          var az =
+            (b / bladesInTier) * Math.PI * 2 +
+            tier * 1.95 +
+            variantIdx * 0.8 +
+            (detRand(tier * 13 + b + variantIdx * 7) - 0.5) * 0.45;
+          var bladeLen = spread * (0.86 + detRand(tier * 17 + b) * 0.28);
+          var bladeW = bladeLen * 0.96;
+
+          var ca = Math.cos(az);
+          var sa = Math.sin(az);
+          var droopPitch = 0.24 + (1 - t) * 0.24;
+          for (var rollIdx = 0; rollIdx < 2; rollIdx++) {
+            var rollAng = rollIdx === 0 ? 0.34 : -0.34;
+            var cRoll = Math.cos(rollAng), sRoll = Math.sin(rollAng);
+            var pg = new THREE.PlaneGeometry(bladeW, bladeLen, 2, 4);
+            pg.rotateX(-Math.PI * 0.5);
+            pg.translate(0, 0, bladeLen * 0.48);
+            var pos = pg.attributes.position;
+            var cols = new Float32Array(pos.count * 3);
+            for (var v = 0; v < pos.count; v++) {
+              var lx0 = pos.getX(v);
+              var lz = pos.getZ(v);
+              var lx = lx0 * cRoll;
+              var rollY = Math.abs(lx0) * sRoll * (rollIdx === 0 ? 0.55 : -0.45);
+              var rn = clampVal(lz / Math.max(0.1, bladeLen), 0, 1);
+              var archY =
+                Math.sin(rn * Math.PI * 0.65) * 0.14 -
+                rn * rn * bladeLen * droopPitch +
+                rollY;
+              var wx = lx * ca - lz * sa;
+              var wz = lx * sa + lz * ca;
+              var wy = yTier + archY;
+              pos.setXYZ(v, wx, wy, wz);
+              var shade = (0.46 + 0.44 * t) * (0.66 + 0.44 * rn) * (rollIdx === 0 ? 1.04 : 0.88);
+              cols[v * 3] = shade; cols[v * 3 + 1] = shade; cols[v * 3 + 2] = shade;
+            }
+            pg.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+            pg.computeVertexNormals();
+            parts.push(pg);
+          }
+        }
+      }
+      // 梢（こずえ）頂部の立ち上がり針葉房（幹先端が裸棒として突き出ないよう包む）
+      for (var ka = 0; ka < 3; ka++) {
+        var kPg = new THREE.PlaneGeometry(0.68, 0.86, 2, 2);
+        kPg.translate(0, topH + 0.08, 0);
+        kPg.rotateY((ka / 3) * Math.PI);
+        var kp = kPg.attributes.position;
+        var kc = new Float32Array(kp.count * 3);
+        for (var kv = 0; kv < kp.count; kv++) {
+          kc[kv * 3] = 0.88; kc[kv * 3 + 1] = 0.94; kc[kv * 3 + 2] = 0.88;
+        }
+        kPg.setAttribute('color', new THREE.BufferAttribute(kc, 3));
+        kPg.computeVertexNormals();
+        parts.push(kPg);
+      }
+      return mergeGeometries(parts);
+    }
+
+    // 低木・シダ用の自然な葉房クラスタ（アルファ切り抜きカード交差・Icosahedron団子廃止）
+    function createShrubClusterGeo() {
+      var parts = [];
+      for (var i = 0; i < 6; i++) {
+        var az = (i / 6) * Math.PI * 2 + 0.35;
+        var pg = new THREE.PlaneGeometry(0.84, 0.72, 2, 2);
+        pg.translate(0, 0.28, 0);
+        pg.rotateX(-0.52 - (i % 2) * 0.18);
+        pg.rotateY(az);
+        var pos = pg.attributes.position;
+        var cols = new Float32Array(pos.count * 3);
+        for (var v = 0; v < pos.count; v++) {
+          var py = pos.getY(v);
+          var sh = 0.52 + 0.56 * smooth01(py / 0.65);
+          cols[v * 3] = sh;
+          cols[v * 3 + 1] = sh;
+          cols[v * 3 + 2] = sh;
+        }
+        pg.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+        pg.computeVertexNormals();
+        parts.push(pg);
+      }
+      return mergeGeometries(parts);
+    }
+
+    // 水際のアシ・菖蒲5枚ブレード束ジオメトリ
     function createReedClumpGeo() {
       var parts = [];
       var bladeConfigs = [
-        { ang: 0.0, lean: 0.16, h: 0.78, w: 0.048 },
-        { ang: 1.25, lean: 0.28, h: 0.66, w: 0.044 },
-        { ang: 2.45, lean: 0.24, h: 0.72, w: 0.046 },
-        { ang: 3.75, lean: 0.34, h: 0.56, w: 0.042 },
-        { ang: 5.05, lean: 0.26, h: 0.62, w: 0.044 }
+        { ang: 0.0, lean: 0.16, h: 0.82, w: 0.048 },
+        { ang: 1.25, lean: 0.28, h: 0.68, w: 0.044 },
+        { ang: 2.45, lean: 0.24, h: 0.74, w: 0.046 },
+        { ang: 3.75, lean: 0.34, h: 0.58, w: 0.042 },
+        { ang: 5.05, lean: 0.26, h: 0.64, w: 0.044 }
       ];
 
       for (var b = 0; b < bladeConfigs.length; b++) {
@@ -509,7 +1064,7 @@
       return mergeGeometries(parts);
     }
 
-    // 乗算 Contact AO ディスクメッシュ
+    // 円形乗算 Contact AO（fog: false 適用済マテリアル使用）
     function createContactAO(MATS, radiusX, radiusZ, scaleVal) {
       var geo = new THREE.PlaneGeometry(radiusX * 2, (radiusZ || radiusX) * 2);
       var mesh = new THREE.Mesh(geo, MATS.contactAoShadowMat);
@@ -522,10 +1077,20 @@
       return mesh;
     }
 
+    // 2-5 & 3-4-1. 建築基壇・橋詰・角柱用の角丸矩形 Contact AO
+    function createRectContactAO(MATS, halfW, halfD) {
+      var geo = new THREE.PlaneGeometry(halfW * 2, halfD * 2);
+      var mesh = new THREE.Mesh(geo, MATS.rectContactAoShadowMat);
+      mesh.rotation.x = -Math.PI * 0.5;
+      mesh.position.y = 0.014;
+      mesh.renderOrder = 1;
+      return mesh;
+    }
+
     // 主人公（からくり姫だるま玉）
     function createHeroCharacter(MATS) {
       var root = new THREE.Group();
-      var ao = createContactAO(MATS, 0.52, 0.52);
+      var ao = createContactAO(MATS, 0.48, 0.48);
       root.add(ao);
 
       var bodyGroup = new THREE.Group();
@@ -578,7 +1143,7 @@
       crownMesh.castShadow = true;
       bodyGroup.add(crownMesh);
 
-      var crownGem = new THREE.Mesh(new THREE.SphereGeometry(0.048, 20, 16), MATS.rubyGemMat);
+      var crownGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.055, 1), MATS.rubyGemMat);
       crownGem.position.set(0, 0.88, 0.14);
       bodyGroup.add(crownGem);
 
@@ -596,7 +1161,7 @@
     // コミカルな丸いトゲ玉
     function createComicalSpikeBall(MATS) {
       var root = new THREE.Group();
-      var ao = createContactAO(MATS, 0.54, 0.54);
+      var ao = createContactAO(MATS, 0.50, 0.50);
       root.add(ao);
 
       var spinGroup = new THREE.Group();
@@ -667,7 +1232,7 @@
       };
     }
 
-    // 景品4種＆ガラクタ3種の立体造形
+    // 景品4種＆ガラクタ3種（多面カット宝石・完熟リンゴ果皮・本漆王冠）
     function createGoalItemMesh(MATS, kind) {
       var group = new THREE.Group();
 
@@ -692,14 +1257,14 @@
         for (var i = 0; i < 6; i++) {
           var a = (i / 6) * Math.PI * 2;
           var orb = new THREE.Mesh(
-            new THREE.SphereGeometry(0.062, 18, 14),
+            new THREE.OctahedronGeometry(0.068, 1),
             i % 2 === 0 ? MATS.rubyGemMat : MATS.emeraldJadeMat
           );
           orb.position.set(Math.cos(a) * 0.39, 0.39, Math.sin(a) * 0.39);
           group.add(orb);
         }
-        var topJewel = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 1), MATS.rubyGemMat);
-        topJewel.position.y = 0.48;
+        var topJewel = new THREE.Mesh(new THREE.OctahedronGeometry(0.115, 1), MATS.rubyGemMat);
+        topJewel.position.y = 0.49;
         group.add(topJewel);
       } else if (kind === 'gem') {
         var cupPts = [
@@ -714,13 +1279,17 @@
         cup.castShadow = true;
         group.add(cup);
 
+        // ブリリアント多面カット宝石（flatShading: true でシャープなファセット反射）
         var gemPts = [
-          new THREE.Vector2(0.005, 0.18),
-          new THREE.Vector2(0.34, 0.44),
-          new THREE.Vector2(0.24, 0.6),
-          new THREE.Vector2(0.005, 0.62)
+          new THREE.Vector2(0.004, 0.16),
+          new THREE.Vector2(0.22, 0.32),
+          new THREE.Vector2(0.36, 0.45),
+          new THREE.Vector2(0.23, 0.61),
+          new THREE.Vector2(0.004, 0.62)
         ];
-        var gemMesh = new THREE.Mesh(new THREE.LatheGeometry(gemPts, 10), MATS.rubyGemMat);
+        var gemGeo = new THREE.LatheGeometry(gemPts, 10).toNonIndexed();
+        gemGeo.computeVertexNormals();
+        var gemMesh = new THREE.Mesh(gemGeo, MATS.rubyGemMat);
         gemMesh.castShadow = true;
         group.add(gemMesh);
       } else if (kind === 'fruit') {
@@ -742,7 +1311,7 @@
           new THREE.Vector3(0.09, 0.64, 0.04)
         ]);
         var stem = new THREE.Mesh(
-          new THREE.TubeGeometry(stemCurve, 12, 0.024, 10, false),
+          new THREE.TubeGeometry(stemCurve, 12, 0.022, 10, false),
           MATS.fixedRungTimberMat
         );
         group.add(stem);
@@ -752,13 +1321,13 @@
         leafShape.quadraticCurveTo(0.12, 0.1, 0.24, 0.02);
         leafShape.quadraticCurveTo(0.12, -0.07, 0, 0);
         var leafGeo = new THREE.ExtrudeGeometry(leafShape, {
-          depth: 0.018,
+          depth: 0.016,
           bevelEnabled: true,
           bevelSegments: 2,
-          bevelSize: 0.01,
-          bevelThickness: 0.01
+          bevelSize: 0.008,
+          bevelThickness: 0.008
         });
-        var leaf = new THREE.Mesh(leafGeo, MATS.emeraldJadeMat);
+        var leaf = new THREE.Mesh(leafGeo, MATS.fruitLeafGreenMat);
         leaf.position.set(0.02, 0.54, 0);
         leaf.rotation.set(0.5, 0.3, 0.25);
         group.add(leaf);
@@ -817,24 +1386,13 @@
         openLid.rotation.z = 0.72;
         group.add(openLid);
       } else if (kind === 'pebble') {
-        var rockGeo = new THREE.SphereGeometry(0.28, 28, 22);
-        var rp = rockGeo.attributes.position;
-        for (var ri = 0; ri < rp.count; ri++) {
-          var rx = rp.getX(ri);
-          var ry = rp.getY(ri);
-          var rz = rp.getZ(ri);
-          var lump =
-            1 +
-            0.14 * Math.sin(rx * 7.2 + ry * 5.1) +
-            0.1 * Math.cos(rz * 8.4 - rx * 4.3);
-          rp.setXYZ(ri, rx * lump * 1.12, (ry * 0.72 + 0.2) * lump, rz * lump * 0.94);
-        }
-        rockGeo.computeVertexNormals();
+        var rockGeo = createNaturalBoulderGeo(0.27, 2, 2.4);
         var rockMesh = new THREE.Mesh(rockGeo, MATS.junkPebbleStoneMat);
+        rockMesh.position.y = 0.18;
         rockMesh.castShadow = true;
         group.add(rockMesh);
       } else {
-        var paperGeo = new THREE.IcosahedronGeometry(0.28, 3);
+        var paperGeo = new THREE.IcosahedronGeometry(0.28, 2);
         var pp = paperGeo.attributes.position;
         for (var pi = 0; pi < pp.count; pi++) {
           var px = pp.getX(pi);
@@ -855,7 +1413,67 @@
       return group;
     }
 
-    // 横線（短横木 span===1 または 立体太鼓橋 span>=2）メッシュ構築
+    // 3-1-2. 高い手すりと真鍮柱を全廃した一体型朱塗反り橋桁ジオメトリ（32分割リボン押出し、奥行0.26m、厚み0.09m）
+    function createArchBridgeRibbonGeo(minX, width, archHeight, zCenter, depth, thickness, segs) {
+      var nSeg = segs || 32;
+      var hz = depth * 0.5;
+      var ht = thickness * 0.5;
+      var topArr = [];
+      var botArr = [];
+
+      for (var i = 0; i <= nSeg; i++) {
+        var t = i / nSeg;
+        var x = minX + width * t;
+        // 上面が両端で y=0.220m に面一接合し、中央で +archHeight 反り上がる
+        var yTop = 0.220 + Math.sin(Math.PI * t) * archHeight;
+        var slope = (Math.PI * archHeight * Math.cos(Math.PI * t)) / width;
+        var invL = 1 / Math.sqrt(1 + slope * slope);
+        var nx = -slope * invL;
+        var ny = invL;
+
+        topArr.push({ x: x, y: yTop, u: t * Math.max(1.5, width * 0.7) });
+        botArr.push({
+          x: x - nx * thickness,
+          y: yTop - ny * thickness,
+          u: t * Math.max(1.5, width * 0.7)
+        });
+      }
+
+      var tris = [];
+      var uvs = [];
+      function pushQ(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, u0, v0, u1, v1) {
+        tris.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+        uvs.push(u0, v0, u1, v0, u1, v1);
+        tris.push(ax, ay, az, cx, cy, cz, dx, dy, dz);
+        uvs.push(u0, v0, u1, v1, u0, v1);
+      }
+
+      for (var s = 0; s < nSeg; s++) {
+        var t0 = topArr[s];
+        var t1 = topArr[s + 1];
+        var b0 = botArr[s];
+        var b1 = botArr[s + 1];
+        var zF = zCenter + hz;
+        var zB = zCenter - hz;
+
+        // 上面（甲板）
+        pushQ(t0.x, t0.y, zF, t1.x, t1.y, zF, t1.x, t1.y, zB, t0.x, t0.y, zB, t0.u, 0, t1.u, 1);
+        // 下面
+        pushQ(b0.x, b0.y, zB, b1.x, b1.y, zB, b1.x, b1.y, zF, b0.x, b0.y, zF, t0.u, 0, t1.u, 1);
+        // 手前側面 (+Z)
+        pushQ(b0.x, b0.y, zF, b1.x, b1.y, zF, t1.x, t1.y, zF, t0.x, t0.y, zF, t0.u, 0, t1.u, 0.35);
+        // 奥側面 (-Z)
+        pushQ(t0.x, t0.y, zB, t1.x, t1.y, zB, b1.x, b1.y, zB, b0.x, b0.y, zB, t0.u, 0, t1.u, 0.35);
+      }
+
+      var geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tris), 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+      geo.computeVertexNormals();
+      return geo;
+    }
+
+    // 3-1-2. 横線（面一白木固定横棒 / 描き足し短横線 / 背後の縦棒を隠さない一体型朱塗反り橋）構築
     function createBridgeMeshGroup(MATS, xA, xB, z, span, archHeight, kind) {
       var group = new THREE.Group();
       var minX = Math.min(xA, xB);
@@ -867,87 +1485,100 @@
         kind === 'preview'
           ? MATS.previewBridgeMat
           : kind === 'fixed'
-            ? MATS.fixedRungTimberMat
+            ? MATS.fixedRungHinokiMat
             : span >= 2
               ? MATS.playerArchBridgeMat
               : MATS.playerShortRungMat;
 
       if (span <= 1) {
-        var beamGeo = createChamferedBeam(width, 0.16, 0.24, 0.032, 'x');
+        // 中心 y=0.155m・高さ 0.13m・奥行 0.19m → 上面 y=0.220m で縦棒肩と完全面一（U字溝を塞がない内法幅）
+        var clearSpan = Math.max(0.24, width - 0.15);
+        var beamGeo = createChamferedBeam(clearSpan, 0.13, 0.19, 0.022, 'x');
         var beam = new THREE.Mesh(beamGeo, mat);
-        beam.position.set(midX, 0.145, z);
+        beam.position.set(midX, 0.155, z);
         beam.castShadow = kind !== 'preview';
         beam.receiveShadow = true;
         group.add(beam);
 
-        var postGeo = createTurnedPostGeo(0.085, 0.27);
-        var postMat = kind === 'fixed' ? MATS.fixedRungTimberMat : MATS.brassGoldMetalMat;
-        var postL = new THREE.Mesh(postGeo, postMat);
-        postL.position.set(minX, 0.04, z);
-        var postR = new THREE.Mesh(postGeo, postMat);
-        postR.position.set(maxX, 0.04, z);
-        group.add(postL, postR);
+        // 上面中央に幅 0.062m の明るい象牙インレイ道筋を走らせる
+        if (kind !== 'preview') {
+          var inlayGeo = createChamferedBeam(clearSpan + 0.05, 0.012, 0.062, 0.003, 'x');
+          var inlay = new THREE.Mesh(inlayGeo, MATS.railInlayIvoryMat);
+          inlay.position.set(midX, 0.217, z);
+          group.add(inlay);
+        }
+
+        // 両端のT字接続部：縦棒に噛み合う黒漆ほぞカラー (0.11×0.16×0.24m) ＋ 真鍮目釘ピン（半径0.034m, 16分割）
+        var collarGeo = createChamferedBeam(0.11, 0.16, 0.24, 0.016, 'x');
+        var collarMat = kind === 'preview' ? mat : MATS.blackJoineryCollarMat;
+        var pinGeo = new THREE.CylinderGeometry(0.034, 0.034, 0.036, 16);
+        var pinMat = kind === 'preview' ? mat : MATS.brassGoldMetalMat;
+
+        var cOffL = minX + 0.135;
+        var cOffR = maxX - 0.135;
+        var collarL = new THREE.Mesh(collarGeo, collarMat);
+        collarL.position.set(cOffL, 0.142, z);
+        var collarR = new THREE.Mesh(collarGeo, collarMat);
+        collarR.position.set(cOffR, 0.142, z);
+        collarL.castShadow = kind !== 'preview';
+        collarR.castShadow = kind !== 'preview';
+        group.add(collarL, collarR);
+
+        var pinL = new THREE.Mesh(pinGeo, pinMat);
+        pinL.position.set(cOffL, 0.214, z);
+        var pinR = new THREE.Mesh(pinGeo, pinMat);
+        pinR.position.set(cOffR, 0.214, z);
+        group.add(pinL, pinR);
 
         if (kind !== 'preview') {
-          // 浮遊感を防ぐためレール上端面の接触位置のみに小径AOを配置
-          var aoL = createContactAO(MATS, 0.22, 0.22);
-          aoL.position.set(minX, 0.172, z);
-          var aoR = createContactAO(MATS, 0.22, 0.22);
-          aoR.position.set(maxX, 0.172, z);
+          var aoL = createRectContactAO(MATS, 0.11, 0.14);
+          aoL.position.set(cOffL, 0.222, z);
+          var aoR = createRectContactAO(MATS, 0.11, 0.14);
+          aoR.position.set(cOffR, 0.222, z);
           group.add(aoL, aoR);
         }
       } else {
-        var ptsFront = [];
-        var ptsBack = [];
-        var steps = 20;
-        for (var i = 0; i <= steps; i++) {
-          var t = i / steps;
-          var x = minX + width * t;
-          var y = 0.13 + Math.sin(Math.PI * t) * archHeight;
-          ptsFront.push(new THREE.Vector3(x, y + 0.13, z + 0.15));
-          ptsBack.push(new THREE.Vector3(x, y + 0.13, z - 0.15));
+        // 32分割一体型朱塗反り橋桁（手すり・高い真鍮柱ゼロ、奥行 0.26m、厚み 0.09m）
+        var archGirderGeo = createArchBridgeRibbonGeo(minX, width, archHeight, z, 0.26, 0.09, 32);
+        var archGirder = new THREE.Mesh(archGirderGeo, mat);
+        archGirder.castShadow = kind !== 'preview';
+        archGirder.receiveShadow = true;
+        group.add(archGirder);
+
+        // 両縁の細い金蒔絵側帯（幅 0.025m 相当＝半径 0.013m チューブ）
+        var trimPtsF = [];
+        var trimPtsB = [];
+        for (var i = 0; i <= 28; i++) {
+          var t = i / 28;
+          var tx = minX + width * t;
+          var ty = 0.216 + Math.sin(Math.PI * t) * archHeight;
+          trimPtsF.push(new THREE.Vector3(tx, ty, z + 0.132));
+          trimPtsB.push(new THREE.Vector3(tx, ty, z - 0.132));
         }
-        var curveF = new THREE.CatmullRomCurve3(ptsFront);
-        var curveB = new THREE.CatmullRomCurve3(ptsBack);
+        var trimMat = kind === 'preview' ? mat : MATS.brassGoldMetalMat;
+        var trimF = new THREE.Mesh(
+          new THREE.TubeGeometry(new THREE.CatmullRomCurve3(trimPtsF), 32, 0.013, 8, false),
+          trimMat
+        );
+        var trimB = new THREE.Mesh(
+          new THREE.TubeGeometry(new THREE.CatmullRomCurve3(trimPtsB), 32, 0.013, 8, false),
+          trimMat
+        );
+        group.add(trimF, trimB);
 
-        var railF = new THREE.Mesh(new THREE.TubeGeometry(curveF, 28, 0.045, 12, false), mat);
-        var railB = new THREE.Mesh(new THREE.TubeGeometry(curveB, 28, 0.045, 12, false), mat);
-        railF.castShadow = kind !== 'preview';
-        railB.castShadow = kind !== 'preview';
-        group.add(railF, railB);
-
-        var slatGeo = createChamferedBeam(0.24, 0.07, 0.34, 0.016, 'z');
-        var slatCount = Math.max(8, span * 6);
-        for (var s = 0; s <= slatCount; s++) {
-          var ts = s / slatCount;
-          var sx = minX + width * ts;
-          var sy = 0.12 + Math.sin(Math.PI * ts) * archHeight;
-          var slope = (Math.PI * archHeight * Math.cos(Math.PI * ts)) / width;
-          var slat = new THREE.Mesh(slatGeo, mat);
-          slat.position.set(sx, sy, z);
-          slat.rotation.z = Math.atan(slope);
-          slat.castShadow = kind !== 'preview';
-          slat.receiveShadow = true;
-          group.add(slat);
-        }
-
-        var pierGeo = createTurnedPostGeo(0.11, 0.36);
-        var pierMat = kind === 'preview' ? mat : MATS.brassGoldMetalMat;
-        var pierL = new THREE.Mesh(pierGeo, pierMat);
-        pierL.position.set(minX, 0.04, z);
-        var pierR = new THREE.Mesh(pierGeo, pierMat);
-        pierR.position.set(maxX, 0.04, z);
-        var apexFinial = new THREE.Mesh(createTurnedPostGeo(0.075, 0.22), pierMat);
-        apexFinial.position.set(midX, 0.15 + archHeight, z + 0.15);
-        var apexFinialB = apexFinial.clone();
-        apexFinialB.position.z = z - 0.15;
-        group.add(pierL, pierR, apexFinial, apexFinialB);
+        // 両端の低い真鍮沓金具（高さわずか 0.048m で視界を一切遮らない）
+        var shoeGeo = createChamferedBeam(0.14, 0.048, 0.28, 0.01, 'x');
+        var shoeL = new THREE.Mesh(shoeGeo, trimMat);
+        shoeL.position.set(minX + 0.05, 0.218, z);
+        var shoeR = new THREE.Mesh(shoeGeo, trimMat);
+        shoeR.position.set(maxX - 0.05, 0.218, z);
+        group.add(shoeL, shoeR);
 
         if (kind !== 'preview') {
-          var aoLA = createContactAO(MATS, 0.25, 0.25);
-          aoLA.position.set(minX, 0.172, z);
-          var aoRA = createContactAO(MATS, 0.25, 0.25);
-          aoRA.position.set(maxX, 0.172, z);
+          var aoLA = createRectContactAO(MATS, 0.13, 0.16);
+          aoLA.position.set(minX + 0.05, 0.222, z);
+          var aoRA = createRectContactAO(MATS, 0.13, 0.16);
+          aoRA.position.set(maxX - 0.05, 0.222, z);
           group.add(aoLA, aoRA);
         }
       }
@@ -955,7 +1586,7 @@
       return group;
     }
 
-    // 対話トリガー（再挑戦太鼓・次段階翡翠ベル）を橋桁にガッチリ固定する木組み鞍型マウント台座
+    // 対話トリガー（再挑戦太鼓・次段階翡翠ベル）の鞍型マウント台座
     function createBridgeSaddleMount(MATS) {
       var mount = new THREE.Group();
       var topDeck = new THREE.Mesh(
@@ -970,7 +1601,7 @@
       for (var sx = -1; sx <= 1; sx += 2) {
         var cheekLeg = new THREE.Mesh(
           createChamferedBeam(0.18, 0.28, 1.18, 0.025, 'z'),
-          MATS.fixedRungTimberMat
+          MATS.structuralSubTimberMat
         );
         cheekLeg.position.set(sx * 0.68, -0.14, 0);
         cheekLeg.castShadow = true;
@@ -986,7 +1617,7 @@
 
       var underCross = new THREE.Mesh(
         createChamferedBeam(1.52, 0.12, 0.22, 0.02, 'x'),
-        MATS.fixedRungTimberMat
+        MATS.structuralSubTimberMat
       );
       underCross.position.set(0, -0.21, 0);
       mount.add(underCross);
@@ -999,10 +1630,21 @@
       createGroovedRailGeo: createGroovedRailGeo,
       createTurnedPostGeo: createTurnedPostGeo,
       createHexLanternRoofGeo: createHexLanternRoofGeo,
+      createTaperedCurveTubeGeo: createTaperedCurveTubeGeo,
       mergeGeometries: mergeGeometries,
       createNaturalBoulderGeo: createNaturalBoulderGeo,
+      createCurvedKawaraRoofSlopeGeo: createCurvedKawaraRoofSlopeGeo,
+      createDrapedValanceGeo: createDrapedValanceGeo,
+      createTaperedStreamRibbonGeo: createTaperedStreamRibbonGeo,
+      createKelvinWakeGeo: createKelvinWakeGeo,
+      createWillowCurtainCardGeo: createWillowCurtainCardGeo,
+      createMapleShelfPadGeo: createMapleShelfPadGeo,
+      createKeyakiFoliageClusterGeo: createKeyakiFoliageClusterGeo,
+      createCedarCrownGeo: createCedarCrownGeo,
+      createShrubClusterGeo: createShrubClusterGeo,
       createReedClumpGeo: createReedClumpGeo,
       createContactAO: createContactAO,
+      createRectContactAO: createRectContactAO,
       createHeroCharacter: createHeroCharacter,
       createComicalSpikeBall: createComicalSpikeBall,
       createGoalItemMesh: createGoalItemMesh,
@@ -1031,15 +1673,14 @@
     }
     if ('ACESFilmicToneMapping' in THREE) {
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.02;
+      renderer.toneMappingExposure = 1.04;
     }
     container.appendChild(renderer.domElement);
 
     var scene = new THREE.Scene();
-    // 5-1-2. 中景(z<28m)のコントラストを一切濁らせず遠景山並みだけを霞ませる線形フォグ
-    scene.fog = new THREE.Fog(0xc6b8a6, 28, 118);
+    scene.fog = new THREE.Fog(0xbaa996, 30, 122);
 
-    // 5-1-1. PMREMGenerator によるプロシージャル IBL（水面の空映り・漆・宝石・真鍮の環境反射）
+    // 3-5-2. PMREMGenerator によるプロシージャル IBL（下半球を 0x09110e に引き締め自然な下向き暗部を作る）
     if (typeof THREE.PMREMGenerator === 'function') {
       var pmrem = new THREE.PMREMGenerator(renderer);
       if (pmrem.compileEquirectangularShader) {
@@ -1049,10 +1690,10 @@
       var envSphereGeo = new THREE.SphereGeometry(42, 32, 24);
       var ePos = envSphereGeo.attributes.position;
       var eCols = new Float32Array(ePos.count * 3);
-      var cZenith = new THREE.Color(0x1b3560);
-      var cMidSky = new THREE.Color(0x5889b8);
-      var cHorizon = new THREE.Color(0xe8a86e);
-      var cGround = new THREE.Color(0x162822);
+      var cZenith = new THREE.Color(0x162c52);
+      var cMidSky = new THREE.Color(0x4e7ea8);
+      var cHorizon = new THREE.Color(0xe29d62);
+      var cGround = new THREE.Color(0x09110e);
       var tmpEnvCol = new THREE.Color();
 
       for (var ei = 0; ei < ePos.count; ei++) {
@@ -1062,7 +1703,7 @@
         } else if (ny >= -0.02) {
           tmpEnvCol.copy(cHorizon).lerp(cMidSky, smooth01((ny + 0.02) / 0.37));
         } else {
-          tmpEnvCol.copy(cGround).lerp(cHorizon, smooth01((ny + 0.42) / 0.4));
+          tmpEnvCol.copy(cGround).lerp(cHorizon, smooth01((ny + 0.36) / 0.34));
         }
         eCols[ei * 3] = tmpEnvCol.r;
         eCols[ei * 3 + 1] = tmpEnvCol.g;
@@ -1077,9 +1718,9 @@
 
       var sunDisc = new THREE.Mesh(
         new THREE.CircleGeometry(4.2, 24),
-        new THREE.MeshBasicMaterial({ color: 0xfff0cc, side: THREE.DoubleSide })
+        new THREE.MeshBasicMaterial({ color: 0xffe8bc, side: THREE.DoubleSide })
       );
-      sunDisc.position.set(18, 19, -10);
+      sunDisc.position.set(-22, 13.5, 4.5);
       sunDisc.lookAt(0, 0, 0);
       envScene.add(sunDisc);
 
@@ -1100,74 +1741,82 @@
     var texBundle = AmidaTextures.createMaterialLibrary(THREE);
     var MATS = texBundle.mats;
     var waterTexSet = texBundle.waterTextures;
+    window.__amidaTextureGenMs = texBundle.generationTimeMs;
 
     // -----------------------------------------------------------------------
-    // 5-1-2. 明暗差のあるライティング（暗部を残す環境光＋太陽斜光＋逆光リム＋軒下局所提灯灯り）
+    // 3-5. 光と色のダイナミックレンジ刷新（斜め横前方低め斜光＋深い暗部と斜め影の確立）
     // -----------------------------------------------------------------------
-    var hemiLight = new THREE.HemisphereLight(0x9ec5f0, 0x1e1812, 0.36);
+    var hemiLight = new THREE.HemisphereLight(0x8cb6e2, 0x0d0a08, 0.19);
     scene.add(hemiLight);
 
-    var sunLight = new THREE.DirectionalLight(0xffe2b5, 1.48);
-    sunLight.position.set(18, 19, -5.8);
+    var sunLight = new THREE.DirectionalLight(0xffd89c, 1.64);
+    sunLight.position.set(-22, 13.5, 7.7);
     sunLight.castShadow = true;
     sunLight.shadow.mapSize.width = 2048;
     sunLight.shadow.mapSize.height = 2048;
-    sunLight.shadow.camera.near = 2;
-    sunLight.shadow.camera.far = 72;
-    sunLight.shadow.camera.left = -15;
-    sunLight.shadow.camera.right = 15;
-    sunLight.shadow.camera.top = 22;
-    sunLight.shadow.camera.bottom = -14;
-    sunLight.shadow.bias = -0.00035;
+    sunLight.shadow.camera.near = 1.5;
+    sunLight.shadow.camera.far = 88;
+    sunLight.shadow.camera.left = -25;
+    sunLight.shadow.camera.right = 25;
+    sunLight.shadow.camera.top = 28;
+    sunLight.shadow.camera.bottom = -18;
+    sunLight.shadow.bias = -0.00028;
     if ('normalBias' in sunLight.shadow) {
-      sunLight.shadow.normalBias = 0.02;
+      sunLight.shadow.normalBias = 0.018;
     }
     scene.add(sunLight);
     scene.add(sunLight.target);
 
-    var rimLight = new THREE.DirectionalLight(0x7caae8, 0.34);
-    rimLight.position.set(-15, 9, 22);
+    var rimLight = new THREE.DirectionalLight(0x7caae8, 0.18);
+    rimLight.position.set(16, 8, 24);
     scene.add(rimLight);
 
-    var stallEaveLight = new THREE.PointLight(0xffa84c, 0.78, 8.5, 2.0);
-    stallEaveLight.position.set(6.85, 2.35, 9.6);
+    var stallEaveLight = new THREE.PointLight(0xffa444, 0.46, 4.4, 2.0);
+    stallEaveLight.position.set(6.35, 1.92, 9.5);
     scene.add(stallEaveLight);
 
-    var workshopEaveLight = new THREE.PointLight(0xffa84c, 0.78, 8.5, 2.0);
-    workshopEaveLight.position.set(-6.85, 2.25, 9.6);
+    var workshopEaveLight = new THREE.PointLight(0xffa444, 0.46, 4.4, 2.0);
+    workshopEaveLight.position.set(-6.35, 2.05, 9.5);
     scene.add(workshopEaveLight);
 
-    // 空ドーム（半径150m、40×24分割）
-    var skyDome = new THREE.Mesh(new THREE.SphereGeometry(150, 40, 24), MATS.skyGradientDomeMat);
+    // 空ドーム
+    var skyDome = new THREE.Mesh(new THREE.SphereGeometry(155, 40, 24), MATS.skyGradientDomeMat);
     scene.add(skyDome);
 
     var dummy = new THREE.Object3D();
     var tmpColor = new THREE.Color();
 
     // -----------------------------------------------------------------------
-    // 5-2-1. 断面水深と頂点カラーを持つ川底（PlaneGeometry 15.6×96）＆河原玉石96個
+    // 3-2-1. 川底断面（流心 y=-2.18m）と水深吸収（Beer-Lambert 減衰＋橋下水影 0.32）
     // -----------------------------------------------------------------------
-    var canalBedGeo = new THREE.PlaneGeometry(15.6, 96, 36, 96);
+    var canalBedGeo = new THREE.PlaneGeometry(16.0, 112, 48, 128);
     canalBedGeo.rotateX(-Math.PI * 0.5);
-    canalBedGeo.translate(0, 0, 16);
+    canalBedGeo.translate(0, 0, 38);
     var bedPos = canalBedGeo.attributes.position;
     var bedColors = new Float32Array(bedPos.count * 3);
-    var colShallowSand = new THREE.Color(0x9e927e);
-    var colMidBed = new THREE.Color(0x375654);
-    var colDeepBed = new THREE.Color(0x0c242c);
+    var colShallowPebble = new THREE.Color(0xb4a48c);
+    var colAbyssalDeep = new THREE.Color(0x041116);
+    var colAbyssalMid = new THREE.Color(0x071c22);
 
     for (var bvi = 0; bvi < bedPos.count; bvi++) {
-      var bx = bedPos.getX(bvi);
+      var localBx = bedPos.getX(bvi);
       var bz = bedPos.getZ(bvi);
+      var bx = localBx + upstreamBendX(bz);
       var by = riverbedHeightAt(bx, bz);
+      bedPos.setX(bvi, bx);
       bedPos.setY(bvi, by);
 
-      var depthNorm = smooth01(Math.abs(bx) / 5.3);
-      if (depthNorm < 0.5) {
-        tmpColor.copy(colDeepBed).lerp(colMidBed, depthNorm * 2.0);
-      } else {
-        tmpColor.copy(colMidBed).lerp(colShallowSand, (depthNorm - 0.5) * 2.0);
-      }
+      var depthD = Math.max(0, -0.76 - by);
+      var atten = Math.exp(-depthD * 1.45);
+      // あみだ橋直下領域 (|lx| < 4.6m, z ∈ [-1.5, 25.5]) に橋影減衰係数 0.32 を乗算
+      var bridgeMaskBed =
+        smooth01((4.6 - Math.abs(localBx)) / 1.15) *
+        smooth01((bz + 1.5) / 1.5) *
+        smooth01((25.5 - bz) / 1.6);
+      var totalAtten = atten * lerp(1.0, 0.32, bridgeMaskBed);
+
+      tmpColor.copy(colAbyssalDeep).lerp(colAbyssalMid, clampVal(atten * 1.6, 0, 1));
+      tmpColor.lerp(colShallowPebble, clampVal(totalAtten, 0, 1));
       bedColors[bvi * 3] = tmpColor.r;
       bedColors[bvi * 3 + 1] = tmpColor.g;
       bedColors[bvi * 3 + 2] = tmpColor.b;
@@ -1179,31 +1828,21 @@
     canalBed.receiveShadow = true;
     scene.add(canalBed);
 
-    // 川底玉石 InstancedMesh（96個：浅瀬〜中深部の川底面に沿って自然な丸石を散布）
-    var riverCobbleGeo = new THREE.SphereGeometry(0.26, 16, 12);
-    var rcp = riverCobbleGeo.attributes.position;
-    for (var rci = 0; rci < rcp.count; rci++) {
-      var cx0 = rcp.getX(rci);
-      var cy0 = rcp.getY(rci);
-      var cz0 = rcp.getZ(rci);
-      var warpC =
-        1 + 0.16 * Math.sin(cx0 * 8.1 + cz0 * 6.4) + 0.11 * Math.cos(cy0 * 9.2 - cx0 * 5.3);
-      rcp.setXYZ(rci, cx0 * warpC * 1.18, cy0 * warpC * 0.62, cz0 * warpC * 0.96);
-    }
-    riverCobbleGeo.computeVertexNormals();
-
+    // 川底散布玉石 InstancedMesh（110個：主に浅瀬〜中深部 |lx|=2.6〜5.2m に集め水深減衰ティント）
+    var riverCobbleGeo = GeoBuilders.createNaturalBoulderGeo(0.24, 1, 3.1);
     var riverbedCobbleMat = MATS.canalStoneWallMat.clone();
     riverbedCobbleMat.color.setHex(0xffffff);
-    var riverbedCobblesInst = new THREE.InstancedMesh(riverCobbleGeo, riverbedCobbleMat, 96);
+    var riverbedCobblesInst = new THREE.InstancedMesh(riverCobbleGeo, riverbedCobbleMat, 110);
     riverbedCobblesInst.receiveShadow = true;
-    var cobblePalette = [0x6e6559, 0x56686e, 0x4b6352, 0x82786a, 0x3f545c];
+    var cobblePalette = [0x786e60, 0x5d6e72, 0x526958, 0x8a7e6e, 0x475c63];
 
-    for (var cbi = 0; cbi < 96; cbi++) {
+    for (var cbi = 0; cbi < 110; cbi++) {
       var cbSide = cbi % 2 === 0 ? -1 : 1;
-      var cbx = cbSide * (2.15 + detRand(cbi * 7 + 1) * 3.15);
-      var cbz = -10 + (cbi / 96) * 52 + (detRand(cbi * 7 + 2) - 0.5) * 1.4;
-      var cby = riverbedHeightAt(cbx, cbz) + 0.05;
-      var cbs = 0.7 + detRand(cbi * 7 + 3) * 1.2;
+      var cbLocalX = cbSide * (2.6 + detRand(cbi * 7 + 1) * 2.6);
+      var cbz = -11 + (cbi / 110) * 66 + (detRand(cbi * 7 + 2) - 0.5) * 1.4;
+      var cbx = cbLocalX + upstreamBendX(cbz);
+      var cby = riverbedHeightAt(cbx, cbz) + 0.04;
+      var cbs = 0.65 + detRand(cbi * 7 + 3) * 1.15;
 
       dummy.position.set(cbx, cby, cbz);
       dummy.rotation.set(
@@ -1211,12 +1850,17 @@
         detRand(cbi * 7 + 5) * Math.PI * 2,
         (detRand(cbi * 7 + 6) - 0.5) * 0.35
       );
-      dummy.scale.set(cbs, cbs * (0.65 + detRand(cbi + 99) * 0.35), cbs * 0.92);
+      dummy.scale.set(cbs * 1.1, cbs * (0.58 + detRand(cbi + 99) * 0.3), cbs * 0.94);
       dummy.updateMatrix();
       riverbedCobblesInst.setMatrixAt(cbi, dummy.matrix);
 
-      var depthTint = 0.52 + 0.48 * smooth01(Math.abs(cbx) / 5.2);
-      tmpColor.setHex(cobblePalette[cbi % cobblePalette.length]).multiplyScalar(depthTint);
+      var cbDepth = Math.max(0, -0.76 - cby);
+      var cbAtten = Math.max(0.10, Math.exp(-cbDepth * 1.45));
+      var underBridgeCb =
+        Math.abs(cbLocalX) < 4.5 && cbz > -1.5 && cbz < 25.5 ? 0.36 : 1.0;
+      tmpColor
+        .setHex(cobblePalette[cbi % cobblePalette.length])
+        .multiplyScalar(cbAtten * underBridgeCb);
       riverbedCobblesInst.setColorAt(cbi, tmpColor);
     }
     riverbedCobblesInst.instanceMatrix.needsUpdate = true;
@@ -1224,113 +1868,257 @@
     scene.add(riverbedCobblesInst);
 
     // -----------------------------------------------------------------------
-    // 5-2-2. 川の水面（透明感・深さ頂点カラー・空映り・頂点進行波）＆水流ストリーク・橋脚水紋
+    // 3-2-2. 水面メッシュ（64×192分割・2層法線合成・水深アルファ aWaterAlpha・橋下反射抑制 aBridgeShade）
     // -----------------------------------------------------------------------
-    var waterGeo = new THREE.PlaneGeometry(11.6, 96, 40, 128);
+    var waterGeo = new THREE.PlaneGeometry(12.6, 112, 64, 192);
     waterGeo.rotateX(-Math.PI * 0.5);
-    waterGeo.translate(0, 0, 16);
+    waterGeo.translate(0, 0, 38);
     var waterPos = waterGeo.attributes.position;
-    var waterBaseXZ = new Float32Array(waterPos.count * 2);
+    var waterBaseLXZ = new Float32Array(waterPos.count * 3); // [localX, worldX, worldZ]
     var waterCols = new Float32Array(waterPos.count * 3);
-    var colShallowWater = new THREE.Color(0x3b857c);
-    var colMidWater = new THREE.Color(0x1b5964);
-    var colDeepWater = new THREE.Color(0x103b47);
+    var waterAlphaAttr = new Float32Array(waterPos.count);
+    var bridgeShadeAttr = new Float32Array(waterPos.count);
+
+    var colShoreWater = new THREE.Color(0x1f5250);
+    var colMidChannel = new THREE.Color(0x0c313a);
+    var colDeepChannel = new THREE.Color(0x061b23);
 
     for (var wvi = 0; wvi < waterPos.count; wvi++) {
-      var wx = waterPos.getX(wvi);
+      var lwx = waterPos.getX(wvi);
       var wz = waterPos.getZ(wvi);
-      waterBaseXZ[wvi * 2] = wx;
-      waterBaseXZ[wvi * 2 + 1] = wz;
+      var wx = lwx + upstreamBendX(wz);
+      waterPos.setX(wvi, wx);
 
-      var shoreT = smooth01((Math.abs(wx) - 1.6) / 3.4);
-      if (shoreT < 0.5) {
-        tmpColor.copy(colDeepWater).lerp(colMidWater, shoreT * 2.0);
+      waterBaseLXZ[wvi * 3] = lwx;
+      waterBaseLXZ[wvi * 3 + 1] = wx;
+      waterBaseLXZ[wvi * 3 + 2] = wz;
+
+      var wBedY = riverbedHeightAt(wx, wz);
+      var wDepth = Math.max(0, -0.76 - wBedY);
+      var depthT = smooth01((wDepth - 0.09) / 1.32);
+
+      // 橋桁直下で 1.0、外側で 0.0 に滑らかに遷移
+      var bShade =
+        smooth01((4.45 - Math.abs(lwx)) / 1.15) *
+        smooth01((wz + 1.4) / 1.5) *
+        smooth01((25.6 - wz) / 1.6);
+      bridgeShadeAttr[wvi] = bShade;
+
+      // 岸際水深 0.1m で 0.34 → 流心水深 1.4m で 0.94
+      waterAlphaAttr[wvi] = clampVal(lerp(0.34, 0.94, Math.pow(depthT, 0.78)) + bShade * 0.04, 0.32, 0.96);
+
+      if (depthT < 0.5) {
+        tmpColor.copy(colShoreWater).lerp(colMidChannel, depthT * 2.0);
       } else {
-        tmpColor.copy(colMidWater).lerp(colShallowWater, (shoreT - 0.5) * 2.0);
+        tmpColor.copy(colMidChannel).lerp(colDeepChannel, (depthT - 0.5) * 2.0);
       }
+      tmpColor.multiplyScalar(lerp(1.0, 0.62, bShade));
       waterCols[wvi * 3] = tmpColor.r;
       waterCols[wvi * 3 + 1] = tmpColor.g;
       waterCols[wvi * 3 + 2] = tmpColor.b;
     }
     waterGeo.setAttribute('color', new THREE.BufferAttribute(waterCols, 3));
+    waterGeo.setAttribute('aWaterAlpha', new THREE.BufferAttribute(waterAlphaAttr, 1));
+    waterGeo.setAttribute('aBridgeShade', new THREE.BufferAttribute(bridgeShadeAttr, 1));
+
+    // Three.js r128 MeshPhysicalMaterial への onBeforeCompile 2層法線＆橋下反射抑制シェーダ注入
+    var waterUniforms = {
+      uFlowNormalB: { value: waterTexSet.flowNormalB },
+      uFlowOffsetA: { value: new THREE.Vector2(0, 0) },
+      uFlowOffsetB: { value: new THREE.Vector2(0, 0) }
+    };
+    MATS.canalWaterMat.customProgramCacheKey = function () {
+      return 'canalWater2LayerBridgeShadeV3';
+    };
+    MATS.canalWaterMat.onBeforeCompile = function (shader) {
+      shader.uniforms.uFlowNormalB = waterUniforms.uFlowNormalB;
+      shader.uniforms.uFlowOffsetA = waterUniforms.uFlowOffsetA;
+      shader.uniforms.uFlowOffsetB = waterUniforms.uFlowOffsetB;
+
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <common>',
+        '#include <common>\n' +
+          'attribute float aWaterAlpha;\n' +
+          'attribute float aBridgeShade;\n' +
+          'varying float vWaterAlpha;\n' +
+          'varying float vBridgeShade;\n' +
+          'varying vec2 vUvA;\n' +
+          'varying vec2 vUvB;\n' +
+          'uniform vec2 uFlowOffsetA;\n' +
+          'uniform vec2 uFlowOffsetB;'
+      );
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\n' +
+          'vec4 waterWorldPos = modelMatrix * vec4( transformed, 1.0 );\n' +
+          'vUvA = waterWorldPos.xz * vec2( 0.16, 0.09 ) + uFlowOffsetA;\n' +
+          'vUvB = waterWorldPos.xz * vec2( 0.27, 0.17 ) + uFlowOffsetB;\n' +
+          'vWaterAlpha = aWaterAlpha;\n' +
+          'vBridgeShade = aBridgeShade;'
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <common>',
+        '#include <common>\n' +
+          'varying float vWaterAlpha;\n' +
+          'varying float vBridgeShade;\n' +
+          'varying vec2 vUvA;\n' +
+          'varying vec2 vUvB;\n' +
+          'uniform sampler2D uFlowNormalB;'
+      );
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        '#include <color_fragment>\n' + 'diffuseColor.a = vWaterAlpha;'
+      );
+
+      var rghChunk = THREE.ShaderChunk.roughnessmap_fragment.replace('vUv', 'vUvA');
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <roughnessmap_fragment>',
+        rghChunk
+      );
+
+      var normChunk = THREE.ShaderChunk.normal_fragment_maps.replace(
+        /vec3\s+mapN\s*=\s*texture2D\(\s*normalMap\s*,\s*vUv\s*\)\.xyz\s*\*\s*2\.0\s*-\s*1\.0\s*;/,
+        'vec3 mapNA = texture2D( normalMap, vUvA ).xyz * 2.0 - 1.0;\n' +
+          'vec3 mapNB = texture2D( uFlowNormalB, vUvB ).xyz * 2.0 - 1.0;\n' +
+          'vec3 mapN = normalize( vec3( mapNA.xy + mapNB.xy * 0.78, mapNA.z * mapNB.z ) );'
+      );
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <normal_fragment_maps>',
+        normChunk
+      );
+
+      if (
+        shader.fragmentShader.indexOf('gl_FragColor = vec4( outgoingLight, diffuseColor.a );') !==
+        -1
+      ) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          'gl_FragColor = vec4( outgoingLight, diffuseColor.a );',
+          'outgoingLight *= mix( 1.0, 0.38, vBridgeShade );\n' +
+            'gl_FragColor = vec4( outgoingLight, diffuseColor.a );'
+        );
+      } else {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <tonemapping_fragment>',
+          'gl_FragColor.rgb *= mix( 1.0, 0.38, vBridgeShade );\n#include <tonemapping_fragment>'
+        );
+      }
+    };
 
     var canalWaterMesh = new THREE.Mesh(waterGeo, MATS.canalWaterMat);
     canalWaterMesh.position.y = -0.76;
     canalWaterMesh.receiveShadow = true;
     scene.add(canalWaterMesh);
 
-    // 水流ストリーク36本（+Z下流方向へスクロール循環）＋橋脚水紋泡リング20個（計56個）
-    var streakRibbonGeo = new THREE.PlaneGeometry(0.11, 1.0, 1, 4);
-    streakRibbonGeo.rotateX(-Math.PI * 0.5);
-    var waterStreaksInst = new THREE.InstancedMesh(
-      streakRibbonGeo,
-      MATS.waterFoamStreakMat.clone(),
-      36
-    );
+    // 3-2-3. 水流リボン80本（流心 2.8〜3.6 m/s vs 岸際 0.9〜1.4 m/s の明確な流速差）
+    var streakRibbonGeo = GeoBuilders.createTaperedStreamRibbonGeo();
+    var streakMat = MATS.waterFoamStreakMat.clone();
+    streakMat.color.setHex(0xffffff);
+    var waterStreaksInst = new THREE.InstancedMesh(streakRibbonGeo, streakMat, 80);
     waterStreaksInst.frustumCulled = false;
     var waterStreakStates = [];
-    for (var wsi = 0; wsi < 36; wsi++) {
+
+    for (var wsi = 0; wsi < 80; wsi++) {
+      var wsLocalX = (detRand(wsi * 5 + 11) - 0.5) * 9.8;
+      var absLX = Math.abs(wsLocalX);
+      var wsSpeed =
+        absLX < 2.2
+          ? 2.8 + detRand(wsi * 5 + 14) * 0.8
+          : absLX > 3.8
+            ? 0.9 + detRand(wsi * 5 + 14) * 0.5
+            : 1.65 + detRand(wsi * 5 + 14) * 0.85;
+      var wsWidthScale = (0.09 + detRand(wsi * 5 + 16) * 0.11) / 0.15;
       waterStreakStates.push({
-        x: (detRand(wsi * 5 + 11) - 0.5) * 9.6,
-        z: -12 + detRand(wsi * 5 + 12) * 54,
-        len: 1.4 + detRand(wsi * 5 + 13) * 1.45,
-        speed: 1.65 + detRand(wsi * 5 + 14) * 0.95,
+        localX: wsLocalX,
+        z: -14 + detRand(wsi * 5 + 12) * 76,
+        len: 2.4 + detRand(wsi * 5 + 13) * 2.2,
+        wScale: wsWidthScale,
+        speed: wsSpeed,
         phase: detRand(wsi * 5 + 15) * Math.PI * 2
       });
+      var streakLum = absLX < 2.2 ? 0.95 : 0.72;
+      tmpColor.setRGB(0.88 * streakLum, 0.96 * streakLum, 1.0 * streakLum);
+      waterStreaksInst.setColorAt(wsi, tmpColor);
     }
+    if (waterStreaksInst.instanceColor) waterStreaksInst.instanceColor.needsUpdate = true;
     scene.add(waterStreaksInst);
 
-    // 橋脚・台座柱が水面を割る下流向きV字水紋リングジオメトリ（20個）
-    var wakeShapeGeo = new THREE.RingGeometry(0.32, 0.62, 20, 1, -Math.PI * 0.25, Math.PI * 1.5);
-    wakeShapeGeo.rotateX(-Math.PI * 0.5);
-    wakeShapeGeo.rotateY(Math.PI);
+    // 3-2-3. 橋脚・石台座・小堰岩から下流（+Z）へ開くV字ケルビン航跡32基（foamWakeMask UVスクロール）
+    var kelvinWakeGeo = GeoBuilders.createKelvinWakeGeo();
+    var wakeUniforms = { uWakeScroll: { value: 0 } };
     var wakeMat = MATS.waterFoamStreakMat.clone();
-    wakeMat.opacity = 0.42;
-    var pierWakesInst = new THREE.InstancedMesh(wakeShapeGeo, wakeMat, 20);
+    wakeMat.opacity = 0.64;
+    wakeMat.customProgramCacheKey = function () {
+      return 'kelvinWakeScrollV3';
+    };
+    wakeMat.onBeforeCompile = function (shader) {
+      shader.uniforms.uWakeScroll = wakeUniforms.uWakeScroll;
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <common>',
+        '#include <common>\nuniform float uWakeScroll;'
+      );
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        'float wPhA = fract( vUv.y * 1.15 - uWakeScroll );\n' +
+          'float wPhB = fract( wPhA + 0.5 );\n' +
+          'float wBlend = sin( wPhA * 3.14159265 );\n' +
+          'wBlend = wBlend * wBlend;\n' +
+          'vec4 texA = texture2D( map, vec2( vUv.x, 0.08 + wPhA * 0.78 ) );\n' +
+          'vec4 texB = texture2D( map, vec2( vUv.x, 0.08 + wPhB * 0.78 ) );\n' +
+          'vec4 sampledDiffuseColor = mix( texB, texA, wBlend );\n' +
+          'float bowEnv = smoothstep( 0.0, 0.09, vUv.y ) * pow( max( 0.0, 1.0 - vUv.y ), 0.85 );\n' +
+          'sampledDiffuseColor.a *= bowEnv;\n' +
+          'diffuseColor *= sampledDiffuseColor;'
+      );
+    };
+
+    var pierWakesInst = new THREE.InstancedMesh(kelvinWakeGeo, wakeMat, 32);
     pierWakesInst.frustumCulled = false;
     var pierWakeAnchors = [];
-    for (var pwi = 0; pwi < 20; pwi++) {
-      pierWakeAnchors.push({ x: 0, z: -999, active: false, radiusScale: 1.0 });
+    var staticWakeRocks = [];
+    for (var pwi = 0; pwi < 32; pwi++) {
+      pierWakeAnchors.push({ x: 0, z: -999, active: false, radiusScale: 1.0, yaw: 0 });
     }
     scene.add(pierWakesInst);
 
     // -----------------------------------------------------------------------
-    // 5-2-3. 左右の有機的ハイトフィールド川岸地形・自然石積み護岸148個・水際アシ群160株
+    // 3-4-3 & 3-6. 左右の有機的ハイトフィールド川岸地形＆3階層粒度の野面積み護岸（計212個）
     // -----------------------------------------------------------------------
     function buildRiverbankMesh(sideSign) {
-      var geo = new THREE.PlaneGeometry(42, 96, 36, 84);
+      var geo = new THREE.PlaneGeometry(46, 112, 42, 112);
       geo.rotateX(-Math.PI * 0.5);
-      geo.translate(sideSign * 26.3, 0, 16);
+      geo.translate(sideSign * 28.3, 0, 38);
 
       var pos = geo.attributes.position;
       var uvs = new Float32Array(pos.count * 2);
       var cols = new Float32Array(pos.count * 3);
 
-      var colWetEdge = new THREE.Color(0x3a4736);
-      var colTerraceMoss = new THREE.Color(0xb8c2a6);
-      var colStonePath = new THREE.Color(0x9a8f82);
-      var colForestSlope = new THREE.Color(0x7c9674);
+      var colWetEdge = new THREE.Color(0x2a3627);
+      var colTerraceMoss = new THREE.Color(0xacb898);
+      var colStonePath = new THREE.Color(0x908578);
+      var colForestSlope = new THREE.Color(0x66825f);
 
       for (var i = 0; i < pos.count; i++) {
-        var x = pos.getX(i);
+        var lx = pos.getX(i);
         var z = pos.getZ(i);
-        var y = terrainHeightAt(x, z);
+        var wx = lx + upstreamBendX(z);
+        var y = terrainHeightAt(wx, z);
+        pos.setX(i, wx);
         pos.setY(i, y);
 
-        // 4.2m 周期で正規化UV設定（リピート潰れ完全解消）
-        uvs[i * 2] = x / 4.2;
+        uvs[i * 2] = wx / 4.2;
         uvs[i * 2 + 1] = z / 4.2;
 
-        var ax = Math.abs(x);
+        var ax = Math.abs(lx);
         if (y < -0.02 || ax < 6.0) {
-          var wetT = smooth01((y + 0.45) / 0.5);
+          var wetT = smooth01((y + 0.55) / 0.58);
           tmpColor.copy(colWetEdge).lerp(colTerraceMoss, wetT * 0.85);
         } else {
           var hillT = smooth01((ax - 9.8) / 18.0);
           tmpColor.copy(colTerraceMoss).lerp(colForestSlope, hillT);
-          // 橋詰アプローチから屋台・工房へ続く踏み分け小道トーン
-          var pathDist = Math.abs(ax - 7.1) + Math.max(0, -1.5 - z) * 0.8 + Math.max(0, z - 12.2) * 0.45;
-          var pathT = smooth01(1 - pathDist / 1.45) * 0.55;
+          var pathDist =
+            Math.abs(ax - 7.1) + Math.max(0, -1.5 - z) * 0.8 + Math.max(0, z - 12.2) * 0.16;
+          var pathT = smooth01(1 - pathDist / 1.45) * 0.52;
           if (pathT > 0.01) {
             tmpColor.lerp(colStonePath, pathT);
           }
@@ -1349,108 +2137,171 @@
       return mesh;
     }
 
-    var bankRightScreen = buildRiverbankMesh(-1);
-    var bankLeftScreen = buildRiverbankMesh(1);
-    scene.add(bankRightScreen, bankLeftScreen);
+    scene.add(buildRiverbankMesh(-1), buildRiverbankMesh(1));
 
-    // 自然石積み護岸 InstancedMesh（148個：2種類の変形自然河原岩×74個、蛇行水際2段噛み合わせ積み）
-    var boulderGeoA = GeoBuilders.createNaturalBoulderGeo(0.46, 2, 1.3);
-    var boulderGeoB = GeoBuilders.createNaturalBoulderGeo(0.44, 2, 4.7);
-    var embMatA = MATS.canalStoneWallMat.clone();
-    embMatA.color.setHex(0xffffff);
-    var embMatB = MATS.canalStoneWallMat.clone();
-    embMatB.color.setHex(0xffffff);
-    var embankmentInstA = new THREE.InstancedMesh(boulderGeoA, embMatA, 74);
-    var embankmentInstB = new THREE.InstancedMesh(boulderGeoB, embMatB, 74);
-    embankmentInstA.castShadow = true;
-    embankmentInstA.receiveShadow = true;
-    embankmentInstB.castShadow = true;
-    embankmentInstB.receiveShadow = true;
+    // 3-4-3. 3階層粒度の自然石積み護岸（大据え石 0.72m×36個、中噛み石 0.42m×96個、水際小ぐり石 0.20m×80個＝計212個）
+    var rockGeoLarge = GeoBuilders.createNaturalBoulderGeo(0.72, 2, 1.3);
+    var rockGeoMed = GeoBuilders.createNaturalBoulderGeo(0.42, 1, 4.7);
+    var rockGeoSmall = GeoBuilders.createNaturalBoulderGeo(0.20, 1, 8.1);
 
-    for (var eri = 0; eri < 148; eri++) {
-      var eSide = eri < 74 ? -1 : 1;
-      var localIdx = eri % 74;
-      var isUpperTier = localIdx >= 37;
-      var slotIdx = localIdx % 37;
-      var ez = -11.5 + slotIdx * 1.48 + (isUpperTier ? 0.72 : 0) + (detRand(eri * 3 + 1) - 0.5) * 0.25;
-      var meanderE = bankMeanderOffset(eSide, ez);
-      var ex =
-        eSide *
-        ((isUpperTier ? 5.66 : 5.36) + meanderE + (detRand(eri * 3 + 2) - 0.5) * 0.14);
-      var ey = isUpperTier
-        ? -0.24 + (detRand(eri * 3 + 3) - 0.5) * 0.08
-        : -0.66 + (detRand(eri * 3 + 4) - 0.5) * 0.07;
+    var embMatLarge = MATS.canalStoneWallMat.clone();
+    embMatLarge.color.setHex(0xffffff);
+    var embMatMed = MATS.canalStoneWallMat.clone();
+    embMatMed.color.setHex(0xffffff);
+    var embMatSmall = MATS.wetWaterlineStoneMat.clone();
+    embMatSmall.color.setHex(0xffffff);
 
-      var sxE = 0.72 + detRand(eri * 5 + 1) * 0.68;
-      var syE = 0.65 + detRand(eri * 5 + 2) * 0.52;
-      var szE = 0.78 + detRand(eri * 5 + 3) * 0.65;
+    var embLargeInst = new THREE.InstancedMesh(rockGeoLarge, embMatLarge, 36);
+    var embMedInst = new THREE.InstancedMesh(rockGeoMed, embMatMed, 96);
+    var embSmallInst = new THREE.InstancedMesh(rockGeoSmall, embMatSmall, 80);
+    embLargeInst.castShadow = true;
+    embLargeInst.receiveShadow = true;
+    embMedInst.castShadow = true;
+    embMedInst.receiveShadow = true;
+    embSmallInst.receiveShadow = true;
 
-      dummy.position.set(ex, ey, ez);
+    // 橋台脇や川岸張り出し部に大据え石36個を粗密配置
+    var largeAnchorZBase = [
+      -10.2, -5.8, -1.8, 0.4, 3.8, 8.4, 11.8, 15.6, 19.8, 24.4, 28.2, 32.8, 37.6, 41.8, 44.6, 49.5,
+      54.2, 59.0
+    ];
+    for (var eli = 0; eli < 36; eli++) {
+      var lSide = eli < 18 ? -1 : 1;
+      var slotL = eli % 18;
+      var lz = largeAnchorZBase[slotL] + (detRand(eli * 5 + 1) - 0.5) * 1.15;
+      var lMeander = bankMeanderOffset(lSide, lz);
+      var lLocalX = lSide * (5.52 + lMeander + (detRand(eli * 5 + 2) - 0.5) * 0.22);
+      var lxW = lLocalX + upstreamBendX(lz);
+      var lyW = -0.46 + (detRand(eli * 5 + 3) - 0.5) * 0.16;
+
+      dummy.position.set(lxW, lyW, lz);
       dummy.rotation.set(
-        (detRand(eri * 5 + 4) - 0.5) * 0.35,
-        detRand(eri * 5 + 5) * Math.PI * 2,
-        (detRand(eri * 5 + 6) - 0.5) * 0.35
+        (detRand(eli * 5 + 4) - 0.5) * 0.28,
+        detRand(eli * 5 + 5) * Math.PI * 2,
+        (detRand(eli * 5 + 6) - 0.5) * 0.28
       );
-      dummy.scale.set(sxE, syE, szE);
+      dummy.scale.set(
+        0.85 + detRand(eli * 3 + 1) * 0.36,
+        0.78 + detRand(eli * 3 + 2) * 0.32,
+        0.88 + detRand(eli * 3 + 3) * 0.40
+      );
       dummy.updateMatrix();
+      embLargeInst.setMatrixAt(eli, dummy.matrix);
 
-      if (isUpperTier) {
-        var dryMix = detRand(eri + 301);
-        tmpColor.setRGB(
-          0.56 + dryMix * 0.22,
-          0.58 + dryMix * 0.2,
-          0.52 + dryMix * 0.18
-        );
-      } else {
-        // 水面に半分浸かる濡れた暗色岩
-        var wetMix = detRand(eri + 401);
-        tmpColor.setRGB(
-          0.26 + wetMix * 0.12,
-          0.29 + wetMix * 0.13,
-          0.27 + wetMix * 0.11
-        );
-      }
-
-      var targetInst = eri % 2 === 0 ? embankmentInstA : embankmentInstB;
-      var subIdx = (eri / 2) | 0;
-      targetInst.setMatrixAt(subIdx, dummy.matrix);
-      targetInst.setColorAt(subIdx, tmpColor);
+      var lTone = 0.46 + detRand(eli + 301) * 0.24;
+      tmpColor.setRGB(lTone * 0.98, lTone * 1.0, lTone * 0.92);
+      embLargeInst.setColorAt(eli, tmpColor);
     }
-    embankmentInstA.instanceMatrix.needsUpdate = true;
-    embankmentInstB.instanceMatrix.needsUpdate = true;
-    if (embankmentInstA.instanceColor) embankmentInstA.instanceColor.needsUpdate = true;
-    if (embankmentInstB.instanceColor) embankmentInstB.instanceColor.needsUpdate = true;
-    scene.add(embankmentInstA, embankmentInstB);
 
-    // 水際のアシ・菖蒲・川草群落 InstancedMesh（160株：粗密のある群生クラスタ）
+    // 大石の間を噛み合わせる中石96個（上段・下段非均等ピッチ）
+    for (var emi = 0; emi < 96; emi++) {
+      var mSide = emi < 48 ? -1 : 1;
+      var mIdx = emi % 48;
+      var mUpper = mIdx % 2 === 0;
+      var mProg = mIdx / 48;
+      var mz =
+        -11.5 +
+        mProg * 73.0 +
+        Math.sin(mIdx * 1.7) * 0.55 +
+        (detRand(emi * 4 + 1) - 0.5) * 0.45;
+      var mMeander = bankMeanderOffset(mSide, mz);
+      var mLocalX =
+        mSide *
+        ((mUpper ? 5.68 : 5.36) + mMeander + (detRand(emi * 4 + 2) - 0.5) * 0.20);
+      var mxW = mLocalX + upstreamBendX(mz);
+      var myW = mUpper
+        ? -0.22 + (detRand(emi * 4 + 3) - 0.5) * 0.12
+        : -0.62 + (detRand(emi * 4 + 3) - 0.5) * 0.10;
+
+      dummy.position.set(mxW, myW, mz);
+      dummy.rotation.set(
+        (detRand(emi * 6 + 1) - 0.5) * 0.36,
+        detRand(emi * 6 + 2) * Math.PI * 2,
+        (detRand(emi * 6 + 3) - 0.5) * 0.36
+      );
+      dummy.scale.set(
+        0.78 + detRand(emi * 6 + 4) * 0.52,
+        0.72 + detRand(emi * 6 + 5) * 0.44,
+        0.82 + detRand(emi * 6 + 6) * 0.56
+      );
+      dummy.updateMatrix();
+      embMedInst.setMatrixAt(emi, dummy.matrix);
+
+      if (mUpper) {
+        var dMix = detRand(emi + 401);
+        tmpColor.setRGB(0.54 + dMix * 0.22, 0.56 + dMix * 0.20, 0.50 + dMix * 0.18);
+      } else {
+        // 水面下の濡れ黒光り（明度 0.18〜0.26）
+        var wMix = detRand(emi + 501);
+        var wLum = 0.18 + wMix * 0.08;
+        tmpColor.setRGB(wLum * 0.96, wLum * 1.04, wLum * 1.0);
+      }
+      embMedInst.setColorAt(emi, tmpColor);
+    }
+
+    // 水際の隙間を埋める濡れ黒光り小ぐり石80個
+    for (var esi = 0; esi < 80; esi++) {
+      var sSide = esi < 40 ? -1 : 1;
+      var sIdx = esi % 40;
+      var sz = -10.8 + (sIdx / 40) * 68.0 + (detRand(esi * 5 + 1) - 0.5) * 0.95;
+      var sMeander = bankMeanderOffset(sSide, sz);
+      var sLocalX = sSide * (5.16 + sMeander + (detRand(esi * 5 + 2) - 0.5) * 0.32);
+      var sxW = sLocalX + upstreamBendX(sz);
+      var syW = -0.71 + (detRand(esi * 5 + 3) - 0.5) * 0.12;
+
+      dummy.position.set(sxW, syW, sz);
+      dummy.rotation.set(
+        detRand(esi * 5 + 4) * 0.5,
+        detRand(esi * 5 + 5) * Math.PI * 2,
+        detRand(esi * 3 + 2) * 0.5
+      );
+      var ss = 0.78 + detRand(esi + 601) * 0.65;
+      dummy.scale.set(ss * 1.15, ss * 0.75, ss);
+      dummy.updateMatrix();
+      embSmallInst.setMatrixAt(esi, dummy.matrix);
+
+      var sLum = 0.62 + detRand(esi + 701) * 0.28; // wetWaterlineStoneMat(#2c342f) 乗算で明度0.18〜0.25へ
+      tmpColor.setRGB(sLum, sLum * 1.04, sLum);
+      embSmallInst.setColorAt(esi, tmpColor);
+    }
+
+    embLargeInst.instanceMatrix.needsUpdate = true;
+    embMedInst.instanceMatrix.needsUpdate = true;
+    embSmallInst.instanceMatrix.needsUpdate = true;
+    if (embLargeInst.instanceColor) embLargeInst.instanceColor.needsUpdate = true;
+    if (embMedInst.instanceColor) embMedInst.instanceColor.needsUpdate = true;
+    if (embSmallInst.instanceColor) embSmallInst.instanceColor.needsUpdate = true;
+    scene.add(embLargeInst, embMedInst, embSmallInst);
+
+    // 水際のアシ・菖蒲群落 InstancedMesh（160株：専用平行脈ブレードマテリアル reedBladeMat）
     var reedClumpGeo = GeoBuilders.createReedClumpGeo();
-    var reedMat = MATS.treeFoliageMossMat.clone();
+    var reedMat = MATS.reedBladeMat.clone();
     reedMat.color.setHex(0xffffff);
     var watersideReedsInst = new THREE.InstancedMesh(reedClumpGeo, reedMat, 160);
     watersideReedsInst.castShadow = true;
     watersideReedsInst.receiveShadow = true;
 
-    // 自然な粗密を作る群生パッチ中心リスト
     var reedPatches = [
-      { side: 1, z: -2.2 },
-      { side: -1, z: -1.8 },
+      { side: 1, z: -1.4 },
+      { side: -1, z: -1.2 },
       { side: 1, z: 3.4 },
       { side: -1, z: 7.2 },
       { side: 1, z: 12.8 },
       { side: -1, z: 15.6 },
       { side: 1, z: 20.4 },
       { side: -1, z: 23.8 },
-      { side: 1, z: 29.5 },
-      { side: -1, z: 31.5 }
+      { side: 1, z: 30.5 },
+      { side: -1, z: 35.5 }
     ];
 
     for (var rdi = 0; rdi < 160; rdi++) {
       var patch = reedPatches[rdi % reedPatches.length];
-      var rz = patch.z + (detRand(rdi * 4 + 1) - 0.5) * 3.8;
+      var rz = patch.z + (detRand(rdi * 4 + 1) - 0.5) * 3.6;
       var rMeander = bankMeanderOffset(patch.side, rz);
-      var rx = patch.side * (5.12 + rMeander + detRand(rdi * 4 + 2) * 0.96);
+      var rLocalX = patch.side * (5.08 + rMeander + detRand(rdi * 4 + 2) * 0.88);
+      var rx = rLocalX + upstreamBendX(rz);
       var ry = Math.max(-0.78, terrainHeightAt(rx, rz) - 0.04);
-      var rScale = 0.72 + detRand(rdi * 4 + 3) * 0.68;
+      var rScale = 0.74 + detRand(rdi * 4 + 3) * 0.66;
 
       dummy.position.set(rx, ry, rz);
       dummy.rotation.set(0, detRand(rdi * 4 + 4) * Math.PI * 2, (detRand(rdi + 9) - 0.5) * 0.14);
@@ -1459,440 +2310,693 @@
       watersideReedsInst.setMatrixAt(rdi, dummy.matrix);
 
       var gTint = detRand(rdi + 501);
-      tmpColor.setRGB(
-        0.22 + gTint * 0.2,
-        0.42 + gTint * 0.24,
-        0.19 + gTint * 0.12
-      );
+      tmpColor.setRGB(0.24 + gTint * 0.20, 0.44 + gTint * 0.24, 0.18 + gTint * 0.12);
       watersideReedsInst.setColorAt(rdi, tmpColor);
     }
     watersideReedsInst.instanceMatrix.needsUpdate = true;
     if (watersideReedsInst.instanceColor) watersideReedsInst.instanceColor.needsUpdate = true;
     scene.add(watersideReedsInst);
 
-    // 5-5-3. 前景フレーミング：手前両岸の自然巨石（初期カメラ視点の左右下隅を締める）
-    var fgRockCoords = [
-      { x: 7.25, z: -2.55, s: 1.45 },
-      { x: 8.15, z: -1.65, s: 1.05 },
-      { x: -7.35, z: -2.45, s: 1.4 },
-      { x: -8.2, z: -1.55, s: 1.02 }
+    // -----------------------------------------------------------------------
+    // 3-6-1. 実カメラ画角（(0, 5.1, -6.4) → (0, 0.65, 5.4)）の左右下隅に確実に映る前景レイヤー
+    // 中央のあみだ盤面操作エリア（|x| <= 3.3m）と視線・レイキャストは1ミリも遮らない
+    // -----------------------------------------------------------------------
+    var foregroundGroup = new THREE.Group();
+    scene.add(foregroundGroup);
+
+    // 【画面左下隅（+X左岸水際：x = +3.65〜+4.55m, z = -1.15〜+0.2m）】自然石段・苔岩3個＋アシ穂群＋竹竿吊り小丸提灯
+    var fgLeftRocks = [
+      { x: 3.92, y: -0.44, z: -1.05, sx: 1.08, sy: 0.72, sz: 0.92, rot: 0.4 },
+      { x: 4.48, y: -0.18, z: -0.78, sx: 1.25, sy: 0.88, sz: 1.08, rot: 1.5 },
+      { x: 3.74, y: -0.58, z: -0.32, sx: 0.82, sy: 0.62, sz: 0.78, rot: 2.3 }
     ];
-    for (var fri = 0; fri < fgRockCoords.length; fri++) {
-      var frc = fgRockCoords[fri];
-      var fgRock = new THREE.Mesh(
-        fri % 2 === 0 ? boulderGeoA : boulderGeoB,
+    for (var flr = 0; flr < fgLeftRocks.length; flr++) {
+      var lrSpec = fgLeftRocks[flr];
+      var lrMesh = new THREE.Mesh(
+        flr % 2 === 0 ? rockGeoLarge : rockGeoMed,
         MATS.canalStoneWallMat
       );
-      var fry = terrainHeightAt(frc.x, frc.z);
-      fgRock.position.set(frc.x, fry + 0.18, frc.z);
-      fgRock.scale.set(frc.s * 1.25, frc.s * 0.85, frc.s);
-      fgRock.rotation.y = fri * 1.3;
-      fgRock.castShadow = true;
-      fgRock.receiveShadow = true;
-      scene.add(fgRock);
+      lrMesh.position.set(lrSpec.x, lrSpec.y, lrSpec.z);
+      lrMesh.scale.set(lrSpec.sx, lrSpec.sy, lrSpec.sz);
+      lrMesh.rotation.y = lrSpec.rot;
+      lrMesh.castShadow = true;
+      lrMesh.receiveShadow = true;
+      foregroundGroup.add(lrMesh);
+    }
+    staticWakeRocks.push({ x: 3.72, z: -0.22, scale: 0.72, yaw: 0 });
 
-      var fgRockAo = GeoBuilders.createContactAO(MATS, frc.s * 0.72, frc.s * 0.62);
-      fgRockAo.position.set(frc.x, fry + 0.02, frc.z);
-      scene.add(fgRockAo);
+    // 左下前景のアシ穂クラスタ
+    for (var flReed = 0; flReed < 5; flReed++) {
+      var fgReedM = new THREE.Mesh(reedClumpGeo, MATS.reedBladeMat);
+      fgReedM.position.set(3.85 + flReed * 0.16, -0.52 + (flReed % 2) * 0.12, -0.95 + flReed * 0.24);
+      fgReedM.scale.setScalar(1.08 + (flReed % 3) * 0.16);
+      fgReedM.rotation.y = flReed * 1.1;
+      fgReedM.castShadow = true;
+      foregroundGroup.add(fgReedM);
     }
 
+    // 竹竿に吊るした前景小丸提灯1基（x ≈ +3.65m, y ≈ +1.08m, z = -0.68m で左下隅を暖かくフレーミング）
+    var bambooPoleCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(4.52, -0.15, -0.82),
+      new THREE.Vector3(4.12, 0.68, -0.74),
+      new THREE.Vector3(3.66, 1.32, -0.66)
+    ]);
+    var bambooPole = new THREE.Mesh(
+      GeoBuilders.createTaperedCurveTubeGeo(bambooPoleCurve, 12, 8, 0.036, 0.018, false),
+      MATS.architecturalHinokiMat
+    );
+    bambooPole.castShadow = true;
+    foregroundGroup.add(bambooPole);
+
+    var fgLanternHolder = new THREE.Group();
+    fgLanternHolder.position.set(3.67, 0.96, -0.66);
+    var fgChochinPts = [];
+    for (var fci = 0; fci <= 14; fci++) {
+      var fct = fci / 14;
+      fgChochinPts.push(new THREE.Vector2(0.04 + Math.sin(fct * Math.PI) * 0.125, fct * 0.30));
+    }
+    var fgChochinBody = new THREE.Mesh(
+      new THREE.LatheGeometry(fgChochinPts, 18),
+      MATS.washiLanternLitMat
+    );
+    var fgCapB = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.065, 0.058, 0.035, 14),
+      MATS.blackLacquerPlateMat
+    );
+    var fgCapT = fgCapB.clone();
+    fgCapT.position.y = 0.30;
+    var fgCord = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.008, 0.008, 0.10, 6),
+      MATS.brassGoldMetalMat
+    );
+    fgCord.position.y = 0.35;
+    fgLanternHolder.add(fgChochinBody, fgCapB, fgCapT, fgCord);
+    foregroundGroup.add(fgLanternHolder);
+
+    // 【画面右下隅（-X右岸水際：x = -3.68〜-4.55m, z = -0.95〜+0.25m）】水際石組＋係留木杭2本ともやい綱
+    var fgRightRocks = [
+      { x: -3.96, y: -0.46, z: -0.94, sx: 1.12, sy: 0.74, sz: 0.94, rot: 0.9 },
+      { x: -4.52, y: -0.20, z: -0.66, sx: 1.22, sy: 0.85, sz: 1.04, rot: 2.1 },
+      { x: -3.76, y: -0.60, z: -0.18, sx: 0.78, sy: 0.58, sz: 0.76, rot: 0.3 }
+    ];
+    for (var frr = 0; frr < fgRightRocks.length; frr++) {
+      var rrSpec = fgRightRocks[frr];
+      var rrMesh = new THREE.Mesh(
+        frr % 2 === 0 ? rockGeoLarge : rockGeoMed,
+        MATS.canalStoneWallMat
+      );
+      rrMesh.position.set(rrSpec.x, rrSpec.y, rrSpec.z);
+      rrMesh.scale.set(rrSpec.sx, rrSpec.sy, rrSpec.sz);
+      rrMesh.rotation.y = rrSpec.rot;
+      rrMesh.castShadow = true;
+      rrMesh.receiveShadow = true;
+      foregroundGroup.add(rrMesh);
+    }
+    staticWakeRocks.push({ x: -3.74, z: -0.08, scale: 0.72, yaw: 0 });
+
+    // 係留木杭（2本）と垂れ下がる麻のもやい綱
+    var mooringPosts = [
+      { x: -3.74, y: 0.16, z: -0.72, h: 1.22, tiltZ: -0.08 },
+      { x: -4.28, y: 0.12, z: 0.12, h: 1.08, tiltZ: -0.05 }
+    ];
+    for (var mpi = 0; mpi < mooringPosts.length; mpi++) {
+      var mp = mooringPosts[mpi];
+      var postMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.072, 0.092, mp.h, 10),
+        MATS.boardDeckWalnutMat
+      );
+      postMesh.position.set(mp.x, mp.y, mp.z);
+      postMesh.rotation.z = mp.tiltZ;
+      postMesh.castShadow = true;
+      postMesh.receiveShadow = true;
+      foregroundGroup.add(postMesh);
+
+      // 木杭上部に3重に巻かれた麻綱コイル
+      for (var rc = 0; rc < 3; rc++) {
+        var coil = new THREE.Mesh(
+          new THREE.TorusGeometry(0.082, 0.018, 8, 16),
+          MATS.architecturalHinokiMat
+        );
+        coil.rotation.x = Math.PI * 0.5;
+        coil.position.set(mp.x - mp.tiltZ * 0.35, mp.y + mp.h * 0.32 + rc * 0.032, mp.z);
+        foregroundGroup.add(coil);
+      }
+    }
+    var mooringRopeCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-3.72, 0.56, -0.72),
+      new THREE.Vector3(-3.98, 0.24, -0.30),
+      new THREE.Vector3(-4.26, 0.48, 0.12),
+      new THREE.Vector3(-3.92, -0.18, 0.38),
+      new THREE.Vector3(-3.66, -0.68, 0.55)
+    ]);
+    var mooringRope = new THREE.Mesh(
+      new THREE.TubeGeometry(mooringRopeCurve, 24, 0.020, 8, false),
+      MATS.architecturalHinokiMat
+    );
+    mooringRope.castShadow = true;
+    foregroundGroup.add(mooringRope);
+
     // -----------------------------------------------------------------------
-    // 5-5-1. 3樹種（しだれ柳8本・広葉樹22本・針葉樹16本＝計46本）＋低木68株
+    // 3-3. 4樹種の骨格・シルエット・枝透けの完全差別化（柳8本・モミジ8本・ケヤキ14本・杉32本＝計62本）
     // -----------------------------------------------------------------------
     var treeGroundAoMat = MATS.contactAoShadowMat.clone();
     var treeGroundAoInst = new THREE.InstancedMesh(
-      new THREE.PlaneGeometry(2.6, 2.6),
+      new THREE.PlaneGeometry(2.8, 2.8),
       treeGroundAoMat,
-      46
+      62
     );
     var aoTreeCounter = 0;
 
-    // 樹種1：水辺のしだれ柳（8本、屋台・組木架台の前後を優雅に縁取る水辺配置）
+    function registerTreeAO(tx, ty, tz, radScale) {
+      if (aoTreeCounter >= 62) return;
+      dummy.position.set(tx, ty + 0.022, tz);
+      dummy.rotation.set(-Math.PI * 0.5, 0, 0);
+      dummy.scale.set(radScale, radScale, 1);
+      dummy.updateMatrix();
+      treeGroundAoInst.setMatrixAt(aoTreeCounter++, dummy.matrix);
+    }
+
+    // 【1】水辺のしだれ柳（8本、3バリアント、交差曲面柳簾カード 8×30 = 240房、1本目は左上隅前景 x=+5.1, z=0.4）
     var willowSpecs = [
-      { x: 7.4, z: 3.2, lean: -1, s: 1.02 },
-      { x: 8.6, z: 16.2, lean: -1, s: 1.12 },
-      { x: 7.8, z: 22.8, lean: -1, s: 0.98 },
-      { x: 8.4, z: 28.4, lean: -1, s: 1.08 },
-      { x: -8.1, z: 15.6, lean: 1, s: 1.08 },
-      { x: -7.5, z: 21.4, lean: 1, s: 0.96 },
-      { x: -8.4, z: 26.8, lean: 1, s: 1.14 },
-      { x: -7.6, z: -2.2, lean: 1, s: 0.92 }
+      { lx: 5.25, z: 0.4, lean: -1, s: 1.06, variant: 0, isFgCorner: true },
+      { lx: 7.4, z: 4.2, lean: -1, s: 1.02, variant: 1, isFgCorner: false },
+      { lx: 8.5, z: 16.2, lean: -1, s: 1.12, variant: 2, isFgCorner: false },
+      { lx: 7.7, z: 23.2, lean: -1, s: 0.98, variant: 0, isFgCorner: false },
+      { lx: 8.2, z: 29.5, lean: -1, s: 1.08, variant: 1, isFgCorner: false },
+      { lx: -8.0, z: 15.6, lean: 1, s: 1.08, variant: 2, isFgCorner: false },
+      { lx: -7.5, z: 21.8, lean: 1, s: 0.96, variant: 0, isFgCorner: false },
+      { lx: -8.3, z: 27.6, lean: 1, s: 1.12, variant: 1, isFgCorner: false }
     ];
 
-    var willowTrunkMat = MATS.treeTrunkBarkMat.clone();
-    willowTrunkMat.color.setHex(0x8c735a);
-
-    // 柳の垂れ下がる細長い紡錘葉房ジオメトリ（8本×8房＝64インスタンス）
-    var willowFrondGeo = new THREE.SphereGeometry(0.36, 12, 14);
-    var wfp = willowFrondGeo.attributes.position;
-    for (var wfi = 0; wfi < wfp.count; wfi++) {
-      var wx0 = wfp.getX(wfi);
-      var wy0 = wfp.getY(wfi);
-      var wz0 = wfp.getZ(wfi);
-      var normY = (wy0 + 0.36) / 0.72; // 0=下端, 1=上端
-      var spindle = Math.sin(Math.pow(normY, 0.75) * Math.PI) * 1.05 + 0.08;
-      var flutter = 0.08 * Math.sin(normY * 7.0);
-      wfp.setXYZ(wfi, wx0 * spindle + flutter, (normY - 0.85) * 2.15, wz0 * spindle);
-    }
-    willowFrondGeo.computeVertexNormals();
-
-    var willowFoliageMat = MATS.treeFoliageMossMat.clone();
-    willowFoliageMat.color.setHex(0xffffff);
-    var willowFoliageInst = new THREE.InstancedMesh(willowFrondGeo, willowFoliageMat, 64);
-    willowFoliageInst.castShadow = true;
-    willowFoliageInst.receiveShadow = true;
+    var willowCurtainCardGeo = GeoBuilders.createWillowCurtainCardGeo();
+    var willowCurtainInstMat = MATS.willowCurtainMat.clone();
+    var willowCurtainInst = new THREE.InstancedMesh(
+      willowCurtainCardGeo,
+      willowCurtainInstMat,
+      240
+    );
+    willowCurtainInst.castShadow = true;
+    willowCurtainInst.receiveShadow = true;
+    var willowCurtainAnchors = [];
 
     for (var wi = 0; wi < willowSpecs.length; wi++) {
       var ws = willowSpecs[wi];
-      var wyBase = terrainHeightAt(ws.x, ws.z);
+      var wxTree = ws.lx + upstreamBendX(ws.z);
+      var wyBase = terrainHeightAt(wxTree, ws.z);
+      var vOff = (ws.variant - 1) * 0.22;
+
       var wGrp = new THREE.Group();
-      wGrp.position.set(ws.x, wyBase - 0.08, ws.z);
+      wGrp.position.set(wxTree, wyBase - 0.08, ws.z);
 
-      var trunkCurve = new THREE.CatmullRomCurve3([
+      var leanReach = ws.isFgCorner ? 1.15 : 1.05 + ws.variant * 0.14;
+      var trunkH = (ws.isFgCorner ? 3.55 : 2.95 + (ws.variant % 2) * 0.28) * ws.s;
+      var wTrunkCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(0, 0, 0),
-        new THREE.Vector3(ws.lean * 0.32 * ws.s, 1.15 * ws.s, 0.08),
-        new THREE.Vector3(ws.lean * 0.78 * ws.s, 2.35 * ws.s, -0.06),
-        new THREE.Vector3(ws.lean * 1.08 * ws.s, 3.05 * ws.s, 0.1)
+        new THREE.Vector3(ws.lean * 0.34 * ws.s, trunkH * 0.38, vOff * 0.4),
+        new THREE.Vector3(ws.lean * 0.82 * leanReach * ws.s, trunkH * 0.78, -vOff * 0.3),
+        new THREE.Vector3(ws.lean * 1.08 * leanReach * ws.s, trunkH, vOff * 0.5)
       ]);
-      var wTrunk = new THREE.Mesh(
-        new THREE.TubeGeometry(trunkCurve, 16, 0.17 * ws.s, 10, false),
-        willowTrunkMat
+      var wTrunkMesh = new THREE.Mesh(
+        GeoBuilders.createTaperedCurveTubeGeo(wTrunkCurve, 20, 10, 0.25 * ws.s, 0.08 * ws.s, true),
+        MATS.keyakiBarkMat
       );
-      wTrunk.castShadow = true;
-      wGrp.add(wTrunk);
+      wTrunkMesh.castShadow = true;
+      wTrunkMesh.receiveShadow = true;
+      wGrp.add(wTrunkMesh);
 
-      var branchTips = [
-        new THREE.Vector3(ws.lean * 1.65 * ws.s, 3.35 * ws.s, -0.65 * ws.s),
-        new THREE.Vector3(ws.lean * 1.82 * ws.s, 3.45 * ws.s, 0.55 * ws.s),
-        new THREE.Vector3(ws.lean * 0.55 * ws.s, 3.5 * ws.s, 0.75 * ws.s)
-      ];
-      for (var wb = 0; wb < 3; wb++) {
-        var bCurve = new THREE.CatmullRomCurve3([
-          new THREE.Vector3(ws.lean * 0.72 * ws.s, 2.25 * ws.s, 0),
-          branchTips[wb].clone().lerp(new THREE.Vector3(ws.lean * 0.9, 3.1, 0), 0.4),
-          branchTips[wb]
-        ]);
+      // 上方へ弓なりに伸びて先端が垂れる主枝6本（14×7分割）＋1枝あたり5房＝30房の柳簾カード配置
+      for (var wb = 0; wb < 6; wb++) {
+        var bAz = (wb / 6) * Math.PI * 2 + ws.variant * 0.65;
+        // 前景左上柳はカメラ画角左上隅（x=+3.85〜+4.8m, y=2.6〜4.6m）へ枝先が覗きつつ盤面(|x|<=3.3)には絶対入らないよう制御
+        var bRad = (ws.isFgCorner ? 0.82 : 1.15 + (wb % 2) * 0.32) * ws.s;
+        var startPt = wTrunkCurve.getPoint(0.76 + (wb % 3) * 0.09);
+        var midPt = new THREE.Vector3(
+          startPt.x + Math.cos(bAz) * bRad * 0.58 + ws.lean * 0.24 * ws.s,
+          startPt.y + (0.32 + (wb % 2) * 0.16) * ws.s,
+          startPt.z + Math.sin(bAz) * bRad * 0.58
+        );
+        var tipPt = new THREE.Vector3(
+          startPt.x + Math.cos(bAz) * bRad + ws.lean * 0.32 * ws.s,
+          startPt.y + (0.05 + (wb % 3) * 0.10) * ws.s,
+          startPt.z + Math.sin(bAz) * bRad
+        );
+        if (ws.isFgCorner) {
+          midPt.x = Math.max(3.92 - wxTree, midPt.x);
+          tipPt.x = Math.max(3.86 - wxTree, tipPt.x);
+          midPt.y += 0.55;
+          tipPt.y += 0.62;
+        }
+
+        var bCurve = new THREE.CatmullRomCurve3([startPt, midPt, tipPt]);
         var brMesh = new THREE.Mesh(
-          new THREE.TubeGeometry(bCurve, 10, 0.085 * ws.s, 8, false),
-          willowTrunkMat
+          GeoBuilders.createTaperedCurveTubeGeo(bCurve, 14, 7, 0.076 * ws.s, 0.022 * ws.s, false),
+          MATS.keyakiBarkMat
         );
         brMesh.castShadow = true;
         wGrp.add(brMesh);
-      }
-      scene.add(wGrp);
 
-      dummy.position.set(ws.x, wyBase + 0.025, ws.z);
-      dummy.rotation.set(-Math.PI * 0.5, 0, 0);
-      dummy.scale.set(ws.s * 1.15, ws.s * 1.15, 1);
-      dummy.updateMatrix();
-      treeGroundAoInst.setMatrixAt(aoTreeCounter++, dummy.matrix);
+        for (var cf = 0; cf < 5; cf++) {
+          var ctFrac = 0.08 + (cf / 4) * 0.88;
+          var attachLocal = bCurve.getPoint(ctFrac);
+          var worldX = wxTree + attachLocal.x;
+          var worldY = wyBase - 0.08 + attachLocal.y;
+          var worldZ = ws.z + attachLocal.z;
+          if (ws.isFgCorner && worldX < 3.85) {
+            worldX = 3.85 + cf * 0.12;
+          }
 
-      for (var wf = 0; wf < 8; wf++) {
-        var fAng = (wf / 8) * Math.PI * 2 + wi * 0.5;
-        var fRad = (0.55 + (wf % 3) * 0.38) * ws.s;
-        var fx = ws.x + ws.lean * 1.15 * ws.s + Math.cos(fAng) * fRad;
-        var fz = ws.z + Math.sin(fAng) * fRad;
-        var fy = wyBase + (3.15 + (wf % 2) * 0.35) * ws.s;
+          // 水面近く（y = -0.20〜+0.50m）まで垂れる長さ（前景左上柳は上隅のみ優しく覗く長さ 0.72〜0.88）
+          var lenScale = ws.isFgCorner
+            ? 0.68 + (cf % 3) * 0.09
+            : clampVal((worldY - (-0.18 + (cf % 3) * 0.22)) / 2.8, 0.82, 1.18);
 
-        dummy.position.set(fx, fy, fz);
-        dummy.rotation.set(0, fAng, ws.lean * 0.08);
-        dummy.scale.set(
-          (0.85 + (wf % 3) * 0.18) * ws.s,
-          (0.9 + detRand(wi * 11 + wf) * 0.35) * ws.s,
-          (0.85 + (wf % 2) * 0.2) * ws.s
-        );
-        dummy.updateMatrix();
-        var wfIdx = wi * 8 + wf;
-        willowFoliageInst.setMatrixAt(wfIdx, dummy.matrix);
+          var cIdx = wi * 30 + wb * 5 + cf;
+          var yawC = bAz + cf * 0.7;
+          willowCurtainAnchors.push({
+            x: worldX,
+            y: worldY,
+            z: worldZ,
+            yaw: yawC,
+            sx: (0.88 + (cf % 2) * 0.22) * ws.s,
+            sy: lenScale,
+            phase: cIdx * 0.63
+          });
 
-        var wHue = detRand(wfIdx + 701);
-        tmpColor.setRGB(
-          0.31 + wHue * 0.11,
-          0.5 + wHue * 0.12,
-          0.27 + wHue * 0.08
-        );
-        willowFoliageInst.setColorAt(wfIdx, tmpColor);
-      }
-    }
-    willowFoliageInst.instanceMatrix.needsUpdate = true;
-    if (willowFoliageInst.instanceColor) willowFoliageInst.instanceColor.needsUpdate = true;
-    scene.add(willowFoliageInst);
-
-    // 樹種2：庭園広葉樹・モミジ／ケヤキ（22本：根張り＋二股枝幹＋非対称葉塊6房×22＝132個）
-    var forkTrunkParts = [];
-    var mainStemPts = [
-      new THREE.Vector2(0.01, 0),
-      new THREE.Vector2(0.36, 0),
-      new THREE.Vector2(0.22, 0.45),
-      new THREE.Vector2(0.18, 1.55),
-      new THREE.Vector2(0.01, 1.65)
-    ];
-    forkTrunkParts.push(new THREE.LatheGeometry(mainStemPts, 14));
-    var forkCurveL = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 1.35, 0),
-      new THREE.Vector3(-0.35, 1.95, 0.15),
-      new THREE.Vector3(-0.72, 2.45, 0.28)
-    ]);
-    var forkCurveR = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 1.3, 0),
-      new THREE.Vector3(0.38, 1.9, -0.18),
-      new THREE.Vector3(0.75, 2.5, -0.25)
-    ]);
-    forkTrunkParts.push(new THREE.TubeGeometry(forkCurveL, 8, 0.105, 8, false));
-    forkTrunkParts.push(new THREE.TubeGeometry(forkCurveR, 8, 0.1, 8, false));
-    var broadleafTrunkGeo = GeoBuilders.mergeGeometries(forkTrunkParts);
-
-    // 非対称ノイズ変形＋上下陰影頂点カラー付き広葉樹葉塊ジオメトリ
-    var broadleafPuffGeo = new THREE.IcosahedronGeometry(0.92, 2);
-    var bpp = broadleafPuffGeo.attributes.position;
-    var bpCols = new Float32Array(bpp.count * 3);
-    for (var bpi = 0; bpi < bpp.count; bpi++) {
-      var px0 = bpp.getX(bpi);
-      var py0 = bpp.getY(bpi);
-      var pz0 = bpp.getZ(bpi);
-      var puffWarp =
-        1 +
-        0.21 * Math.sin(px0 * 3.8 + py0 * 2.9) +
-        0.15 * Math.cos(pz0 * 4.4 - px0 * 3.1);
-      var finalY = py0 * puffWarp * 0.78;
-      bpp.setXYZ(bpi, px0 * puffWarp * 1.15, finalY, pz0 * puffWarp * 1.08);
-
-      // 葉塊の下側に深い日陰色、上側に陽だまりハイライトを乗せる
-      var sunShade = 0.56 + 0.58 * smooth01((finalY + 0.75) / 1.5);
-      bpCols[bpi * 3] = sunShade;
-      bpCols[bpi * 3 + 1] = sunShade;
-      bpCols[bpi * 3 + 2] = sunShade * 0.96;
-    }
-    broadleafPuffGeo.setAttribute('color', new THREE.BufferAttribute(bpCols, 3));
-    broadleafPuffGeo.computeVertexNormals();
-
-    var blTrunkMat = MATS.treeTrunkBarkMat.clone();
-    blTrunkMat.color.setHex(0xffffff);
-    var blCrownMat = MATS.treeFoliageMossMat.clone();
-    blCrownMat.color.setHex(0xffffff);
-    blCrownMat.vertexColors = true;
-
-    var broadleafTrunksInst = new THREE.InstancedMesh(broadleafTrunkGeo, blTrunkMat, 22);
-    var broadleafCrownsInst = new THREE.InstancedMesh(broadleafPuffGeo, blCrownMat, 132);
-    broadleafTrunksInst.castShadow = true;
-    broadleafCrownsInst.castShadow = true;
-    broadleafCrownsInst.receiveShadow = true;
-
-    var puffOffsets = [
-      { x: -0.75, y: 2.45, z: 0.25, s: 1.05 },
-      { x: 0.78, y: 2.52, z: -0.22, s: 1.02 },
-      { x: 0.0, y: 2.98, z: 0.05, s: 1.16 },
-      { x: -0.35, y: 2.68, z: -0.62, s: 0.9 },
-      { x: 0.42, y: 2.62, z: 0.58, s: 0.92 },
-      { x: 0.08, y: 2.25, z: -0.05, s: 0.88 }
-    ];
-
-    for (var bti = 0; bti < 22; bti++) {
-      var btSide = bti % 2 === 0 ? -1 : 1;
-      var clusterIdx = (bti / 2) | 0;
-      var btx = btSide * (11.2 + detRand(bti * 9 + 1) * 10.6);
-      var btz = -3.5 + clusterIdx * 3.8 + (detRand(bti * 9 + 2) - 0.5) * 2.6;
-      var bty = terrainHeightAt(btx, btz);
-      var btScale = 0.88 + detRand(bti * 9 + 3) * 0.48;
-      var btYaw = detRand(bti * 9 + 4) * Math.PI * 2;
-
-      dummy.position.set(btx, bty - 0.08, btz);
-      dummy.rotation.set(0, btYaw, 0);
-      dummy.scale.set(btScale, btScale, btScale);
-      dummy.updateMatrix();
-      broadleafTrunksInst.setMatrixAt(bti, dummy.matrix);
-
-      var bkShade = 0.75 + detRand(bti + 811) * 0.35;
-      tmpColor.setRGB(0.55 * bkShade, 0.42 * bkShade, 0.32 * bkShade);
-      broadleafTrunksInst.setColorAt(bti, tmpColor);
-
-      dummy.position.set(btx, bty + 0.025, btz);
-      dummy.rotation.set(-Math.PI * 0.5, 0, 0);
-      dummy.scale.set(btScale * 1.25, btScale * 1.25, 1);
-      dummy.updateMatrix();
-      treeGroundAoInst.setMatrixAt(aoTreeCounter++, dummy.matrix);
-
-      // 約2割を紅葉モミジ差し色(#8f5328〜#a85f2c)、残りを深緑(#234827)〜若葉色(#497837)にする
-      var isMapleAutumn = bti === 3 || bti === 8 || bti === 13 || bti === 17 || bti === 20;
-      var cosY = Math.cos(btYaw);
-      var sinY = Math.sin(btYaw);
-
-      for (var pfi = 0; pfi < 6; pfi++) {
-        var po = puffOffsets[pfi];
-        var rxP = (po.x * cosY - po.z * sinY) * btScale;
-        var rzP = (po.x * sinY + po.z * cosY) * btScale;
-        var pIdx = bti * 6 + pfi;
-
-        dummy.position.set(btx + rxP, bty + po.y * btScale, btz + rzP);
-        dummy.rotation.set(
-          (detRand(pIdx + 1) - 0.5) * 0.4,
-          btYaw + pfi * 0.9,
-          (detRand(pIdx + 2) - 0.5) * 0.4
-        );
-        var ps = btScale * po.s * (0.9 + detRand(pIdx + 3) * 0.24);
-        dummy.scale.set(ps, ps * 0.86, ps);
-        dummy.updateMatrix();
-        broadleafCrownsInst.setMatrixAt(pIdx, dummy.matrix);
-
-        var vRand = detRand(pIdx + 901);
-        if (isMapleAutumn) {
+          // 爽やかな銀萌黄（#588248 〜 #82a860）
+          var wHue = detRand(cIdx + 701);
           tmpColor.setRGB(
-            0.58 + vRand * 0.16,
-            0.3 + vRand * 0.12,
-            0.14 + vRand * 0.06
+            0.35 + wHue * 0.16,
+            0.51 + wHue * 0.15,
+            0.28 + wHue * 0.10
           );
-        } else if (bti % 3 === 0) {
-          tmpColor.setRGB(
-            0.15 + vRand * 0.08,
-            0.31 + vRand * 0.1,
-            0.16 + vRand * 0.06
-          );
-        } else {
-          tmpColor.setRGB(
-            0.26 + vRand * 0.11,
-            0.46 + vRand * 0.12,
-            0.2 + vRand * 0.07
-          );
+          willowCurtainInst.setColorAt(cIdx, tmpColor);
         }
-        broadleafCrownsInst.setColorAt(pIdx, tmpColor);
       }
+
+      scene.add(wGrp);
+      registerTreeAO(wxTree, wyBase, ws.z, ws.s * 1.12);
     }
-    broadleafTrunksInst.instanceMatrix.needsUpdate = true;
-    broadleafCrownsInst.instanceMatrix.needsUpdate = true;
-    if (broadleafTrunksInst.instanceColor) broadleafTrunksInst.instanceColor.needsUpdate = true;
-    if (broadleafCrownsInst.instanceColor) broadleafCrownsInst.instanceColor.needsUpdate = true;
-    scene.add(broadleafTrunksInst, broadleafCrownsInst);
+    if (willowCurtainInst.instanceColor) willowCurtainInst.instanceColor.needsUpdate = true;
+    scene.add(willowCurtainInst);
 
-    // 樹種3：遠景の杉・檜針葉樹（16本：4段の傘状波打ちフリル葉層）
-    var coniferTierParts = [];
-    for (var cTier = 0; cTier < 4; cTier++) {
-      var tierR = 1.35 - cTier * 0.24;
-      var tierH = 1.35 - cTier * 0.12;
-      var cone = new THREE.ConeGeometry(tierR, tierH, 16, 2, false);
-      var cp = cone.attributes.position;
-      for (var cvi = 0; cvi < cp.count; cvi++) {
-        var cx1 = cp.getX(cvi);
-        var cy1 = cp.getY(cvi);
-        var cz1 = cp.getZ(cvi);
-        var angC = Math.atan2(cz1, cx1);
-        var frill = cy1 < 0 ? 1 + 0.16 * Math.sin(angC * 7 + cTier) : 1;
-        cp.setXYZ(cvi, cx1 * frill, cy1 + 1.35 + cTier * 0.82, cz1 * frill);
-      }
-      coniferTierParts.push(cone);
-    }
-    var coniferCrownGeo = GeoBuilders.mergeGeometries(coniferTierParts);
-    var ccp = coniferCrownGeo.attributes.position;
-    var ccCols = new Float32Array(ccp.count * 3);
-    for (var cci = 0; cci < ccp.count; cci++) {
-      var cyShade = 0.58 + 0.46 * smooth01((ccp.getY(cci) - 0.7) / 3.8);
-      ccCols[cci * 3] = cyShade;
-      ccCols[cci * 3 + 1] = cyShade;
-      ccCols[cci * 3 + 2] = cyShade;
-    }
-    coniferCrownGeo.setAttribute('color', new THREE.BufferAttribute(ccCols, 3));
+    // 【2】川辺の棚枝モミジ（8本、2バリアント、水際〜中景テラス |lx| = 6.4〜11.5m、段違い水平棚枝5層×8＝40パッド）
+    var mapleSpecs = [
+      { lx: 6.75, z: 1.6, lean: -1, s: 0.96, variant: 0, hueType: 0 },
+      { lx: -6.85, z: 2.2, lean: 1, s: 1.02, variant: 1, hueType: 1 },
+      { lx: 8.95, z: 6.4, lean: -1, s: 1.06, variant: 1, hueType: 2 },
+      { lx: -9.1, z: 5.8, lean: 1, s: 0.98, variant: 0, hueType: 0 },
+      { lx: 7.25, z: 14.2, lean: -1, s: 1.04, variant: 0, hueType: 1 },
+      { lx: -7.35, z: 14.0, lean: 1, s: 1.0, variant: 1, hueType: 2 },
+      { lx: 9.8, z: 20.6, lean: -1, s: 1.10, variant: 1, hueType: 0 },
+      { lx: -9.4, z: 22.4, lean: 1, s: 1.05, variant: 0, hueType: 1 }
+    ];
 
-    var coniferTrunkMat = MATS.treeTrunkBarkMat.clone();
-    coniferTrunkMat.color.setHex(0x694e3b);
-    var coniferCrownMat = MATS.treeFoliageMossMat.clone();
-    coniferCrownMat.color.setHex(0xffffff);
-    coniferCrownMat.vertexColors = true;
+    var maplePadGeoA = GeoBuilders.createMapleShelfPadGeo(0.2);
+    var maplePadGeoB = GeoBuilders.createMapleShelfPadGeo(1.9);
+    var mapleInstA = new THREE.InstancedMesh(maplePadGeoA, MATS.mapleFoliageMat.clone(), 20);
+    var mapleInstB = new THREE.InstancedMesh(maplePadGeoB, MATS.mapleFoliageMat.clone(), 20);
+    mapleInstA.castShadow = true;
+    mapleInstA.receiveShadow = true;
+    mapleInstB.castShadow = true;
+    mapleInstB.receiveShadow = true;
+    var mCountA = 0;
+    var mCountB = 0;
 
-    var coniferTrunksInst = new THREE.InstancedMesh(
-      new THREE.CylinderGeometry(0.11, 0.24, 2.2, 10),
-      coniferTrunkMat,
-      16
-    );
-    var coniferCrownsInst = new THREE.InstancedMesh(coniferCrownGeo, coniferCrownMat, 16);
-    coniferCrownsInst.castShadow = true;
+    // 深紅 (#a82c1d)・朱橙 (#d65a24)・山吹紅葉 (#cf8c28)
+    var maplePalette = [0xa82c1d, 0xd65a24, 0xcf8c28];
 
-    for (var cni = 0; cni < 16; cni++) {
-      var cnSide = cni % 2 === 0 ? -1 : 1;
-      var cnx = cnSide * (14.5 + detRand(cni * 6 + 1) * 19.5);
-      var cnz = 22.0 + (cni / 16) * 34.0 + (detRand(cni * 6 + 2) - 0.5) * 4.0;
-      var cny = terrainHeightAt(cnx, cnz);
-      var cns = 1.05 + detRand(cni * 6 + 3) * 0.55;
+    for (var mi = 0; mi < mapleSpecs.length; mi++) {
+      var ms = mapleSpecs[mi];
+      var mxTree = ms.lx + upstreamBendX(ms.z);
+      var myBase = terrainHeightAt(mxTree, ms.z);
+      var mGrp = new THREE.Group();
+      mGrp.position.set(mxTree, myBase - 0.06, ms.z);
 
-      dummy.position.set(cnx, cny + 0.9 * cns, cnz);
-      dummy.rotation.set(0, cni * 1.1, 0);
-      dummy.scale.set(cns, cns, cns);
-      dummy.updateMatrix();
-      coniferTrunksInst.setMatrixAt(cni, dummy.matrix);
-
-      dummy.position.set(cnx, cny, cnz);
-      dummy.rotation.set(0, cni * 1.7, 0);
-      dummy.scale.set(cns, cns * (1.0 + detRand(cni + 44) * 0.22), cns);
-      dummy.updateMatrix();
-      coniferCrownsInst.setMatrixAt(cni, dummy.matrix);
-
-      var cnTone = detRand(cni + 1001);
-      tmpColor.setRGB(
-        0.11 + cnTone * 0.06,
-        0.24 + cnTone * 0.09,
-        0.18 + cnTone * 0.07
+      var mSway = ms.variant === 0 ? 0.28 : -0.24;
+      var mTrunkCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(ms.lean * 0.35 * ms.s, 1.05 * ms.s, mSway),
+        new THREE.Vector3(ms.lean * 0.18 * ms.s, 2.15 * ms.s, -mSway * 0.7),
+        new THREE.Vector3(ms.lean * 0.56 * ms.s, 3.12 * ms.s, mSway * 0.5)
+      ]);
+      var mTrunk = new THREE.Mesh(
+        GeoBuilders.createTaperedCurveTubeGeo(mTrunkCurve, 18, 9, 0.18 * ms.s, 0.04 * ms.s, true),
+        MATS.keyakiBarkMat
       );
-      coniferCrownsInst.setColorAt(cni, tmpColor);
+      mTrunk.castShadow = true;
+      mGrp.add(mTrunk);
 
-      dummy.position.set(cnx, cny + 0.025, cnz);
-      dummy.rotation.set(-Math.PI * 0.5, 0, 0);
-      dummy.scale.set(cns * 1.1, cns * 1.1, 1);
+      // 高さ y = 1.5m, 2.05m, 2.55m, 3.05m, 3.45m に段違いで水平に張り出す5本の棚枝（段間 0.40〜0.55m の明確な空間抜け）
+      var shelfHeights = [1.48, 2.02, 2.54, 3.04, 3.46];
+      var shelfSpreads = [1.05, 1.18, 1.12, 0.96, 0.78];
+      var baseMapleCol = new THREE.Color(maplePalette[ms.hueType]);
+
+      for (var sh = 0; sh < 5; sh++) {
+        var bAng =
+          (ms.lean > 0 ? 0 : Math.PI) +
+          (sh - 2) * 0.92 +
+          ms.variant * 0.55;
+        var attachT = 0.42 + sh * 0.135;
+        var attachP = mTrunkCurve.getPoint(Math.min(0.98, attachT));
+        var reachR = (0.78 + (sh < 3 ? 0.38 : 0.14)) * ms.s;
+        var padLocalX = attachP.x + Math.cos(bAng) * reachR;
+        var padLocalY = shelfHeights[sh] * ms.s;
+        var padLocalZ = attachP.z + Math.sin(bAng) * reachR;
+
+        var shelfBough = new THREE.CatmullRomCurve3([
+          attachP,
+          new THREE.Vector3(
+            (attachP.x + padLocalX) * 0.5,
+            padLocalY - 0.08 * ms.s,
+            (attachP.z + padLocalZ) * 0.5
+          ),
+          new THREE.Vector3(padLocalX, padLocalY - 0.02 * ms.s, padLocalZ)
+        ]);
+        var sBranchMesh = new THREE.Mesh(
+          GeoBuilders.createTaperedCurveTubeGeo(shelfBough, 10, 6, 0.058 * ms.s, 0.018 * ms.s, false),
+          MATS.keyakiBarkMat
+        );
+        sBranchMesh.castShadow = true;
+        mGrp.add(sBranchMesh);
+
+        dummy.position.set(mxTree + padLocalX, myBase - 0.06 + padLocalY, ms.z + padLocalZ);
+        dummy.rotation.set(
+          (detRand(mi * 7 + sh) - 0.5) * 0.08,
+          bAng + sh * 0.6,
+          (detRand(mi * 11 + sh) - 0.5) * 0.08
+        );
+        var padScale = shelfSpreads[sh] * ms.s;
+        dummy.scale.set(padScale, ms.s, padScale * 0.92);
+        dummy.updateMatrix();
+
+        var tierBright = 0.86 + (sh / 4) * 0.24;
+        tmpColor.copy(baseMapleCol).multiplyScalar(tierBright);
+
+        if ((mi + sh) % 2 === 0 && mCountA < 20) {
+          mapleInstA.setMatrixAt(mCountA, dummy.matrix);
+          mapleInstA.setColorAt(mCountA, tmpColor);
+          mCountA++;
+        } else {
+          mapleInstB.setMatrixAt(mCountB, dummy.matrix);
+          mapleInstB.setColorAt(mCountB, tmpColor);
+          mCountB++;
+        }
+      }
+
+      scene.add(mGrp);
+      registerTreeAO(mxTree, myBase, ms.z, ms.s * 0.96);
+    }
+    mapleInstA.instanceMatrix.needsUpdate = true;
+    mapleInstB.instanceMatrix.needsUpdate = true;
+    if (mapleInstA.instanceColor) mapleInstA.instanceColor.needsUpdate = true;
+    if (mapleInstB.instanceColor) mapleInstB.instanceColor.needsUpdate = true;
+    scene.add(mapleInstA, mapleInstB);
+
+    // 【3】庭園の大ケヤキ（14本、3バリアント、中景 |lx|=10.5〜21.0m、5条根張り＋箒立ち骨格＋枝先葉房148個）
+    var keyakiTrunkVariants = [];
+    var keyakiTipAnchorsByVariant = [];
+
+    for (var kv = 0; kv < 3; kv++) {
+      var ktParts = [];
+      var tips = [];
+      var forkY = 1.85 + kv * 0.20;
+      var mainTrunkC = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3((kv - 1) * 0.06, forkY * 0.55, 0.04),
+        new THREE.Vector3((kv - 1) * 0.09, forkY, 0)
+      ]);
+      ktParts.push(
+        GeoBuilders.createTaperedCurveTubeGeo(mainTrunkC, 12, 10, 0.36, 0.22, true)
+      );
+
+      var primaryCount = 4 + (kv % 2); // 4〜5本の太枝
+      var forkTop = mainTrunkC.getPoint(0.95);
+      for (var pb = 0; pb < primaryCount; pb++) {
+        var pAz = (pb / primaryCount) * Math.PI * 2 + kv * 0.7;
+        var pSpread = 1.05 + (pb % 2) * 0.26;
+        var pTop = new THREE.Vector3(
+          forkTop.x + Math.cos(pAz) * pSpread,
+          forkY + 1.15 + (pb % 2) * 0.25,
+          forkTop.z + Math.sin(pAz) * pSpread
+        );
+        var pCurve = new THREE.CatmullRomCurve3([
+          forkTop,
+          new THREE.Vector3(
+            forkTop.x + Math.cos(pAz) * pSpread * 0.45,
+            forkY + 0.55,
+            forkTop.z + Math.sin(pAz) * pSpread * 0.45
+          ),
+          pTop
+        ]);
+        ktParts.push(
+          GeoBuilders.createTaperedCurveTubeGeo(pCurve, 8, 7, 0.135, 0.072, false)
+        );
+
+        // 各太枝の先で2本の二次枝へ箒状に分岐（計8〜10本）
+        for (var sb = -1; sb <= 1; sb += 2) {
+          var sAz = pAz + sb * 0.42;
+          var sSpread = pSpread + 0.75 + (sb > 0 ? 0.18 : 0.05);
+          var sTopY = 3.45 + ((pb + (sb > 0 ? 1 : 0)) % 3) * 0.42 + kv * 0.15;
+          var sTip = new THREE.Vector3(
+            Math.cos(sAz) * sSpread,
+            sTopY,
+            Math.sin(sAz) * sSpread
+          );
+          var sCurve = new THREE.CatmullRomCurve3([
+            pTop,
+            pTop.clone().lerp(sTip, 0.55).add(new THREE.Vector3(0, 0.22, 0)),
+            sTip
+          ]);
+          ktParts.push(
+            GeoBuilders.createTaperedCurveTubeGeo(sCurve, 7, 6, 0.068, 0.026, false)
+          );
+          tips.push(sTip);
+        }
+      }
+      // 中央頂冠の枝先アンカー追加（1本あたり10〜11クラスタ用）
+      tips.push(new THREE.Vector3(0.18, 4.55 + kv * 0.16, -0.15));
+      tips.push(new THREE.Vector3(-0.22, 4.35 + kv * 0.14, 0.24));
+
+      keyakiTrunkVariants.push(GeoBuilders.mergeGeometries(ktParts));
+      keyakiTipAnchorsByVariant.push(tips);
+    }
+
+    var keyakiClusterGeo = GeoBuilders.createKeyakiFoliageClusterGeo(0.5);
+    var keyakiClusterMat = MATS.keyakiFoliageMat.clone();
+    var keyakiCrownsInst = new THREE.InstancedMesh(keyakiClusterGeo, keyakiClusterMat, 148);
+    keyakiCrownsInst.castShadow = true;
+    keyakiCrownsInst.receiveShadow = true;
+
+    var keyakiTrunksByVar = [[], [], []];
+    var kcCursor = 0;
+
+    for (var kti = 0; kti < 14; kti++) {
+      var kSide = kti % 2 === 0 ? -1 : 1;
+      var kRow = (kti / 2) | 0;
+      var kLocalX = kSide * (10.8 + detRand(kti * 9 + 1) * 9.8);
+      var kz = -2.5 + kRow * 6.4 + (detRand(kti * 9 + 2) - 0.5) * 2.4;
+      var kx = kLocalX + upstreamBendX(kz);
+      var ky = terrainHeightAt(kx, kz);
+      var kScale = 0.92 + detRand(kti * 9 + 3) * 0.36;
+      var kYaw = detRand(kti * 9 + 4) * Math.PI * 2;
+      var kVar = kti % 3;
+
+      dummy.position.set(kx, ky - 0.08, kz);
+      dummy.rotation.set(0, kYaw, 0);
+      dummy.scale.setScalar(kScale);
+      dummy.updateMatrix();
+      keyakiTrunksByVar[kVar].push(dummy.matrix.clone());
+
+      registerTreeAO(kx, ky, kz, kScale * 1.32);
+
+      var tipList = keyakiTipAnchorsByVariant[kVar];
+      var targetClusters = kti < 8 ? 11 : 10; // 8×11 + 6×10 = 148 インスタンス厳密一致
+      var cosKY = Math.cos(kYaw);
+      var sinKY = Math.sin(kYaw);
+
+      for (var ci = 0; ci < targetClusters && kcCursor < 148; ci++) {
+        var tp = tipList[ci % tipList.length];
+        var rxK = (tp.x * cosKY - tp.z * sinKY) * kScale;
+        var rzK = (tp.x * sinKY + tp.z * cosKY) * kScale;
+        var wyK = ky - 0.08 + tp.y * kScale;
+
+        dummy.position.set(kx + rxK, wyK, kz + rzK);
+        dummy.rotation.set(
+          (detRand(kcCursor + 11) - 0.5) * 0.22,
+          kYaw + ci * 0.85,
+          (detRand(kcCursor + 23) - 0.5) * 0.22
+        );
+        var csK = kScale * (0.88 + detRand(kcCursor + 37) * 0.28);
+        dummy.scale.set(csK, csK * 0.84, csK);
+        dummy.updateMatrix();
+        keyakiCrownsInst.setMatrixAt(kcCursor, dummy.matrix);
+
+        // 樹冠下部の深い木陰色 (#0e2414) から天頂の陽だまり色 (#528238) までの強い立体明暗
+        var hRatio = smooth01((tp.y - 3.1) / 1.65);
+        var vJit = (detRand(kcCursor + 901) - 0.5) * 0.06;
+        tmpColor.setRGB(
+          clampVal(lerp(0.08, 0.34, hRatio) + vJit, 0.05, 0.45),
+          clampVal(lerp(0.18, 0.53, hRatio) + vJit, 0.12, 0.62),
+          clampVal(lerp(0.10, 0.23, hRatio) + vJit * 0.5, 0.07, 0.32)
+        );
+        keyakiCrownsInst.setColorAt(kcCursor, tmpColor);
+        kcCursor++;
+      }
+    }
+    keyakiCrownsInst.instanceMatrix.needsUpdate = true;
+    if (keyakiCrownsInst.instanceColor) keyakiCrownsInst.instanceColor.needsUpdate = true;
+    scene.add(keyakiCrownsInst);
+
+    for (var kv2 = 0; kv2 < 3; kv2++) {
+      var matsListK = keyakiTrunksByVar[kv2];
+      if (matsListK.length > 0) {
+        var ktInst = new THREE.InstancedMesh(
+          keyakiTrunkVariants[kv2],
+          MATS.keyakiBarkMat.clone(),
+          matsListK.length
+        );
+        ktInst.castShadow = true;
+        ktInst.receiveShadow = true;
+        for (var kmi = 0; kmi < matsListK.length; kmi++) {
+          ktInst.setMatrixAt(kmi, matsListK[kmi]);
+          var bTint = 0.86 + detRand(kv2 * 20 + kmi) * 0.26;
+          tmpColor.setRGB(bTint, bTint * 0.98, bTint * 0.95);
+          ktInst.setColorAt(kmi, tmpColor);
+        }
+        ktInst.instanceMatrix.needsUpdate = true;
+        if (ktInst.instanceColor) ktInst.instanceColor.needsUpdate = true;
+        scene.add(ktInst);
+      }
+    }
+
+    // 【4】里山裾の杉・檜（32本：中景16本＋遠景山裾16本、3バリアント、先細り赤褐曲幹＋反り垂れ針葉枝棚、ConeGeometryゼロ）
+    var cedarTrunkVariants = [];
+    var cedarCrownVariants = [];
+    for (var cv = 0; cv < 3; cv++) {
+      var cTopH = 5.22 + cv * 0.32;
+      var cLeanX = (cv - 1) * 0.14;
+      var cCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(cLeanX * 0.4, cTopH * 0.35, 0.05),
+        new THREE.Vector3(cLeanX * 0.85, cTopH * 0.72, -0.04),
+        new THREE.Vector3(cLeanX, cTopH, 0.02)
+      ]);
+      cedarTrunkVariants.push(
+        GeoBuilders.createTaperedCurveTubeGeo(cCurve, 16, 9, 0.26, 0.025, true)
+      );
+      cedarCrownVariants.push(GeoBuilders.createCedarCrownGeo(cv));
+    }
+
+    var cedarMatsByVar = [[], [], []];
+    var cedarScalesByVar = [[], [], []];
+
+    for (var cni = 0; cni < 32; cni++) {
+      var isMidCedar = cni < 16;
+      var cnSide = cni % 2 === 0 ? -1 : 1;
+      var cnLocalX = isMidCedar
+        ? cnSide * (11.2 + detRand(cni * 6 + 1) * 6.4)
+        : cnSide * (9.4 + detRand(cni * 6 + 1) * 5.2);
+      var cnz = isMidCedar
+        ? 9.0 + (cni / 16) * 28.0 + (detRand(cni * 6 + 2) - 0.5) * 2.8
+        : 35.0 + ((cni - 16) / 16) * 28.0 + (detRand(cni * 6 + 2) - 0.5) * 3.4;
+      var cnx = cnLocalX + upstreamBendX(cnz);
+      var cny = terrainHeightAt(cnx, cnz);
+      var cns = (0.76 + detRand(cni * 6 + 3) * 0.34) * clampVal(1.08 - Math.max(0, cny - 1.2) * 0.11, 0.56, 1.0);
+      var cnVar = cni % 3;
+
+      dummy.position.set(cnx, cny - 0.08, cnz);
+      dummy.rotation.set(
+        (detRand(cni * 5 + 1) - 0.5) * 0.05,
+        detRand(cni * 5 + 2) * Math.PI * 2,
+        (detRand(cni * 5 + 3) - 0.5) * 0.05
+      );
+      dummy.scale.set(cns, cns * (0.94 + detRand(cni + 44) * 0.24), cns);
+      dummy.updateMatrix();
+      cedarMatsByVar[cnVar].push(dummy.matrix.clone());
+      cedarScalesByVar[cnVar].push(cni);
+
+      registerTreeAO(cnx, cny, cnz, cns * 1.05);
+    }
+
+    for (var cv2 = 0; cv2 < 3; cv2++) {
+      var cList = cedarMatsByVar[cv2];
+      if (cList.length > 0) {
+        var ctInst = new THREE.InstancedMesh(
+          cedarTrunkVariants[cv2],
+          MATS.cedarBarkMat.clone(),
+          cList.length
+        );
+        var ccInst = new THREE.InstancedMesh(
+          cedarCrownVariants[cv2],
+          MATS.coniferNeedleMat.clone(),
+          cList.length
+        );
+        ctInst.castShadow = true;
+        ccInst.castShadow = true;
+        ccInst.receiveShadow = true;
+
+        for (var cmi = 0; cmi < cList.length; cmi++) {
+          var origIdx = cedarScalesByVar[cv2][cmi];
+          ctInst.setMatrixAt(cmi, cList[cmi]);
+          ccInst.setMatrixAt(cmi, cList[cmi]);
+
+          var tb = 0.85 + detRand(origIdx + 1201) * 0.28;
+          tmpColor.setRGB(tb, tb * 0.96, tb * 0.94);
+          ctInst.setColorAt(cmi, tmpColor);
+
+          // 黒みを帯びた深杉色（暗部 #091a12 〜 明部 #234532）
+          var cnTone = detRand(origIdx + 1001);
+          tmpColor.setRGB(
+            0.09 + cnTone * 0.06,
+            0.22 + cnTone * 0.09,
+            0.15 + cnTone * 0.07
+          );
+          ccInst.setColorAt(cmi, tmpColor);
+        }
+        ctInst.instanceMatrix.needsUpdate = true;
+        ccInst.instanceMatrix.needsUpdate = true;
+        if (ctInst.instanceColor) ctInst.instanceColor.needsUpdate = true;
+        if (ccInst.instanceColor) ccInst.instanceColor.needsUpdate = true;
+        scene.add(ctInst, ccInst);
+      }
+    }
+
+    // 未使用スロットがあれば画面外へ安全退避
+    while (aoTreeCounter < 62) {
+      dummy.position.set(0, -99, 0);
+      dummy.scale.setScalar(0.001);
       dummy.updateMatrix();
       treeGroundAoInst.setMatrixAt(aoTreeCounter++, dummy.matrix);
     }
-    coniferTrunksInst.instanceMatrix.needsUpdate = true;
-    coniferCrownsInst.instanceMatrix.needsUpdate = true;
-    if (coniferCrownsInst.instanceColor) coniferCrownsInst.instanceColor.needsUpdate = true;
     treeGroundAoInst.instanceMatrix.needsUpdate = true;
-    scene.add(coniferTrunksInst, coniferCrownsInst, treeGroundAoInst);
+    scene.add(treeGroundAoInst);
 
-    // 岸辺・木陰の低木＆シダ丸茂み InstancedMesh（68株）
-    var shrubGeo = new THREE.IcosahedronGeometry(0.54, 2);
-    var shp = shrubGeo.attributes.position;
-    var shCols = new Float32Array(shp.count * 3);
-    for (var shi = 0; shi < shp.count; shi++) {
-      var sx0 = shp.getX(shi);
-      var sy0 = shp.getY(shi);
-      var sz0 = shp.getZ(shi);
-      var lobe = 1 + 0.24 * Math.sin(sx0 * 6.5) * Math.cos(sz0 * 6.5);
-      var sy1 = Math.max(-0.18, sy0 * 0.68) * lobe + 0.18;
-      shp.setXYZ(shi, sx0 * lobe * 1.22, sy1, sz0 * lobe * 1.16);
-      var shShade = 0.52 + 0.55 * smooth01(sy1 / 0.72);
-      shCols[shi * 3] = shShade;
-      shCols[shi * 3 + 1] = shShade;
-      shCols[shi * 3 + 2] = shShade;
-    }
-    shrubGeo.setAttribute('color', new THREE.BufferAttribute(shCols, 3));
-    shrubGeo.computeVertexNormals();
-
-    var shrubMat = MATS.treeFoliageMossMat.clone();
-    shrubMat.color.setHex(0xffffff);
-    shrubMat.vertexColors = true;
+    // 岸辺・木陰の低木68株（アルファ切り抜き小葉クラスタ keyakiFoliageMat 使用）
+    var shrubGeo = GeoBuilders.createShrubClusterGeo();
+    var shrubMat = MATS.keyakiFoliageMat.clone();
     var understoryShrubsInst = new THREE.InstancedMesh(shrubGeo, shrubMat, 68);
     understoryShrubsInst.castShadow = true;
     understoryShrubsInst.receiveShadow = true;
 
     for (var sbi = 0; sbi < 68; sbi++) {
       var sbSide = sbi % 2 === 0 ? -1 : 1;
-      var sbx = sbSide * (6.35 + detRand(sbi * 5 + 1) * 11.5);
-      var sbz = -4.5 + (sbi / 68) * 42.0 + (detRand(sbi * 5 + 2) - 0.5) * 1.8;
-      // 屋台・組木架台の正面は避けて背面・脇へ回す
-      if (Math.abs(Math.abs(sbx) - 7.5) < 2.2 && sbz > 6.5 && sbz < 12.6) {
-        sbx = sbSide * (10.1 + detRand(sbi + 77) * 2.2);
+      var sbLocalX = sbSide * (6.45 + detRand(sbi * 5 + 1) * 11.5);
+      var sbz = -3.5 + (sbi / 68) * 48.0 + (detRand(sbi * 5 + 2) - 0.5) * 1.8;
+      if (Math.abs(Math.abs(sbLocalX) - 7.4) < 2.3 && sbz > 6.4 && sbz < 12.8) {
+        sbLocalX = sbSide * (10.2 + detRand(sbi + 77) * 2.2);
       }
+      var sbx = sbLocalX + upstreamBendX(sbz);
       var sby = terrainHeightAt(sbx, sbz);
-      var sbs = 0.65 + detRand(sbi * 5 + 3) * 0.65;
+      var sbs = 0.72 + detRand(sbi * 5 + 3) * 0.62;
 
       dummy.position.set(sbx, sby - 0.04, sbz);
       dummy.rotation.set(0, detRand(sbi * 5 + 4) * Math.PI * 2, 0);
-      dummy.scale.set(sbs, sbs * (0.75 + detRand(sbi + 15) * 0.35), sbs);
+      dummy.scale.set(sbs, sbs * (0.8 + detRand(sbi + 15) * 0.35), sbs);
       dummy.updateMatrix();
       understoryShrubsInst.setMatrixAt(sbi, dummy.matrix);
 
       var sbHue = detRand(sbi + 1101);
-      tmpColor.setRGB(
-        0.16 + sbHue * 0.16,
-        0.34 + sbHue * 0.18,
-        0.15 + sbHue * 0.09
-      );
+      tmpColor.setRGB(0.14 + sbHue * 0.14, 0.31 + sbHue * 0.17, 0.13 + sbHue * 0.09);
       understoryShrubsInst.setColorAt(sbi, tmpColor);
     }
     understoryShrubsInst.instanceMatrix.needsUpdate = true;
@@ -1900,21 +3004,22 @@
     scene.add(understoryShrubsInst);
 
     // -----------------------------------------------------------------------
-    // 5-5-2. 背景の3層ランドスケープ（①上流水車と遠景朱塗太鼓橋 ②里山連続尾根 ③遠景2層山脈）
+    // 3-6-2. 中遠景〜背景レイヤー（軸線オフセット太鼓橋・水車小屋本瓦・里の家並み4棟・参道提灯10基・川霧4層・里山連山）
     // -----------------------------------------------------------------------
-    // ①-A 上流正面の遠景朱塗り木造太鼓橋（z = 37m、スパン13m、アーチ高2.4m、擬宝珠欄干付き）
+    // ①-A 上流の古色ベンガラ太鼓橋（正面軸 x=0 を避け x = -3.8m, z = 43.0m, rotation.y = 0.24 へ配置、weatheredBengaraBridgeMat）
     var upstreamBridgeGroup = new THREE.Group();
-    upstreamBridgeGroup.position.set(0, -0.15, 37.0);
+    upstreamBridgeGroup.position.set(-3.8, -0.15, 43.0);
+    upstreamBridgeGroup.rotation.y = 0.24;
     scene.add(upstreamBridgeGroup);
 
-    var ubSpan = 13.2;
-    var ubArchH = 2.4;
+    var ubSpan = 16.0;
+    var ubArchH = 2.45;
     for (var ubSide = -1; ubSide <= 1; ubSide += 2) {
       var ubAbut = new THREE.Mesh(
-        GeoBuilders.createChamferedBeam(2.4, 2.1, 2.6, 0.12, 'x'),
+        GeoBuilders.createChamferedBeam(2.6, 2.2, 2.8, 0.12, 'x'),
         MATS.canalStoneWallMat
       );
-      ubAbut.position.set(ubSide * 6.5, -0.55, 0);
+      ubAbut.position.set(ubSide * 8.0, -0.55, 0);
       upstreamBridgeGroup.add(ubAbut);
     }
 
@@ -1928,30 +3033,30 @@
       var uby = 0.25 + Math.sin(Math.PI * ubt) * ubArchH;
       ubDeckPtsF.push(new THREE.Vector3(ubx, uby, -0.85));
       ubDeckPtsB.push(new THREE.Vector3(ubx, uby, 0.85));
-      ubRailPtsF.push(new THREE.Vector3(ubx, uby + 0.72, -0.85));
-      ubRailPtsB.push(new THREE.Vector3(ubx, uby + 0.72, 0.85));
+      ubRailPtsF.push(new THREE.Vector3(ubx, uby + 0.68, -0.85));
+      ubRailPtsB.push(new THREE.Vector3(ubx, uby + 0.68, 0.85));
     }
     upstreamBridgeGroup.add(
       new THREE.Mesh(
         new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ubDeckPtsF), 28, 0.14, 10, false),
-        MATS.playerArchBridgeMat
+        MATS.weatheredBengaraBridgeMat
       ),
       new THREE.Mesh(
         new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ubDeckPtsB), 28, 0.14, 10, false),
-        MATS.playerArchBridgeMat
+        MATS.weatheredBengaraBridgeMat
       ),
       new THREE.Mesh(
         new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ubRailPtsF), 28, 0.08, 8, false),
-        MATS.playerArchBridgeMat
+        MATS.weatheredBengaraBridgeMat
       ),
       new THREE.Mesh(
         new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ubRailPtsB), 28, 0.08, 8, false),
-        MATS.playerArchBridgeMat
+        MATS.weatheredBengaraBridgeMat
       )
     );
 
-    var ubPlankGeo = GeoBuilders.createChamferedBeam(0.56, 0.11, 1.72, 0.02, 'z');
-    var ubPostGeo = GeoBuilders.createTurnedPostGeo(0.09, 0.86);
+    var ubPlankGeo = GeoBuilders.createChamferedBeam(0.62, 0.11, 1.72, 0.02, 'z');
+    var ubPostGeo = GeoBuilders.createTurnedPostGeo(0.085, 0.82);
     for (var ubs = 0; ubs <= 20; ubs++) {
       var ust = ubs / 20;
       var usx = -ubSpan * 0.5 + ubSpan * ust;
@@ -1964,25 +3069,26 @@
 
       if (ubs % 4 === 0) {
         for (var rSide = -1; rSide <= 1; rSide += 2) {
-          var giboshi = new THREE.Mesh(ubPostGeo, MATS.playerArchBridgeMat);
+          var giboshi = new THREE.Mesh(ubPostGeo, MATS.weatheredBengaraBridgeMat);
           giboshi.position.set(usx, usy, rSide * 0.85);
           var capB = new THREE.Mesh(
-            new THREE.SphereGeometry(0.11, 12, 10),
+            new THREE.SphereGeometry(0.10, 10, 8),
             MATS.brassGoldMetalMat
           );
-          capB.position.set(usx, usy + 0.88, rSide * 0.85);
+          capB.position.set(usx, usy + 0.84, rSide * 0.85);
           upstreamBridgeGroup.add(giboshi, capB);
         }
       }
     }
 
-    // ①-B 左岸奥の木造水車と石組み小堰（x = +7.8m, z = 33.0m、直径3.2m・羽根12枚・毎フレーム回転）
+    // ①-B 左岸奥の木造水車小屋（照り反り本瓦屋根 kawaraRoofMat ＋ 風化檜水車羽根 architecturalHinokiMat）
     var watermillSite = new THREE.Group();
-    watermillSite.position.set(6.85, -0.1, 33.0);
-    watermillSite.rotation.y = 0.18;
+    var millZ = 33.0;
+    var millX = 6.85 + upstreamBendX(millZ);
+    watermillSite.position.set(millX, -0.1, millZ);
+    watermillSite.rotation.y = 0.26;
     scene.add(watermillSite);
 
-    // 水車小屋の石組み基礎＆小堰
     var millFoundation = new THREE.Mesh(
       GeoBuilders.createChamferedBeam(2.8, 1.9, 3.8, 0.14, 'z'),
       MATS.canalStoneWallMat
@@ -1997,23 +3103,45 @@
     );
     millHutBody.position.set(1.85, 1.45, 0);
     millHutBody.castShadow = true;
-    var millRoofL = new THREE.Mesh(
-      GeoBuilders.createChamferedBeam(1.65, 0.12, 3.3, 0.03, 'z'),
-      MATS.darkRoofSlateLacquerMat
-    );
-    millRoofL.position.set(1.25, 2.62, 0);
-    millRoofL.rotation.z = 0.46;
-    var millRoofR = millRoofL.clone();
-    millRoofR.position.x = 2.45;
-    millRoofR.rotation.z = -0.46;
-    watermillSite.add(millHutBody, millRoofL, millRoofR);
+    watermillSite.add(millHutBody);
 
-    // 川を一部せき止めて水車へ導水する石組み小堰
+    // 水車小屋の暖かく灯る障子小窓
+    var millShoji = new THREE.Mesh(new THREE.PlaneGeometry(0.54, 0.42), MATS.washiLanternLitMat);
+    millShoji.position.set(1.85, 1.56, -1.41);
+    millShoji.rotation.y = Math.PI;
+    watermillSite.add(millShoji);
+
+    // 水車小屋の照り反り本瓦切妻屋根＋棟瓦
+    var millSlopeGeo = GeoBuilders.createCurvedKawaraRoofSlopeGeo(3.4, 1.52, 0.68, 0.07, 0.07, 3);
+    var millRoofW = new THREE.Mesh(millSlopeGeo, MATS.kawaraRoofMat);
+    millRoofW.rotation.y = -Math.PI * 0.5;
+    millRoofW.position.set(1.85, 2.34, 0);
+    millRoofW.castShadow = true;
+    var millRoofE = new THREE.Mesh(millSlopeGeo, MATS.kawaraRoofMat);
+    millRoofE.rotation.y = Math.PI * 0.5;
+    millRoofE.position.set(1.85, 2.34, 0);
+    millRoofE.castShadow = true;
+    var millRidge = new THREE.Mesh(
+      GeoBuilders.createChamferedBeam(0.18, 0.18, 3.52, 0.03, 'z'),
+      MATS.kawaraRoofMat
+    );
+    millRidge.position.set(1.85, 3.05, 0);
+    watermillSite.add(millRoofW, millRoofE, millRidge);
+
+    watermillSite.updateMatrixWorld(true);
     for (var wri = 0; wri < 7; wri++) {
-      var weirRock = new THREE.Mesh(boulderGeoA, MATS.wetWaterlineStoneMat);
-      weirRock.position.set(-0.2 - wri * 0.62, -0.62 + (wri % 2) * 0.06, -1.5 + wri * 0.22);
-      weirRock.scale.set(1.15, 0.72, 0.95);
+      var weirRock = new THREE.Mesh(rockGeoMed, MATS.wetWaterlineStoneMat);
+      weirRock.position.set(-0.2 - wri * 0.62, -0.64 + (wri % 2) * 0.06, -1.5 + wri * 0.22);
+      weirRock.scale.set(1.25, 0.78, 1.02);
       watermillSite.add(weirRock);
+      if (wri % 2 === 0) {
+        var wrWorld = new THREE.Vector3(
+          -0.2 - wri * 0.62,
+          -0.73,
+          -1.5 + wri * 0.22
+        ).applyMatrix4(watermillSite.matrixWorld);
+        staticWakeRocks.push({ x: wrWorld.x, z: wrWorld.z + 0.12, scale: 0.86, yaw: 0.12 });
+      }
     }
 
     var waterwheelRotor = new THREE.Group();
@@ -2032,7 +3160,7 @@
     }
     var wheelAxle = new THREE.Mesh(
       new THREE.CylinderGeometry(0.16, 0.16, 1.45, 14),
-      MATS.fixedRungTimberMat
+      MATS.structuralSubTimberMat
     );
     wheelAxle.rotation.z = Math.PI * 0.5;
     waterwheelRotor.add(wheelAxle);
@@ -2042,7 +3170,7 @@
       for (var spSide = -1; spSide <= 1; spSide += 2) {
         var spoke = new THREE.Mesh(
           GeoBuilders.createChamferedBeam(0.08, wheelRadius * 2, 0.08, 0.015, 'z'),
-          MATS.fixedRungTimberMat
+          MATS.architecturalHinokiMat
         );
         spoke.position.x = spSide * 0.34;
         spoke.rotation.x = sAng;
@@ -2050,18 +3178,17 @@
       }
     }
 
-    // 12枚の水車羽根板
+    // 2-2. 水車羽根12枚は playerShortRungMat 流用を禁止し architecturalHinokiMat を使用
     var paddleGeo = GeoBuilders.createChamferedBeam(0.66, 0.07, 0.36, 0.014, 'x');
     for (var pdi = 0; pdi < 12; pdi++) {
       var pAng = (pdi / 12) * Math.PI * 2;
-      var paddle = new THREE.Mesh(paddleGeo, MATS.playerShortRungMat);
+      var paddle = new THREE.Mesh(paddleGeo, MATS.architecturalHinokiMat);
       paddle.position.set(0, Math.sin(pAng) * wheelRadius, Math.cos(pAng) * wheelRadius);
       paddle.rotation.x = -pAng;
       paddle.castShadow = true;
       waterwheelRotor.add(paddle);
     }
 
-    // 水車足元の白い水しぶき
     var millSplashPuffs = [];
     for (var msi = 0; msi < 6; msi++) {
       var spPuff = new THREE.Mesh(
@@ -2069,41 +3196,191 @@
         MATS.waterFoamStreakMat
       );
       spPuff.rotation.x = -Math.PI * 0.38;
-      spPuff.position.set(0.15 + (msi % 2 - 0.5) * 0.4, -0.64, -0.9 + msi * 0.45);
+      spPuff.position.set(0.15 + ((msi % 2) - 0.5) * 0.4, -0.64, -0.9 + msi * 0.45);
       watermillSite.add(spPuff);
       millSplashPuffs.push(spPuff);
     }
 
-    // ② 中遠景の里山連続地形（z = 36〜68m：左右から川の谷間を挟み込む2D FBM山塊）
+    // ①-C 上流両岸木立の中腹（z = 30〜54m, |lx| = 9.5〜18.5m）に佇む川辺の里の家並み・社殿シルエット4棟
+    var villageSpecs = [
+      { lx: -11.4, z: 31.8, rotY: -0.45, w: 3.4, d: 2.5, h: 2.1, irimoya: true },
+      { lx: 12.6, z: 38.6, rotY: 0.52, w: 3.8, d: 2.6, h: 2.2, irimoya: false },
+      { lx: -13.2, z: 46.5, rotY: -0.35, w: 4.2, d: 3.0, h: 2.5, irimoya: true },
+      { lx: 11.2, z: 51.8, rotY: 0.42, w: 3.5, d: 2.4, h: 2.0, irimoya: false }
+    ];
+    for (var vhi = 0; vhi < villageSpecs.length; vhi++) {
+      var vs = villageSpecs[vhi];
+      var vx = vs.lx + upstreamBendX(vs.z);
+      var vy = terrainHeightAt(vx, vs.z);
+      var hGrp = new THREE.Group();
+      hGrp.position.set(vx, vy - 0.12, vs.z);
+      hGrp.rotation.y = vs.rotY;
+
+      var wallBody = new THREE.Mesh(
+        GeoBuilders.createChamferedBeam(vs.w, vs.h, vs.d, 0.05, 'x'),
+        MATS.structuralSubTimberMat
+      );
+      wallBody.position.y = vs.h * 0.5;
+      wallBody.castShadow = true;
+      hGrp.add(wallBody);
+
+      // 暖かく灯る小さな障子窓 2面
+      for (var swi = -1; swi <= 1; swi += 2) {
+        var shoji = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.46), MATS.washiLanternLitMat);
+        shoji.position.set(swi * vs.w * 0.24, vs.h * 0.54, -vs.d * 0.5 - 0.02);
+        shoji.rotation.y = Math.PI;
+        var mullion = new THREE.Mesh(
+          GeoBuilders.createChamferedBeam(0.04, 0.48, 0.04, 0.006, 'z'),
+          MATS.structuralSubTimberMat
+        );
+        mullion.position.set(swi * vs.w * 0.24, vs.h * 0.54, -vs.d * 0.5 - 0.03);
+        hGrp.add(shoji, mullion);
+      }
+
+      // 照り反り本瓦屋根（切妻／入母屋下庇付き）
+      var vRoofGeo = GeoBuilders.createCurvedKawaraRoofSlopeGeo(
+        vs.w + 0.85,
+        vs.d * 0.68,
+        0.92,
+        0.09,
+        0.08,
+        4
+      );
+      var vRoofF = new THREE.Mesh(vRoofGeo, MATS.kawaraRoofMat);
+      vRoofF.rotation.y = Math.PI;
+      vRoofF.position.set(0, vs.h - 0.05, 0);
+      vRoofF.castShadow = true;
+      var vRoofB = new THREE.Mesh(vRoofGeo, MATS.kawaraRoofMat);
+      vRoofB.position.set(0, vs.h - 0.05, 0);
+      var vRidge = new THREE.Mesh(
+        GeoBuilders.createChamferedBeam(vs.w + 0.96, 0.18, 0.20, 0.03, 'x'),
+        MATS.kawaraRoofMat
+      );
+      vRidge.position.set(0, vs.h + 0.90, 0);
+      hGrp.add(vRoofF, vRoofB, vRidge);
+
+      if (vs.irimoya) {
+        for (var hipS = -1; hipS <= 1; hipS += 2) {
+          var hipSkirt = new THREE.Mesh(
+            GeoBuilders.createChamferedBeam(0.75, 0.08, vs.d + 0.72, 0.02, 'z'),
+            MATS.kawaraRoofMat
+          );
+          hipSkirt.position.set(hipS * (vs.w * 0.5 + 0.26), vs.h + 0.06, 0);
+          hipSkirt.rotation.z = -hipS * 0.42;
+          hGrp.add(hipSkirt);
+        }
+      }
+
+      var hAo = GeoBuilders.createRectContactAO(MATS, vs.w * 0.58, vs.d * 0.58);
+      hAo.position.y = 0.14;
+      hGrp.add(hAo);
+      scene.add(hGrp);
+    }
+
+    // ①-D 川沿いの参道に連なる小さな祭り提灯列（10基、InstancedMesh）
+    var promPostGeo = GeoBuilders.mergeGeometries([
+      new THREE.CylinderGeometry(0.045, 0.055, 1.65, 8),
+      (function () {
+        var arm = new THREE.CylinderGeometry(0.03, 0.03, 0.46, 6);
+        arm.rotateZ(Math.PI * 0.5);
+        arm.translate(0.20, 0.76, 0);
+        return arm;
+      })()
+    ]);
+    var promLanternPts = [];
+    for (var pli2 = 0; pli2 <= 12; pli2++) {
+      var plt = pli2 / 12;
+      promLanternPts.push(new THREE.Vector2(0.04 + Math.sin(plt * Math.PI) * 0.13, plt * 0.32));
+    }
+    var promLanternGeo = new THREE.LatheGeometry(promLanternPts, 14);
+
+    var promPostsInst = new THREE.InstancedMesh(
+      promPostGeo,
+      MATS.structuralSubTimberMat.clone(),
+      10
+    );
+    var promGlowInst = new THREE.InstancedMesh(
+      promLanternGeo,
+      MATS.washiLanternLitMat.clone(),
+      10
+    );
+    for (var pmi = 0; pmi < 10; pmi++) {
+      var pmSide = pmi % 2 === 0 ? -1 : 1;
+      var pmz = 26.8 + pmi * 2.45;
+      var pmLocalX = pmSide * (6.35 + bankMeanderOffset(pmSide, pmz));
+      var pmx = pmLocalX + upstreamBendX(pmz);
+      var pmy = terrainHeightAt(pmx, pmz);
+
+      dummy.position.set(pmx, pmy + 0.75, pmz);
+      dummy.rotation.set(0, pmSide < 0 ? 0 : Math.PI, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      promPostsInst.setMatrixAt(pmi, dummy.matrix);
+
+      dummy.position.set(pmx - pmSide * 0.36, pmy + 1.16, pmz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.updateMatrix();
+      promGlowInst.setMatrixAt(pmi, dummy.matrix);
+    }
+    promPostsInst.instanceMatrix.needsUpdate = true;
+    promGlowInst.instanceMatrix.needsUpdate = true;
+    scene.add(promPostsInst, promGlowInst);
+
+    // ①-E 山裾と水面上にたなびく半透明の夕霧・川霧レイヤー4枚（opacity: 0.16〜0.24, depthWrite: false）
+    var riverMistLayers = [];
+    var mistConfigs = [
+      { z: 36.0, xOff: -1.5, y: 0.65, w: 26.0, h: 3.4, op: 0.17, spd: 0.22 },
+      { z: 45.5, xOff: -5.5, y: 1.25, w: 34.0, h: 4.5, op: 0.21, spd: -0.18 },
+      { z: 56.0, xOff: -9.5, y: 2.05, w: 44.0, h: 5.8, op: 0.23, spd: 0.15 },
+      { z: 68.0, xOff: -6.0, y: 3.15, w: 58.0, h: 7.2, op: 0.20, spd: -0.12 }
+    ];
+    for (var mli = 0; mli < mistConfigs.length; mli++) {
+      var mc = mistConfigs[mli];
+      var mMat = MATS.riverMistMat.clone();
+      mMat.opacity = mc.op;
+      var mMesh = new THREE.Mesh(new THREE.PlaneGeometry(mc.w, mc.h), mMat);
+      mMesh.position.set(mc.xOff, mc.y, mc.z);
+      mMesh.renderOrder = 2;
+      scene.add(mMesh);
+      riverMistLayers.push({ mesh: mMesh, baseX: mc.xOff, speed: mc.spd, phase: mli * 1.6 });
+    }
+
+    // ② 中遠景の里山連続地形（z = 34〜72m：上流の川蛇行谷筋 upstreamBendX(z) に沿って渓谷が開く）
     function buildSatoyamaMassif(sideSign) {
-      var geo = new THREE.PlaneGeometry(58, 38, 48, 28);
+      var geo = new THREE.PlaneGeometry(64, 42, 48, 28);
       geo.rotateX(-Math.PI * 0.5);
-      geo.translate(sideSign * 34.5, 0, 52.0);
+      geo.translate(sideSign * 36.5, 0, 53.0);
 
       var pos = geo.attributes.position;
       var cols = new Float32Array(pos.count * 3);
-      var colValley = new THREE.Color(0x213d27);
-      var colMidForest = new THREE.Color(0x2d4e30);
-      var colSunRidge = new THREE.Color(0x43663b);
+      var colValley = new THREE.Color(0x182e1e);
+      var colMidForest = new THREE.Color(0x27452b);
+      var colSunRidge = new THREE.Color(0x3e6037);
 
       for (var i = 0; i < pos.count; i++) {
-        var x = pos.getX(i);
+        var lx = pos.getX(i);
         var z = pos.getZ(i);
-        var ax = Math.abs(x);
-        var valleyEnv = smooth01((ax - 5.8) / 14.0);
-        var frontBlend = smooth01((z - 34.0) / 10.0);
-        var backTaper = smooth01((71.5 - z) / 6.5);
+        var wx = lx + upstreamBendX(z);
+        pos.setX(i, wx);
+
+        var ax = Math.abs(lx);
+        var valleyEnv = smooth01((ax - 6.0) / 14.0);
+        var frontBlend = smooth01((z - 33.0) / 10.0);
+        var backTaper = smooth01((73.5 - z) / 6.5);
 
         var ridgeWave =
-          0.55 * Math.abs(Math.sin(x * 0.085 + z * 0.065 + sideSign)) +
-          0.3 * Math.sin(x * 0.19 - z * 0.14) +
-          0.18 * Math.cos(x * 0.33 + z * 0.27);
+          0.55 * Math.abs(Math.sin(wx * 0.085 + z * 0.065 + sideSign)) +
+          0.3 * Math.sin(wx * 0.19 - z * 0.14) +
+          0.18 * Math.cos(wx * 0.33 + z * 0.27);
         var h =
           -0.6 +
-          valleyEnv * frontBlend * backTaper * (2.6 + ridgeWave * 4.2 + smooth01((ax - 12) / 36) * 2.2);
+          valleyEnv *
+            frontBlend *
+            backTaper *
+            (2.8 + ridgeWave * 4.4 + smooth01((ax - 12) / 36) * 2.4);
         pos.setY(i, h);
 
-        var hNorm = smooth01((h - 1.0) / 14.0);
+        var hNorm = smooth01((h - 0.8) / 13.5);
         if (hNorm < 0.5) {
           tmpColor.copy(colValley).lerp(colMidForest, hNorm * 2.0);
         } else {
@@ -2123,7 +3400,7 @@
 
     scene.add(buildSatoyamaMassif(-1), buildSatoyamaMassif(1));
 
-    // ③ 遠景の重畳山脈シルエット2層（第1山脈 z=76m #38535e、第2高峰連山 z=102m #5c7186、横64分割リッジ稜線）
+    // ③ 遠景の重畳山脈シルエット2層（渓谷鞍部を蛇行先 x = -14m に同期）
     function buildDistantMountainRange(zCenter, widthM, depthM, minH, maxH, baseHex, topHex, seed) {
       var geo = new THREE.PlaneGeometry(widthM, depthM, 64, 10);
       geo.rotateX(-Math.PI * 0.5);
@@ -2139,8 +3416,7 @@
         var z = pos.getZ(i);
         var dzNorm = 1 - Math.abs((z - zCenter) / (depthM * 0.5));
         var spineEnv = Math.pow(Math.max(0, dzNorm), 0.72);
-        // 中央渓谷に自然な鞍部を作りつつ雄大な稜線を形成
-        var valleyNotch = 0.68 + 0.32 * smooth01(Math.abs(x) / 18.0);
+        var valleyNotch = 0.64 + 0.36 * smooth01(Math.abs(x + 13.5) / 20.0);
         var ridge =
           1 -
           Math.abs(Math.sin(x * 0.048 + seed)) * 0.55 +
@@ -2162,16 +3438,12 @@
       return new THREE.Mesh(geo, MATS.distantMountainMat);
     }
 
-    function clampVal(v, lo, hi) {
-      return v < lo ? lo : v > hi ? hi : v;
-    }
-
     scene.add(
-      buildDistantMountainRange(76.0, 175, 22, 4.4, 7.6, 0x2c454e, 0x43616d, 1.2),
-      buildDistantMountainRange(102.0, 220, 28, 6.8, 10.4, 0x4e6378, 0x6c8298, 3.8)
+      buildDistantMountainRange(78.0, 185, 22, 4.4, 7.8, 0x243b44, 0x3e5b68, 1.2),
+      buildDistantMountainRange(104.0, 230, 28, 6.8, 10.8, 0x455a6e, 0x677e94, 3.8)
     );
 
-    // 水路を流れる桜花びら・祝祭パーティクル InstancedMesh（64枚）
+    // 水路を流れる桜花びら・祝祭吹雪 InstancedMesh（64枚）
     var petalShape = new THREE.Shape();
     petalShape.moveTo(0, 0);
     petalShape.quadraticCurveTo(0.11, 0.09, 0.2, 0);
@@ -2185,8 +3457,8 @@
     var petalStates = [];
     for (var pi = 0; pi < 64; pi++) {
       petalStates.push({
-        x: (detRand(pi * 3 + 1) - 0.5) * 9.8,
-        z: -10 + detRand(pi * 3 + 2) * 50,
+        localX: (detRand(pi * 3 + 1) - 0.5) * 9.6,
+        z: -10 + detRand(pi * 3 + 2) * 56,
         y: -0.73,
         rot: detRand(pi * 3 + 3) * Math.PI * 2,
         speed: 1.4 + detRand(pi * 3 + 4) * 0.9,
@@ -2197,9 +3469,8 @@
     scene.add(floatingPetalsInst);
 
     // -----------------------------------------------------------------------
-    // 5-3-2. 画面右（x = -7.55, z = 9.6, rotation.y = -0.54）：
-    // 「橋大工の組木工房・あみだ記録架台」— 描き足した横線と太鼓橋が組木として層状蓄積
-    // ローカル -Z がカメラ正面方向を向く
+    // 3-4-1. 画面右（x = -7.25, z = 10.2）：
+    // 「橋大工の組木工房・あみだ記録架台」（照り反り本瓦片流れ屋根・軒下落ち影・角丸矩形AO・風化建築檜分離）
     // -----------------------------------------------------------------------
     var loomGroup = new THREE.Group();
     var loomGroundY = terrainHeightAt(-7.25, 10.2);
@@ -2207,9 +3478,8 @@
     loomGroup.rotation.y = -0.54;
     scene.add(loomGroup);
 
-    // 土台礎石と地覆梁（幅4.6m × 奥行1.45m）
     var loomSill = new THREE.Mesh(
-      GeoBuilders.createChamferedBeam(4.56, 0.2, 0.92, 0.04, 'x'),
+      GeoBuilders.createChamferedBeam(4.6, 0.2, 1.0, 0.04, 'x'),
       MATS.boardDeckWalnutMat
     );
     loomSill.position.set(0, 0.08, 0.12);
@@ -2217,11 +3487,11 @@
     loomSill.receiveShadow = true;
     loomGroup.add(loomSill);
 
-    var loomGroundAo = GeoBuilders.createContactAO(MATS, 2.55, 0.95);
-    loomGroundAo.position.set(0, 0.015, 0.05);
+    // 基壇 4.6m × 1.0m に角丸矩形 Contact AO を密着配置
+    var loomGroundAo = GeoBuilders.createRectContactAO(MATS, 2.52, 0.72);
+    loomGroundAo.position.set(0, 0.015, 0.10);
     loomGroup.add(loomGroundAo);
 
-    // ウォルナット大黒柱2本（0.24×2.45×0.24m）と上下の貫梁・控柱
     for (var lpx = -1; lpx <= 1; lpx += 2) {
       var mainDaikoku = new THREE.Mesh(
         GeoBuilders.createChamferedBeam(0.24, 2.45, 0.24, 0.04, 'z'),
@@ -2232,22 +3502,21 @@
       mainDaikoku.receiveShadow = true;
       loomGroup.add(mainDaikoku);
 
-      varstoneFoot = new THREE.Mesh(
+      var stoneFoot = new THREE.Mesh(
         GeoBuilders.createChamferedBeam(0.38, 0.18, 0.38, 0.04, 'x'),
         MATS.pedestalStoneMat
       );
-      varstoneFoot.position.set(lpx * 2.14, 0.03, 0.14);
-      loomGroup.add(varstoneFoot);
+      stoneFoot.position.set(lpx * 2.14, 0.03, 0.14);
+      loomGroup.add(stoneFoot);
 
       var frontBrace = new THREE.Mesh(
         GeoBuilders.createChamferedBeam(0.13, 0.65, 0.13, 0.02, 'z'),
-        MATS.fixedRungTimberMat
+        MATS.architecturalHinokiMat
       );
       frontBrace.position.set(lpx * 2.14, 2.12, -0.18);
       frontBrace.rotation.x = 0.68;
       loomGroup.add(frontBrace);
     }
-    var varstoneFoot;
 
     var loomLowerNuki = new THREE.Mesh(
       GeoBuilders.createChamferedBeam(4.42, 0.16, 0.18, 0.03, 'x'),
@@ -2262,24 +3531,43 @@
     loomUpperNuki.castShadow = true;
     loomGroup.add(loomLowerNuki, loomUpperNuki);
 
-    // 片流れ屋根（カメラ側 -Z が高く手前が開けた工房屋根、全高 2.68m）＋垂木9本
-    var workshopRoofSlope = new THREE.Mesh(
-      GeoBuilders.createChamferedBeam(4.86, 0.1, 1.56, 0.025, 'x'),
-      MATS.darkRoofSlateLacquerMat
+    // 照り反り曲面本瓦の片流れ屋根＋棟瓦・鬼瓦・破風板
+    var workshopRoofGeo = GeoBuilders.createCurvedKawaraRoofSlopeGeo(4.92, 1.62, 0.44, 0.06, 0.08, 4.5);
+    var workshopRoof = new THREE.Mesh(workshopRoofGeo, MATS.kawaraRoofMat);
+    workshopRoof.position.set(0, 2.30, -0.78);
+    workshopRoof.castShadow = true;
+    loomGroup.add(workshopRoof);
+
+    var workshopRidge = new THREE.Mesh(
+      GeoBuilders.createChamferedBeam(5.02, 0.18, 0.20, 0.03, 'x'),
+      MATS.kawaraRoofMat
     );
-    workshopRoofSlope.position.set(0, 2.52, -0.04);
-    workshopRoofSlope.rotation.x = 0.26;
-    workshopRoofSlope.castShadow = true;
-    loomGroup.add(workshopRoofSlope);
+    workshopRidge.position.set(0, 2.77, -0.78);
+    loomGroup.add(workshopRidge);
+
+    for (var wgSide = -1; wgSide <= 1; wgSide += 2) {
+      var wOnigawara = new THREE.Mesh(
+        GeoBuilders.createChamferedBeam(0.14, 0.26, 0.24, 0.03, 'x'),
+        MATS.kawaraRoofMat
+      );
+      wOnigawara.position.set(wgSide * 2.50, 2.82, -0.78);
+      var wHafaita = new THREE.Mesh(
+        GeoBuilders.createChamferedBeam(0.06, 0.16, 1.68, 0.015, 'z'),
+        MATS.boardDeckWalnutMat
+      );
+      wHafaita.position.set(wgSide * 2.46, 2.48, 0.02);
+      wHafaita.rotation.x = 0.265;
+      loomGroup.add(wOnigawara, wHafaita);
+    }
 
     for (var wri2 = 0; wri2 < 9; wri2++) {
       var rafterX = -2.16 + wri2 * 0.54;
       var wRafter = new THREE.Mesh(
-        GeoBuilders.createChamferedBeam(0.075, 0.085, 1.58, 0.014, 'z'),
-        MATS.fixedRungTimberMat
+        GeoBuilders.createChamferedBeam(0.075, 0.085, 1.60, 0.014, 'z'),
+        MATS.architecturalHinokiMat
       );
-      wRafter.position.set(rafterX, 2.44, -0.04);
-      wRafter.rotation.x = 0.26;
+      wRafter.position.set(rafterX, 2.43, 0.02);
+      wRafter.rotation.x = 0.265;
       loomGroup.add(wRafter);
     }
 
@@ -2287,10 +3575,10 @@
       GeoBuilders.createChamferedBeam(4.68, 0.11, 0.11, 0.02, 'x'),
       MATS.boardDeckWalnutMat
     );
-    frontEaveBeam.position.set(0, 2.54, -0.58);
+    frontEaveBeam.position.set(0, 2.54, -0.60);
     loomGroup.add(frontEaveBeam);
 
-    // 焼杉板の背板（幅 4.1m × 高さ 1.92m、蓄積する明るい檜短横木と朱塗太鼓橋を鮮烈に浮かび上がらせる）
+    // 焼杉背板＋軒下落ち影（乗算 Linear AO グラデーション帯で内部に明度 8〜15% の深い暗部を形成）
     var loomBackdrop = new THREE.Mesh(
       GeoBuilders.createChamferedBeam(4.12, 1.92, 0.08, 0.018, 'x'),
       MATS.charredCedarMat
@@ -2299,12 +3587,21 @@
     loomBackdrop.receiveShadow = true;
     loomGroup.add(loomBackdrop);
 
-    // あみだ本体の縦棒と同系統の角面取り檜縦桟6本（幅0.09×奥行0.07×高さ1.88m、間隔0.68m、上下真鍮金具）
+    var loomEaveShade = new THREE.Mesh(
+      new THREE.PlaneGeometry(4.10, 1.15),
+      MATS.eaveShadeAoMat
+    );
+    loomEaveShade.position.set(0, 1.68, 0.142);
+    loomEaveShade.rotation.y = Math.PI;
+    loomEaveShade.renderOrder = 1;
+    loomGroup.add(loomEaveShade);
+
+    // 組木架台の縦桟6本（architecturalHinokiMat に分離し、蓄積する明るい描き足し横桟を際立たせる）
     for (var lw = 0; lw < 6; lw++) {
       var lxSlat = -1.7 + lw * 0.68;
       var kumikiSlat = new THREE.Mesh(
         GeoBuilders.createChamferedBeam(0.09, 1.88, 0.07, 0.016, 'z'),
-        MATS.playerShortRungMat
+        MATS.architecturalHinokiMat
       );
       kumikiSlat.position.set(lxSlat, 1.32, 0.08);
       kumikiSlat.castShadow = true;
@@ -2321,12 +3618,12 @@
       }
     }
 
-    // 軒桁に吊るされた真鍮枠の六角釣灯籠6基（連鎖達成時に1基ずつ黄金点灯）
+    // 軒桁の六角釣灯籠6基（楮和紙 washiLanternOffMat → 連鎖達成時に washiLanternLitMat 点灯）
     var loomResonanceOrbs = [];
-    var hexLanternCapGeo = GeoBuilders.createHexLanternRoofGeo(0.17, 0.12);
+    var hexLanternCapGeo = GeoBuilders.createHexLanternRoofGeo(0.17, 0.12, true);
     for (var ro = 0; ro < 6; ro++) {
       var hLanternGrp = new THREE.Group();
-      hLanternGrp.position.set(-1.65 + ro * 0.66, 2.34, -0.56);
+      hLanternGrp.position.set(-1.65 + ro * 0.66, 2.34, -0.58);
 
       var cord = new THREE.Mesh(
         new THREE.CylinderGeometry(0.014, 0.014, 0.18, 8),
@@ -2337,7 +3634,7 @@
       hexCap.position.y = 0.03;
       var hexCore = new THREE.Mesh(
         new THREE.CylinderGeometry(0.105, 0.095, 0.19, 6),
-        MATS.lanternOffPaperMat
+        MATS.washiLanternOffMat
       );
       hexCore.position.y = -0.06;
       var hexBottom = new THREE.Mesh(
@@ -2354,7 +3651,7 @@
     var accumulatedLinesGroup = new THREE.Group();
     loomGroup.add(accumulatedLinesGroup);
 
-    // 大工仕事場の文脈小道具（木挽き馬・予備檜角材束5本・作りかけ朱塗アーチ見本・木槌）
+    // 大工仕事場の文脈小道具（architecturalHinokiMat & weatheredBengaraBridgeMat を使用し主役色を温存）
     var workbenchSubGroup = new THREE.Group();
     workbenchSubGroup.position.set(-0.58, 0, -1.06);
     workbenchSubGroup.rotation.y = 0.22;
@@ -2372,7 +3669,7 @@
       for (var hlFB = -1; hlFB <= 1; hlFB += 2) {
         var horseLeg = new THREE.Mesh(
           GeoBuilders.createChamferedBeam(0.075, 0.64, 0.075, 0.014, 'z'),
-          MATS.fixedRungTimberMat
+          MATS.architecturalHinokiMat
         );
         horseLeg.position.set(hlSide * 0.44, 0.3, hlFB * 0.14);
         horseLeg.rotation.x = -hlFB * 0.24;
@@ -2381,9 +3678,8 @@
         workbenchSubGroup.add(horseLeg);
       }
     }
-    workbenchSubGroup.add(GeoBuilders.createContactAO(MATS, 0.72, 0.38));
+    workbenchSubGroup.add(GeoBuilders.createRectContactAO(MATS, 0.66, 0.34));
 
-    // 木挽き馬の上に乗る作りかけ朱塗太鼓橋アーチ見本と木槌
     var sampleArchPts = [];
     for (var sai = 0; sai <= 10; sai++) {
       var sat = sai / 10;
@@ -2393,7 +3689,7 @@
     }
     var sampleArchMesh = new THREE.Mesh(
       new THREE.TubeGeometry(new THREE.CatmullRomCurve3(sampleArchPts), 14, 0.042, 10, false),
-      MATS.playerArchBridgeMat
+      MATS.weatheredBengaraBridgeMat
     );
     sampleArchMesh.castShadow = true;
     workbenchSubGroup.add(sampleArchMesh);
@@ -2407,14 +3703,13 @@
     );
     var malletHandle = new THREE.Mesh(
       new THREE.CylinderGeometry(0.022, 0.026, 0.36, 12),
-      MATS.playerShortRungMat
+      MATS.architecturalHinokiMat
     );
     malletHandle.rotation.z = Math.PI * 0.5;
     malletHandle.position.x = -0.18;
     malletGrp.add(malletHead, malletHandle);
     workbenchSubGroup.add(malletGrp);
 
-    // 予備の檜角材束（5本ピラミッド積み）
     var timberStackGrp = new THREE.Group();
     timberStackGrp.position.set(1.05, 0, -0.88);
     timberStackGrp.rotation.y = -0.15;
@@ -2427,18 +3722,17 @@
     ];
     var spareBeamGeo = GeoBuilders.createChamferedBeam(0.96, 0.105, 0.105, 0.018, 'x');
     for (var spb = 0; spb < spareCoords.length; spb++) {
-      var spTimber = new THREE.Mesh(spareBeamGeo, MATS.playerShortRungMat);
+      var spTimber = new THREE.Mesh(spareBeamGeo, MATS.architecturalHinokiMat);
       spTimber.position.set(0, spareCoords[spb].y, spareCoords[spb].z);
       spTimber.castShadow = true;
       timberStackGrp.add(spTimber);
     }
-    timberStackGrp.add(GeoBuilders.createContactAO(MATS, 0.58, 0.28));
+    timberStackGrp.add(GeoBuilders.createRectContactAO(MATS, 0.56, 0.26));
     loomGroup.add(timberStackGrp);
 
     // -----------------------------------------------------------------------
-    // 5-3-1. 画面左（x = +7.55, z = 9.6, rotation.y = +0.54）：
-    // 「川辺の景品屋台（お宝飾り東屋）＆拾い物木桶」— 獲得景品がひな壇飾り皿へ実物蓄積
-    // ローカル -Z がカメラ正面方向を向く
+    // 3-4-1. 画面左（x = +7.25, z = 10.2）：
+    // 「川辺の景品屋台（お宝飾り東屋）＆拾い物木桶」（照り反り本瓦切妻屋根・懸垂紅白幕・軒下落ち影・角丸矩形AO）
     // -----------------------------------------------------------------------
     var shelfGroup = new THREE.Group();
     var shelfGroundY = terrainHeightAt(7.25, 10.2);
@@ -2446,9 +3740,8 @@
     shelfGroup.rotation.y = 0.54;
     scene.add(shelfGroup);
 
-    // 屋台床基壇（幅4.8m × 奥行1.55m）＋接地AO
     var stallFloor = new THREE.Mesh(
-      GeoBuilders.createChamferedBeam(4.72, 0.18, 1.52, 0.035, 'x'),
+      GeoBuilders.createChamferedBeam(4.8, 0.18, 1.6, 0.035, 'x'),
       MATS.boardDeckWalnutMat
     );
     stallFloor.position.set(0, 0.07, 0);
@@ -2456,11 +3749,12 @@
     stallFloor.receiveShadow = true;
     shelfGroup.add(stallFloor);
 
-    var stallGroundAo = GeoBuilders.createContactAO(MATS, 2.65, 1.02);
+    // 屋台基壇 4.8m × 1.6m に角丸矩形AOを密着
+    var stallGroundAo = GeoBuilders.createRectContactAO(MATS, 2.65, 1.02);
     stallGroundAo.position.set(0, 0.015, 0);
     shelfGroup.add(stallGroundAo);
 
-    // 4本の面取り檜角柱（0.16×2.05×0.16m）
+    // 4本の面取り檜角柱（architecturalHinokiMat）
     var stallPostCoords = [
       { x: -2.2, z: -0.64 },
       { x: 2.2, z: -0.64 },
@@ -2470,88 +3764,122 @@
     var stallPostGeo = GeoBuilders.createChamferedBeam(0.16, 2.05, 0.16, 0.028, 'z');
     for (var spi = 0; spi < stallPostCoords.length; spi++) {
       var spc = stallPostCoords[spi];
-      var sPost = new THREE.Mesh(stallPostGeo, MATS.playerShortRungMat);
+      var sPost = new THREE.Mesh(stallPostGeo, MATS.architecturalHinokiMat);
       sPost.position.set(spc.x, 1.12, spc.z);
       sPost.castShadow = true;
       sPost.receiveShadow = true;
       shelfGroup.add(sPost);
     }
 
-    // 背面腰板スクリーン（景品のシルエットを引き立てる濃色格子腰壁）
+    // 濃色背面腰板＋軒下落ち影 Linear AO（内部に明度 8〜15% の深い暗部を作り獲得景品を劇的に浮かび上がらせる）
     var stallBackWall = new THREE.Mesh(
-      GeoBuilders.createChamferedBeam(4.42, 1.68, 0.1, 0.02, 'x'),
-      MATS.boardDeckWalnutMat
+      GeoBuilders.createChamferedBeam(4.44, 1.82, 0.1, 0.02, 'x'),
+      MATS.structuralSubTimberMat
     );
-    stallBackWall.position.set(0, 1.0, 0.68);
+    stallBackWall.position.set(0, 1.06, 0.68);
     stallBackWall.castShadow = true;
     stallBackWall.receiveShadow = true;
     shelfGroup.add(stallBackWall);
 
-    // 反りを持つ切妻屋根（濃瓦色段葺き屋根＋棟木＋破風板＋垂木10本、棟高さ 2.85m）
-    var frontRoofSlope = new THREE.Mesh(
-      GeoBuilders.createChamferedBeam(5.06, 0.11, 1.18, 0.025, 'x'),
-      MATS.darkRoofSlateLacquerMat
+    var stallEaveShade = new THREE.Mesh(
+      new THREE.PlaneGeometry(4.40, 1.18),
+      MATS.eaveShadeAoMat
     );
-    frontRoofSlope.position.set(0, 2.46, -0.46);
-    frontRoofSlope.rotation.x = 0.56;
-    frontRoofSlope.castShadow = true;
-    var rearRoofSlope = new THREE.Mesh(
-      GeoBuilders.createChamferedBeam(5.06, 0.11, 1.18, 0.025, 'x'),
-      MATS.darkRoofSlateLacquerMat
-    );
-    rearRoofSlope.position.set(0, 2.46, 0.46);
-    rearRoofSlope.rotation.x = -0.56;
-    rearRoofSlope.castShadow = true;
-    var ridgePole = new THREE.Mesh(
-      GeoBuilders.createChamferedBeam(5.16, 0.16, 0.18, 0.04, 'x'),
-      MATS.darkRoofSlateLacquerMat
-    );
-    ridgePole.position.set(0, 2.81, 0);
-    shelfGroup.add(frontRoofSlope, rearRoofSlope, ridgePole);
+    stallEaveShade.position.set(0, 1.42, 0.625);
+    stallEaveShade.rotation.y = Math.PI;
+    stallEaveShade.renderOrder = 1;
+    shelfGroup.add(stallEaveShade);
 
-    // 棟両端の真鍮鬼瓦キャップと垂木10本
+    // 12分割照り反り曲面本瓦の切妻屋根＋段積み棟瓦＋両端鬼瓦＋反り破風板＋軒先丸瓦小口
+    var stallRoofSlopeGeo = GeoBuilders.createCurvedKawaraRoofSlopeGeo(5.12, 1.14, 0.68, 0.075, 0.08, 4.5);
+    var frontRoofSlope = new THREE.Mesh(stallRoofSlopeGeo, MATS.kawaraRoofMat);
+    frontRoofSlope.rotation.y = Math.PI;
+    frontRoofSlope.position.set(0, 2.18, 0);
+    frontRoofSlope.castShadow = true;
+
+    var rearRoofSlope = new THREE.Mesh(stallRoofSlopeGeo, MATS.kawaraRoofMat);
+    rearRoofSlope.position.set(0, 2.18, 0);
+    rearRoofSlope.castShadow = true;
+
+    var ridgeStackLow = new THREE.Mesh(
+      GeoBuilders.createChamferedBeam(5.20, 0.11, 0.22, 0.025, 'x'),
+      MATS.kawaraRoofMat
+    );
+    ridgeStackLow.position.set(0, 2.90, 0);
+    var ridgeStackHigh = new THREE.Mesh(
+      GeoBuilders.createChamferedBeam(5.26, 0.10, 0.15, 0.025, 'x'),
+      MATS.kawaraRoofMat
+    );
+    ridgeStackHigh.position.set(0, 2.99, 0);
+    shelfGroup.add(frontRoofSlope, rearRoofSlope, ridgeStackLow, ridgeStackHigh);
+
     for (var geSide = -1; geSide <= 1; geSide += 2) {
-      var ridgeBrassCap = new THREE.Mesh(
-        GeoBuilders.createChamferedBeam(0.14, 0.2, 0.22, 0.03, 'x'),
+      var onigawara = new THREE.Mesh(
+        GeoBuilders.createChamferedBeam(0.14, 0.28, 0.26, 0.03, 'x'),
+        MATS.kawaraRoofMat
+      );
+      onigawara.position.set(geSide * 2.60, 3.02, 0);
+      var oniCrest = new THREE.Mesh(
+        new THREE.SphereGeometry(0.065, 10, 8),
         MATS.brassGoldMetalMat
       );
-      ridgeBrassCap.position.set(geSide * 2.56, 2.82, 0);
-      shelfGroup.add(ridgeBrassCap);
+      oniCrest.position.set(geSide * 2.63, 3.05, 0);
+
+      // 反り破風板（厚さ 0.06m）
+      for (var hfFB = -1; hfFB <= 1; hfFB += 2) {
+        var hafuCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(geSide * 2.55, 2.86, 0),
+          new THREE.Vector3(geSide * 2.55, 2.45, hfFB * 0.56),
+          new THREE.Vector3(geSide * 2.55, 2.16, hfFB * 1.12)
+        ]);
+        var hafuBoard = new THREE.Mesh(
+          new THREE.TubeGeometry(hafuCurve, 12, 0.042, 6, false),
+          MATS.boardDeckWalnutMat
+        );
+        shelfGroup.add(hafuBoard);
+      }
+      shelfGroup.add(onigawara, oniCrest);
     }
+
     for (var rfI = 0; rfI < 10; rfI++) {
       var rfX = -2.2 + (rfI / 9) * 4.4;
       var rafterF = new THREE.Mesh(
-        GeoBuilders.createChamferedBeam(0.07, 0.08, 1.16, 0.014, 'z'),
-        MATS.playerShortRungMat
+        GeoBuilders.createChamferedBeam(0.07, 0.08, 1.14, 0.014, 'z'),
+        MATS.architecturalHinokiMat
       );
-      rafterF.position.set(rfX, 2.38, -0.46);
-      rafterF.rotation.x = 0.56;
+      rafterF.position.set(rfX, 2.42, -0.52);
+      rafterF.rotation.x = 0.54;
       shelfGroup.add(rafterF);
     }
 
-    // 屋台軒下の立体ひだ紅白飾り幕（文字・記号ゼロ）＋中央の小さな木彫り王冠＆リンゴ紋章オブジェ
-    var pleatGeo = new THREE.CylinderGeometry(0.16, 0.19, 0.24, 12, 1, false, 0, Math.PI);
-    for (var pli = 0; pli < 12; pli++) {
-      var pleat = new THREE.Mesh(
-        pleatGeo,
-        pli % 2 === 0 ? MATS.cushionCoralClothMat : MATS.heroFaceIvoryMat
+    // 3-4-1. 屋台軒下の6スパン懸垂ドレープ紅白幕（半円柱12個を廃止し布暖簾メッシュ＋真鍮花留め7個に置換）
+    var valanceGeo = GeoBuilders.createDrapedValanceGeo(4.4, 0.38);
+    var valanceMesh = new THREE.Mesh(valanceGeo, MATS.buntingClothMat);
+    valanceMesh.position.set(0, 2.04, -0.76);
+    valanceMesh.castShadow = true;
+    shelfGroup.add(valanceMesh);
+
+    for (var rosI = 0; rosI <= 6; rosI++) {
+      var rosX = -2.2 + (rosI / 6) * 4.4;
+      var rosette = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.042, 0.042, 0.026, 10),
+        MATS.brassGoldMetalMat
       );
-      pleat.position.set(-1.98 + pli * 0.36, 2.02, -0.74);
-      pleat.rotation.y = Math.PI;
-      pleat.castShadow = true;
-      shelfGroup.add(pleat);
+      rosette.rotation.x = Math.PI * 0.5;
+      rosette.position.set(rosX, 2.19, -0.78);
+      shelfGroup.add(rosette);
     }
 
-    // 軒中央のお宝屋台エンブレム（ミニ黄金王冠＋完熟リンゴの立体彫刻、文字なし）
+    // 軒中央の立体お宝紋章（文字ゼロ）
     var emblemCrown = GeoBuilders.createGoalItemMesh(MATS, 'crown');
     emblemCrown.scale.setScalar(0.46);
-    emblemCrown.position.set(-0.22, 2.18, -0.78);
+    emblemCrown.position.set(-0.22, 2.22, -0.82);
     var emblemApple = GeoBuilders.createGoalItemMesh(MATS, 'fruit');
     emblemApple.scale.setScalar(0.44);
-    emblemApple.position.set(0.24, 2.18, -0.78);
+    emblemApple.position.set(0.24, 2.22, -0.82);
     shelfGroup.add(emblemCrown, emblemApple);
 
-    // 軒先左右に暖色発光する丸提灯2基（LatheGeometry 20分割＋竹ひごリブリング付き）
+    // 軒先左右の楮和紙丸提灯2基（火袋炎グラデーション washiLanternLitMat）
     var chochinPts = [];
     for (var chi = 0; chi <= 16; chi++) {
       var cht = chi / 16;
@@ -2561,9 +3889,9 @@
     var chochinBodyGeo = new THREE.LatheGeometry(chochinPts, 20);
     for (var chSide = -1; chSide <= 1; chSide += 2) {
       var chGrp = new THREE.Group();
-      chGrp.position.set(chSide * 2.08, 1.54, -0.82);
+      chGrp.position.set(chSide * 2.08, 1.54, -0.84);
 
-      var chBody = new THREE.Mesh(chochinBodyGeo, MATS.lanternGlowAmberMat);
+      var chBody = new THREE.Mesh(chochinBodyGeo, MATS.washiLanternLitMat);
       var chCapB = new THREE.Mesh(
         new THREE.CylinderGeometry(0.085, 0.075, 0.05, 16),
         MATS.blackLacquerPlateMat
@@ -2581,8 +3909,8 @@
         var ribT = ribI / 4;
         var ribR = 0.052 + Math.sin(ribT * Math.PI) * 0.166;
         var bambooRib = new THREE.Mesh(
-          new THREE.TorusGeometry(ribR, 0.008, 8, 20),
-          MATS.darkRoofSlateLacquerMat
+          new THREE.TorusGeometry(ribR, 0.007, 8, 20),
+          MATS.blackLacquerPlateMat
         );
         bambooRib.rotation.x = Math.PI * 0.5;
         bambooRib.position.y = ribT * 0.44;
@@ -2591,7 +3919,7 @@
       shelfGroup.add(chGrp);
     }
 
-    // 3段ひな壇（y = 0.36, 0.82, 1.28、カメラ側 -Z へ階段状に下がる）＋最上段特等席（y = 1.74）
+    // 3段ひな壇＋最上段特等席＋鏡面黒漆丸飾り皿14枚
     var shelfTierHeights = [0.36, 0.82, 1.28, 1.74];
     var shelfTierZ = [-0.44, -0.04, 0.34, 0.46];
     var shelfTierWidths = [4.26, 4.26, 4.26, 1.92];
@@ -2616,7 +3944,6 @@
       shelfGroup.add(feltCloth);
     }
 
-    // 最上段中央奥の金縁ミニ衝立（特等お宝アルコーブ）
     var byobuFrame = new THREE.Mesh(
       GeoBuilders.createChamferedBeam(1.78, 0.62, 0.06, 0.016, 'x'),
       MATS.brassGoldMetalMat
@@ -2629,14 +3956,12 @@
     byobuPanel.position.set(0, 2.04, 0.625);
     shelfGroup.add(byobuFrame, byobuPanel);
 
-    // 開始時点から並んでいる黒漆の丸飾り皿（半径0.22m、計14枚：下段5＋中段4＋上段3＋特等席2）
     var saucerPts = [
       new THREE.Vector2(0.005, 0),
       new THREE.Vector2(0.16, 0),
-      new THREE.Vector2(0.22, 0.038),
-      new THREE.Vector2(0.195, 0.042),
-      new THREE.Vector2(0.15, 0.018),
-      new THREE.Vector2(0.005, 0.018)
+      new THREE.Vector2(0.214, 0.028),
+      new THREE.Vector2(0.198, 0.030),
+      new THREE.Vector2(0.005, 0.030)
     ];
     var blackPlateGeo = new THREE.LatheGeometry(saucerPts, 24);
     var plateGoldRimGeo = new THREE.TorusGeometry(0.208, 0.009, 8, 24);
@@ -2676,23 +4001,38 @@
       }
     }
 
-    // 屋台手前脇の竹タガ2本巻き拾い物木桶（直径1.05m × 高さ0.42m、ガラクタ実物蓄積先）
+    // 拾い物木桶
     var junkCrateGroup = new THREE.Group();
     junkCrateGroup.position.set(0.86, 0, -1.08);
     shelfGroup.add(junkCrateGroup);
 
-    var tubPts = [
+    var tubOuterPts = [
       new THREE.Vector2(0.005, 0),
       new THREE.Vector2(0.45, 0),
-      new THREE.Vector2(0.525, 0.42),
-      new THREE.Vector2(0.47, 0.42),
-      new THREE.Vector2(0.41, 0.06),
-      new THREE.Vector2(0.005, 0.06)
+      new THREE.Vector2(0.525, 0.41)
     ];
-    var tubMesh = new THREE.Mesh(new THREE.LatheGeometry(tubPts, 24), MATS.boardDeckWalnutMat);
+    var tubOuterGeo = new THREE.LatheGeometry(tubOuterPts, 24);
+    var tubRimGeo = new THREE.TorusGeometry(0.496, 0.030, 10, 24);
+    tubRimGeo.rotateX(Math.PI * 0.5);
+    tubRimGeo.translate(0, 0.41, 0);
+    var tubFloorGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.06, 24);
+    tubFloorGeo.translate(0, 0.03, 0);
+    var tubMesh = new THREE.Mesh(
+      GeoBuilders.mergeGeometries([tubOuterGeo, tubRimGeo, tubFloorGeo]),
+      MATS.boardDeckWalnutMat
+    );
+    var tubInnerLiner = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.47, 0.41, 0.35, 24, 1, true),
+      new THREE.MeshStandardMaterial({
+        color: 0x26180f,
+        roughness: 0.88,
+        side: THREE.BackSide
+      })
+    );
+    tubInnerLiner.position.y = 0.235;
     tubMesh.castShadow = true;
     tubMesh.receiveShadow = true;
-    junkCrateGroup.add(tubMesh);
+    junkCrateGroup.add(tubMesh, tubInnerLiner);
 
     for (var hoopI = 0; hoopI < 2; hoopI++) {
       var hy = hoopI === 0 ? 0.14 : 0.31;
@@ -2712,8 +4052,8 @@
     var accumulatedJunkGroup = new THREE.Group();
     junkCrateGroup.add(accumulatedJunkGroup);
 
-    // 真鍮飾り鋲 InstancedMesh（屋台と組木架台の梁を締める64個の鎚目真鍮鋲、クローンマテリアル使用）
-    var brassStudGeo = new THREE.SphereGeometry(0.044, 12, 10);
+    // 真鍮飾り鋲 InstancedMesh（64個）
+    var brassStudGeo = new THREE.SphereGeometry(0.042, 12, 10);
     var brassPegsInstanced = new THREE.InstancedMesh(
       brassStudGeo,
       MATS.brassGoldMetalMat.clone(),
@@ -2747,25 +4087,38 @@
     scene.add(brassPegsInstanced);
 
     // -----------------------------------------------------------------------
-    // 5-2-4. 段階灯籠3基・祝祭灯籠4基・音響四脚半鐘櫓の川岸テラス完全接地
+    // 3-4-2. 段階灯籠3基・祝祭灯籠4基（蕨手6隅笠屋根＋格子桟和紙火袋＋個体差・苔添え石）・本瓦半鐘櫓
     // -----------------------------------------------------------------------
+    var warabiteRoofGeo = GeoBuilders.createHexLanternRoofGeo(0.39, 0.29, true);
+
     function createHexWoodFirebox(MATS, lit) {
       var fbGrp = new THREE.Group();
       var paperCore = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.175, 0.165, 0.38, 6),
-        lit ? MATS.lanternGlowAmberMat : MATS.lanternOffPaperMat
+        new THREE.CylinderGeometry(0.172, 0.162, 0.38, 6),
+        lit ? MATS.washiLanternLitMat : MATS.washiLanternOffMat
       );
       paperCore.castShadow = true;
       fbGrp.add(paperCore);
 
+      // 6本の縦桟＋上下・中央の横格子桟（木枠格子ディテール）
       for (var hc = 0; hc < 6; hc++) {
         var hang = (hc / 6) * Math.PI * 2 + Math.PI / 6;
         var ribBar = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.018, 0.018, 0.4, 6),
-          MATS.boardDeckWalnutMat
+          new THREE.CylinderGeometry(0.017, 0.017, 0.40, 6),
+          MATS.structuralSubTimberMat
         );
         ribBar.position.set(Math.cos(hang) * 0.178, 0, Math.sin(hang) * 0.178);
         fbGrp.add(ribBar);
+      }
+      for (var hrIdx = -1; hrIdx <= 1; hrIdx++) {
+        var hRing = new THREE.Mesh(
+          new THREE.TorusGeometry(0.176, 0.012, 6, 6),
+          MATS.structuralSubTimberMat
+        );
+        hRing.rotation.x = Math.PI * 0.5;
+        hRing.rotation.z = Math.PI / 6;
+        hRing.position.y = hrIdx * 0.11;
+        fbGrp.add(hRing);
       }
       return { group: fbGrp, core: paperCore };
     }
@@ -2779,6 +4132,7 @@
 
       var lGrp = new THREE.Group();
       lGrp.position.set(slX, slY, slZ);
+      lGrp.rotation.y = (sl - 1) * 0.08;
 
       var plinth = new THREE.Mesh(
         GeoBuilders.createChamferedBeam(0.64, 0.16, 0.64, 0.03, 'x'),
@@ -2797,7 +4151,7 @@
       lPost.castShadow = true;
 
       var middleTable = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.28, 0.22, 0.08, 6),
+        new THREE.CylinderGeometry(0.29, 0.22, 0.08, 6),
         MATS.pedestalStoneMat
       );
       middleTable.position.y = postH + 0.11;
@@ -2805,14 +4159,11 @@
       var fbObj = createHexWoodFirebox(MATS, sl === 0);
       fbObj.group.position.y = postH + 0.34;
 
-      var roof = new THREE.Mesh(
-        GeoBuilders.createHexLanternRoofGeo(0.38, 0.28),
-        MATS.pedestalStoneMat
-      );
+      var roof = new THREE.Mesh(warabiteRoofGeo, MATS.pedestalStoneMat);
       roof.position.y = postH + 0.53;
       roof.castShadow = true;
 
-      var slAo = GeoBuilders.createContactAO(MATS, 0.54, 0.54);
+      var slAo = GeoBuilders.createRectContactAO(MATS, 0.44, 0.44);
       slAo.position.y = 0.015;
 
       lGrp.add(plinth, lPost, middleTable, fbObj.group, roof, slAo);
@@ -2825,19 +4176,21 @@
       stageLanterns.push({ group: lGrp, firebox: fbObj.core, unlocked: sl === 0 });
     }
 
-    // 祝祭灯籠4基（両岸テラス x = ±6.25, z = 13.0, 18.5 に完全接地、六角木枠和紙火袋＋宝珠笠屋根）
+    // 祝祭灯籠4基（±0.14 rad 回転差、0.94〜1.07 スケール差、礎石周りの苔添え石2〜3個でコピペ感を根絶）
     var festivalLanterns = [];
-    var festCoords = [
-      { x: -6.25, z: 13.5 },
-      { x: -6.25, z: 18.8 },
-      { x: 6.25, z: 13.5 },
-      { x: 6.25, z: 18.8 }
+    var festSpecs = [
+      { x: -6.28, z: 13.5, rot: 0.13, scale: 1.05, rocks: 3 },
+      { x: -6.18, z: 18.9, rot: -0.11, scale: 0.95, rocks: 2 },
+      { x: 6.24, z: 13.6, rot: -0.14, scale: 0.98, rocks: 3 },
+      { x: 6.32, z: 18.7, rot: 0.10, scale: 1.07, rocks: 2 }
     ];
-    for (var fl = 0; fl < festCoords.length; fl++) {
-      var fc = festCoords[fl];
+    for (var fl = 0; fl < festSpecs.length; fl++) {
+      var fc = festSpecs[fl];
       var fyGround = terrainHeightAt(fc.x, fc.z);
       var fGrp = new THREE.Group();
       fGrp.position.set(fc.x, fyGround, fc.z);
+      fGrp.rotation.y = fc.rot;
+      fGrp.scale.setScalar(fc.scale);
 
       var fPlinth = new THREE.Mesh(
         GeoBuilders.createChamferedBeam(0.62, 0.16, 0.62, 0.03, 'x'),
@@ -2852,7 +4205,7 @@
       fPost.castShadow = true;
 
       var fTable = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.28, 0.22, 0.08, 6),
+        new THREE.CylinderGeometry(0.29, 0.22, 0.08, 6),
         MATS.pedestalStoneMat
       );
       fTable.position.y = 1.16;
@@ -2860,22 +4213,32 @@
       var fBoxObj = createHexWoodFirebox(MATS, false);
       fBoxObj.group.position.y = 1.38;
 
-      var fRoof = new THREE.Mesh(
-        GeoBuilders.createHexLanternRoofGeo(0.38, 0.28),
-        MATS.pedestalStoneMat
-      );
+      var fRoof = new THREE.Mesh(warabiteRoofGeo, MATS.pedestalStoneMat);
       fRoof.position.y = 1.57;
       fRoof.castShadow = true;
 
-      var fAo = GeoBuilders.createContactAO(MATS, 0.54, 0.54);
+      var fAo = GeoBuilders.createRectContactAO(MATS, 0.46, 0.46);
       fAo.position.y = 0.015;
-
       fGrp.add(fPlinth, fPost, fTable, fBoxObj.group, fRoof, fAo);
+
+      // 礎石周りの苔・小石添え石（2〜3個）
+      for (var cri = 0; cri < fc.rocks; cri++) {
+        var cAng = fl * 1.7 + cri * 2.15;
+        var cDist = 0.36 + (cri % 2) * 0.10;
+        var compStone = new THREE.Mesh(rockGeoSmall, MATS.canalStoneWallMat);
+        compStone.position.set(Math.cos(cAng) * cDist, 0.05, Math.sin(cAng) * cDist);
+        var csScale = 0.75 + detRand(fl * 7 + cri) * 0.55;
+        compStone.scale.set(csScale * 1.2, csScale * 0.75, csScale);
+        compStone.rotation.y = cAng;
+        compStone.castShadow = true;
+        fGrp.add(compStone);
+      }
+
       scene.add(fGrp);
       festivalLanterns.push(fBoxObj.core);
     }
 
-    // 画面左岸テラス手前（x = +6.15, z = 1.0）：木製四脚櫓フレームに吊るされた真鍮半鐘（サウンドON/OFF）
+    // 音響四脚半鐘櫓（照り反り本瓦屋根 kawaraRoofMat ＋ 角丸矩形AO）
     var soundBellGroup = new THREE.Group();
     var bellGroundY = terrainHeightAt(5.95, 4.9);
     soundBellGroup.position.set(5.95, bellGroundY, 4.9);
@@ -2907,16 +4270,21 @@
       MATS.boardDeckWalnutMat
     );
     belfryBeam.position.y = 1.36;
-    var belfryCapL = new THREE.Mesh(
-      GeoBuilders.createChamferedBeam(0.92, 0.06, 0.46, 0.015, 'x'),
-      MATS.darkRoofSlateLacquerMat
+
+    var belfryRoofGeo = GeoBuilders.createCurvedKawaraRoofSlopeGeo(1.04, 0.48, 0.24, 0.035, 0.055, 2);
+    var belfryCapF = new THREE.Mesh(belfryRoofGeo, MATS.kawaraRoofMat);
+    belfryCapF.rotation.y = Math.PI;
+    belfryCapF.position.set(0, 1.38, 0);
+    belfryCapF.castShadow = true;
+    var belfryCapB = new THREE.Mesh(belfryRoofGeo, MATS.kawaraRoofMat);
+    belfryCapB.position.set(0, 1.38, 0);
+    belfryCapB.castShadow = true;
+    var belfryRidge = new THREE.Mesh(
+      GeoBuilders.createChamferedBeam(1.10, 0.10, 0.11, 0.02, 'x'),
+      MATS.kawaraRoofMat
     );
-    belfryCapL.position.set(0, 1.49, -0.18);
-    belfryCapL.rotation.x = 0.42;
-    var belfryCapR = belfryCapL.clone();
-    belfryCapR.position.z = 0.18;
-    belfryCapR.rotation.x = -0.42;
-    soundBellGroup.add(belfryBeam, belfryCapL, belfryCapR);
+    belfryRidge.position.set(0, 1.64, 0);
+    soundBellGroup.add(belfryBeam, belfryCapF, belfryCapB, belfryRidge);
 
     var hanshoPts = [
       new THREE.Vector2(0.24, 0),
@@ -2940,7 +4308,7 @@
     bellHalo.rotation.x = Math.PI * 0.5;
     bellHalo.position.y = 0.94;
 
-    var bellAo = GeoBuilders.createContactAO(MATS, 0.62, 0.62);
+    var bellAo = GeoBuilders.createRectContactAO(MATS, 0.54, 0.54);
     bellAo.position.y = 0.015;
     soundBellGroup.add(bellDome, bellHalo, bellAo);
     soundBellGroup.traverse(function (ch) {
@@ -2949,7 +4317,7 @@
     scene.add(soundBellGroup);
 
     // -----------------------------------------------------------------------
-    // 盤面コンテナと対話3Dコントロール（腕木支持付き脇クッション皿／鞍型台座付き太鼓・ベル）
+    // 盤面コンテナと対話3Dコントロール
     // -----------------------------------------------------------------------
     var boardGroup = new THREE.Group();
     scene.add(boardGroup);
@@ -2963,7 +4331,7 @@
     var previewGroup = new THREE.Group();
     boardGroup.add(previewGroup);
 
-    // 5-2-4. 脇クッション受け皿（橋の左外枠梁 rimX = local +1.11m から2本の腕木と方杖で構造支持、空中浮遊AO廃止）
+    // 脇クッション受け皿（下部耳桁 sideRim y=-0.26m へしっかり腕木・方杖を連結）
     var sideCushionTray = new THREE.Group();
     sideCushionTray.position.set(-4.6, 0.04, 6.0);
 
@@ -2972,8 +4340,7 @@
       new THREE.Vector2(0.56, -0.04),
       new THREE.Vector2(0.76, 0.16),
       new THREE.Vector2(0.72, 0.18),
-      new THREE.Vector2(0.52, 0.02),
-      new THREE.Vector2(0.005, 0.02)
+      new THREE.Vector2(0.005, 0.18)
     ];
     var rattanBasket = new THREE.Mesh(
       new THREE.LatheGeometry(basketPts, 24),
@@ -3002,34 +4369,33 @@
     cushionInnerAo.position.y = 0.03;
     sideCushionTray.add(rattanBasket, cushionRim, cushionPad, cushionInnerAo);
 
-    // 橋本体側枠（local x = +1.11m）へガッチリ結合する2本の木製腕木と方杖（斜め支柱）
     for (var brZ = -1; brZ <= 1; brZ += 2) {
       var cantileverArm = new THREE.Mesh(
-        GeoBuilders.createChamferedBeam(1.22, 0.11, 0.13, 0.02, 'x'),
-        MATS.boardDeckWalnutMat
+        GeoBuilders.createChamferedBeam(1.24, 0.10, 0.12, 0.02, 'x'),
+        MATS.structuralSubTimberMat
       );
-      cantileverArm.position.set(0.52, -0.06, brZ * 0.34);
+      cantileverArm.position.set(0.54, -0.18, brZ * 0.34);
+      cantileverArm.rotation.z = -0.18;
       cantileverArm.castShadow = true;
       sideCushionTray.add(cantileverArm);
 
       var kneeStrutCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(0.08, -0.06, brZ * 0.34),
-        new THREE.Vector3(1.11, -0.56, brZ * 0.34)
+        new THREE.Vector3(1.11, -0.62, brZ * 0.34)
       ]);
       var kneeStrut = new THREE.Mesh(
-        new THREE.TubeGeometry(kneeStrutCurve, 6, 0.058, 8, false),
-        MATS.fixedRungTimberMat
+        new THREE.TubeGeometry(kneeStrutCurve, 6, 0.055, 8, false),
+        MATS.structuralSubTimberMat
       );
       kneeStrut.castShadow = true;
       sideCushionTray.add(kneeStrut);
     }
     boardGroup.add(sideCushionTray);
 
-    // 目標不成立時に出現する「3D赤珊瑚バネ太鼓」（木組み鞍型マウント台座一体化）
+    // 目標不成立時「3D赤珊瑚バネ太鼓」
     var retryDrumGroup = new THREE.Group();
     retryDrumGroup.visible = false;
-    var drumSaddle = GeoBuilders.createBridgeSaddleMount(MATS);
-    retryDrumGroup.add(drumSaddle);
+    retryDrumGroup.add(GeoBuilders.createBridgeSaddleMount(MATS));
 
     var springCoilPts = [];
     for (var sc = 0; sc <= 36; sc++) {
@@ -3073,11 +4439,10 @@
     });
     scene.add(retryDrumGroup);
 
-    // 目標成立時に出現する「3D翡翠ロータス踏み石ベル」（木組み鞍型マウント台座一体化）
+    // 目標成立時「3D翡翠ロータス踏み石ベル」
     var nextBellGroup = new THREE.Group();
     nextBellGroup.visible = false;
-    var bellSaddle = GeoBuilders.createBridgeSaddleMount(MATS);
-    nextBellGroup.add(bellSaddle);
+    nextBellGroup.add(GeoBuilders.createBridgeSaddleMount(MATS));
 
     var lotusBase = new THREE.Mesh(
       GeoBuilders.createTurnedPostGeo(0.6, 0.32),
@@ -3085,7 +4450,7 @@
     );
     lotusBase.position.y = 0.04;
     var jadeButton = new THREE.Mesh(
-      new THREE.SphereGeometry(0.48, 28, 20),
+      new THREE.IcosahedronGeometry(0.48, 2),
       MATS.emeraldJadeMat
     );
     jadeButton.scale.set(1, 0.52, 1);
@@ -3295,7 +4660,7 @@
     }
 
     // -----------------------------------------------------------------------
-    // グラフ探索再計算と予測ルートリボン＆ゴール台座リング更新
+    // 3-1-3. 予測ルートリボンの埋没修正と一筆書き連続フィレット光路化（buildRouteRibbonForEntity 全面改修）
     // -----------------------------------------------------------------------
     function clearGroupChildren(grp) {
       while (grp.children.length > 0) {
@@ -3317,7 +4682,8 @@
 
       var heroRoute = calc.routesById[state.hero.id];
       if (heroRoute && !state.hero.finished && state.phase !== 'STATE_SPIKE_BONK_OUT') {
-        buildRouteRibbonForEntity(heroRoute, MATS.routePulseHeroMat, 0.14, 0.125);
+        // 主人公ルート：上面 0.22m より明確に 3.5cm 高い y=0.255m、半径 0.046m の連続光路チューブ
+        buildRouteRibbonForEntity(heroRoute, MATS.routePulseHeroMat, 0.046, 0.255, 0.0, true);
       }
 
       for (var s = 0; s < state.spikes.length; s++) {
@@ -3325,7 +4691,9 @@
         if (sp.finished) continue;
         var spRoute = calc.routesById[sp.id];
         if (spRoute) {
-          buildRouteRibbonForEntity(spRoute, MATS.routePulseSpikeMat, 0.085, 0.1);
+          // トゲ玉ルート：半径 0.024m、y=0.242m、縦棒中心から x に +0.045m オフセットした細径紫紺チューブ
+          var xOffSpike = s % 2 === 0 ? 0.045 : -0.045;
+          buildRouteRibbonForEntity(spRoute, MATS.routePulseSpikeMat, 0.024, 0.242, xOffSpike, false);
         }
       }
 
@@ -3344,72 +4712,150 @@
       }
     }
 
-    function buildRouteRibbonForEntity(route, mat, width, yBase) {
+    function buildRouteRibbonForEntity(route, mat, tubeRadius, yBase, xOffset, extendToPedestal) {
       var segs = route.segments || [];
+      if (segs.length === 0) return;
+
+      // 折れ点と長橋アーチ区間を収集し、T字コーナー前後 0.18m を2次ベジェでフィレット補間した単一連続3Dパスを構築
+      var rawPolylines = [];
       for (var i = 0; i < segs.length; i++) {
         var seg = segs[i];
         if (seg.type === 'vertical') {
-          var len = seg.toZ - seg.fromZ;
-          if (len <= 0.04) continue;
-          var vBar = new THREE.Mesh(new THREE.PlaneGeometry(width, len), mat);
-          vBar.rotation.x = -Math.PI * 0.5;
-          vBar.position.set(colToWorldX(seg.col), yBase, (seg.fromZ + seg.toZ) * 0.5);
-          routeRibbonGroup.add(vBar);
+          if (seg.toZ - seg.fromZ <= 0.02) continue;
+          var vx = colToWorldX(seg.col) + xOffset;
+          rawPolylines.push({
+            kind: 'line',
+            p0: new THREE.Vector3(vx, yBase, seg.fromZ),
+            p1: new THREE.Vector3(vx, yBase, seg.toZ)
+          });
         } else if (seg.type === 'horizontal') {
-          var xA = colToWorldX(seg.fromCol);
-          var xB = colToWorldX(seg.toCol);
+          var xA = colToWorldX(seg.fromCol) + xOffset;
+          var xB = colToWorldX(seg.toCol) + xOffset;
+          var pStart = typeof seg.progressStart === 'number' ? seg.progressStart : 0;
           if (seg.span >= 2) {
-            var pts = [];
-            for (var k = 0; k <= 14; k++) {
-              var t = k / 14;
-              pts.push(
-                new THREE.Vector3(
-                  xA + (xB - xA) * t,
-                  yBase + 0.09 + Math.sin(Math.PI * t) * seg.archHeight,
-                  seg.z
-                )
-              );
+            var archPts = [];
+            var archSteps = 16;
+            for (var k = 0; k <= archSteps; k++) {
+              var t = pStart + (1 - pStart) * (k / archSteps);
+              // 長橋区間は反り橋上面 (0.220 + sin*archHeight) の +0.05m 上空を滑らかに追従
+              var ay = 0.220 + Math.sin(Math.PI * t) * seg.archHeight + (extendToPedestal ? 0.050 : 0.036);
+              archPts.push(new THREE.Vector3(xA + (xB - xA) * t, ay, seg.z));
             }
-            var archRibbon = new THREE.Mesh(
-              new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 16, width * 0.35, 8, false),
-              mat
-            );
-            routeRibbonGroup.add(archRibbon);
+            rawPolylines.push({ kind: 'arch', pts: archPts });
           } else {
-            var hLen = Math.abs(xB - xA);
-            var hBar = new THREE.Mesh(new THREE.PlaneGeometry(hLen, width), mat);
-            hBar.rotation.x = -Math.PI * 0.5;
-            hBar.position.set((xA + xB) * 0.5, yBase + 0.06, seg.z);
-            routeRibbonGroup.add(hBar);
+            var sx = xA + (xB - xA) * pStart;
+            rawPolylines.push({
+              kind: 'line',
+              p0: new THREE.Vector3(sx, yBase, seg.z),
+              p1: new THREE.Vector3(xB, yBase, seg.z)
+            });
           }
         }
       }
+
+      if (rawPolylines.length === 0) return;
+
+      // ゴール渡り樋を通って台座手前まで自然に伸ばす
+      var lastItem = rawPolylines[rawPolylines.length - 1];
+      if (extendToPedestal && lastItem.kind === 'line') {
+        if (Math.abs(lastItem.p1.z - state.config.boardLength) < 0.08) {
+          lastItem.p1.z = state.config.boardLength + 0.36;
+        }
+      }
+
+      var curvePts = [];
+      function pushUniquePt(pt) {
+        if (curvePts.length === 0) {
+          curvePts.push(pt.clone());
+          return;
+        }
+        var prev = curvePts[curvePts.length - 1];
+        if (prev.distanceToSquared(pt) > 0.0004) {
+          curvePts.push(pt.clone());
+        }
+      }
+
+      for (var idx = 0; idx < rawPolylines.length; idx++) {
+        var cur = rawPolylines[idx];
+        var prevSeg = idx > 0 ? rawPolylines[idx - 1] : null;
+        var nextSeg = idx < rawPolylines.length - 1 ? rawPolylines[idx + 1] : null;
+
+        if (cur.kind === 'arch') {
+          for (var ap = 0; ap < cur.pts.length; ap++) {
+            pushUniquePt(cur.pts[ap]);
+          }
+        } else {
+          var len = cur.p0.distanceTo(cur.p1);
+          var dir = cur.p1.clone().sub(cur.p0);
+          if (len > 1e-5) dir.divideScalar(len);
+
+          var trimStart = prevSeg && prevSeg.kind === 'line' ? Math.min(0.18, len * 0.38) : 0;
+          var trimEnd = nextSeg && nextSeg.kind === 'line' ? Math.min(0.18, len * 0.38) : 0;
+
+          var sPt = cur.p0.clone().addScaledVector(dir, trimStart);
+          var ePt = cur.p1.clone().addScaledVector(dir, -trimEnd);
+
+          // 直線区間の途中に補助制御点を入れて CatmullRom のオーバーシュートを完全防止
+          pushUniquePt(sPt);
+          var midSpan = sPt.distanceTo(ePt);
+          var subDivs = Math.max(1, Math.ceil(midSpan / 0.85));
+          for (var sd = 1; sd < subDivs; sd++) {
+            pushUniquePt(sPt.clone().lerp(ePt, sd / subDivs));
+          }
+          pushUniquePt(ePt);
+
+          // 次の直線区間とのT字コーナーを半径 0.18m の滑らかな4点ベジェ曲線でフィレット結合
+          if (nextSeg && nextSeg.kind === 'line') {
+            var nextLen = nextSeg.p0.distanceTo(nextSeg.p1);
+            var nextDir = nextSeg.p1.clone().sub(nextSeg.p0);
+            if (nextLen > 1e-5) nextDir.divideScalar(nextLen);
+            var nextTrim = Math.min(0.18, nextLen * 0.38);
+            var cornerAnchor = cur.p1;
+            var filletEnd = nextSeg.p0.clone().addScaledVector(nextDir, nextTrim);
+
+            for (var fb = 1; fb <= 4; fb++) {
+              var bt = fb / 5;
+              var omt = 1 - bt;
+              var bx = omt * omt * ePt.x + 2 * omt * bt * cornerAnchor.x + bt * bt * filletEnd.x;
+              var by = omt * omt * ePt.y + 2 * omt * bt * cornerAnchor.y + bt * bt * filletEnd.y;
+              var bz = omt * omt * ePt.z + 2 * omt * bt * cornerAnchor.z + bt * bt * filletEnd.z;
+              pushUniquePt(new THREE.Vector3(bx, by, bz));
+            }
+          }
+        }
+      }
+
+      if (curvePts.length < 2) return;
+
+      var routeCurve = new THREE.CatmullRomCurve3(curvePts, false, 'centripetal', 0.15);
+      var tubularSegments = Math.max(48, segs.length * 18);
+      var tubeGeo = new THREE.TubeGeometry(routeCurve, tubularSegments, tubeRadius, 10, false);
+      var tubeMesh = new THREE.Mesh(tubeGeo, mat);
+      routeRibbonGroup.add(tubeMesh);
     }
 
     // -----------------------------------------------------------------------
-    // ステージ構築（本格木工縦レール・真鍮鳩目ソケット・橋脚沓石・橋詰石舞台・親柱・台座基礎柱）
+    // 3-1. ステージ構築（擬似横線ノイズ撤去・0.38m高明度縦棒＋象牙ガイド筋・小型発進ゲート・ゴール渡り樋）
     // -----------------------------------------------------------------------
-    var grommetRingGeo = new THREE.TorusGeometry(0.05, 0.016, 10, 18);
-    grommetRingGeo.rotateX(Math.PI * 0.5);
-    var mortiseHoleGeo = new THREE.CylinderGeometry(0.034, 0.034, 0.032, 12);
-    var railBrassCapGeo = GeoBuilders.createChamferedBeam(0.56, 0.28, 0.14, 0.024, 'x');
-    var pierTimberGeo = new THREE.CylinderGeometry(0.13, 0.145, 1.62, 16);
-    var pierFoundationStoneGeo = new THREE.CylinderGeometry(0.24, 0.36, 0.88, 10);
+    var mortiseNotchGeo = new THREE.CylinderGeometry(0.024, 0.024, 0.026, 10);
+    var railBrassCapGeo = GeoBuilders.createChamferedBeam(0.41, 0.25, 0.11, 0.02, 'x');
+    var pierTimberGeo = new THREE.CylinderGeometry(0.125, 0.145, 1.56, 14);
+    var pierFoundationStoneGeo = new THREE.CylinderGeometry(0.24, 0.36, 0.92, 10);
 
-    // ゴール石台座＋川底まで連続する裾広がり石造り橋脚ジオメトリ（y単調増加）
+    // 3-1-4. ゴール石台座（台座リング径 0.48m に合わせ上部径 0.46m へ引き締め、川底まで貫通）
     var goalPedestalFullPts = [
-      new THREE.Vector2(0.01, -1.55),
-      new THREE.Vector2(0.46, -1.55),
-      new THREE.Vector2(0.41, -0.76),
-      new THREE.Vector2(0.34, -0.04),
-      new THREE.Vector2(0.56, 0.03),
-      new THREE.Vector2(0.5, 0.15),
-      new THREE.Vector2(0.44, 0.34),
-      new THREE.Vector2(0.54, 0.42),
+      new THREE.Vector2(0.01, -1.85),
+      new THREE.Vector2(0.45, -1.85),
+      new THREE.Vector2(0.39, -0.76),
+      new THREE.Vector2(0.31, -0.04),
+      new THREE.Vector2(0.49, 0.03),
+      new THREE.Vector2(0.44, 0.15),
+      new THREE.Vector2(0.39, 0.34),
+      new THREE.Vector2(0.465, 0.42),
       new THREE.Vector2(0.01, 0.42)
     ];
     var goalPedestalFullGeo = new THREE.LatheGeometry(goalPedestalFullPts, 28);
-    var goalWetBandGeo = new THREE.CylinderGeometry(0.418, 0.432, 0.22, 24);
+    var goalWetBandGeo = new THREE.CylinderGeometry(0.402, 0.416, 0.24, 24);
 
     function loadStage(stageIndex) {
       state.stageIndex = stageIndex;
@@ -3421,8 +4867,8 @@
         stageLanterns[li].unlocked = unlocked;
         stageLanterns[li].firebox.material =
           li === Math.min(2, stageIndex) || unlocked
-            ? MATS.lanternGlowAmberMat
-            : MATS.lanternOffPaperMat;
+            ? MATS.washiLanternLitMat
+            : MATS.washiLanternOffMat;
       }
 
       var cfg =
@@ -3453,7 +4899,7 @@
       clearGroupChildren(routeRibbonGroup);
       clearGroupChildren(previewGroup);
 
-      var totalBoardW = (cfg.numCols - 1) * cfg.railSpacing + 1.85;
+      var totalBoardW = (cfg.numCols - 1) * cfg.railSpacing + 1.45;
       sideCushionTray.position.set(
         -(totalBoardW * 0.5 + 0.95),
         0.04,
@@ -3462,195 +4908,272 @@
 
       for (var pwi = 0; pwi < pierWakeAnchors.length; pwi++) {
         pierWakeAnchors[pwi].active = false;
+        pierWakeAnchors[pwi].yaw = 0;
       }
       var wakeSlot = 0;
 
-      // 5-2-4 & 5-5-3. 手前の橋詰石舞台・両岸アプローチ渡り板（z = -1.75 .. +0.15m）＋石親柱2基
+      // 固定の河原岩・小堰岩のV字航跡を登録
+      for (var swr = 0; swr < staticWakeRocks.length && wakeSlot < pierWakeAnchors.length; swr++) {
+        pierWakeAnchors[wakeSlot].x = staticWakeRocks[swr].x;
+        pierWakeAnchors[wakeSlot].z = staticWakeRocks[swr].z;
+        pierWakeAnchors[wakeSlot].radiusScale = staticWakeRocks[swr].scale;
+        pierWakeAnchors[wakeSlot].yaw = staticWakeRocks[swr].yaw || 0;
+        pierWakeAnchors[wakeSlot].active = true;
+        wakeSlot++;
+      }
+
+      // 3-1-1 & 3-4-1. 手前の橋詰石舞台（z = -1.95 .. -0.15m）＋角丸矩形 Contact AO
       var abutmentW = totalBoardW + 0.85;
       var stoneAbutment = new THREE.Mesh(
-        GeoBuilders.createChamferedBeam(abutmentW, 1.56, 1.85, 0.08, 'x'),
+        GeoBuilders.createChamferedBeam(abutmentW, 1.52, 1.75, 0.08, 'x'),
         MATS.canalStoneWallMat
       );
-      stoneAbutment.position.set(0, -0.84, -0.85);
+      stoneAbutment.position.set(0, -0.88, -1.05);
       stoneAbutment.castShadow = true;
       stoneAbutment.receiveShadow = true;
       boardGroup.add(stoneAbutment);
 
       var approachDeck = new THREE.Mesh(
-        GeoBuilders.createChamferedBeam(abutmentW - 0.1, 0.14, 1.72, 0.03, 'x'),
+        GeoBuilders.createChamferedBeam(abutmentW - 0.1, 0.12, 1.62, 0.028, 'x'),
         MATS.boardDeckWalnutMat
       );
-      approachDeck.position.set(0, -0.02, -0.82);
+      approachDeck.position.set(0, -0.07, -1.02);
       approachDeck.castShadow = true;
       approachDeck.receiveShadow = true;
       boardGroup.add(approachDeck);
 
-      // 両岸テラス（|x|≈6.0m）と橋詰舞台を結ぶ木組み渡り板アプローチ
+      var approachAo = GeoBuilders.createRectContactAO(MATS, (abutmentW - 0.1) * 0.5, 0.81);
+      approachAo.position.set(0, -0.008, -1.02);
+      boardGroup.add(approachAo);
+
+      // 両岸アプローチ渡り板＋盤面外岸寄りの低い自然石束親柱（x = ±(totalBoardW*0.5 + 0.92m), z = -1.05m, 高さ 0.52m）
       var wingSpan = Math.max(0.6, 6.05 - abutmentW * 0.5);
       for (var wSide = -1; wSide <= 1; wSide += 2) {
         var wingWalk = new THREE.Mesh(
-          GeoBuilders.createChamferedBeam(wingSpan + 0.35, 0.13, 1.18, 0.025, 'x'),
+          GeoBuilders.createChamferedBeam(wingSpan + 0.35, 0.12, 1.16, 0.024, 'x'),
           MATS.boardDeckWalnutMat
         );
-        wingWalk.position.set(wSide * (abutmentW * 0.5 + wingSpan * 0.5 - 0.08), 0.0, -0.75);
+        wingWalk.position.set(wSide * (abutmentW * 0.5 + wingSpan * 0.5 - 0.08), -0.04, -0.98);
         wingWalk.rotation.z = wSide * 0.04;
         wingWalk.castShadow = true;
         wingWalk.receiveShadow = true;
         boardGroup.add(wingWalk);
 
-        // 前景フレーミング：橋詰の石親柱（高さ0.85m、擬宝珠頭付き）
-        var oyabashiraX = wSide * (totalBoardW * 0.5 + 0.32);
-        var oyaShaft = new THREE.Mesh(
-          GeoBuilders.createChamferedBeam(0.28, 0.68, 0.28, 0.035, 'z'),
-          MATS.pedestalStoneMat
+        var oyabashiraX = wSide * (totalBoardW * 0.5 + 0.92);
+        var oyaStone = new THREE.Mesh(rockGeoMed, MATS.pedestalStoneMat);
+        oyaStone.position.set(oyabashiraX, 0.21, -1.05);
+        oyaStone.scale.set(0.68, 0.72, 0.68);
+        oyaStone.castShadow = true;
+        oyaStone.receiveShadow = true;
+        var oyaCap = new THREE.Mesh(
+          GeoBuilders.createNaturalBoulderGeo(0.20, 1, wSide * 2.1),
+          MATS.canalStoneWallMat
         );
-        oyaShaft.position.set(oyabashiraX, 0.36, -0.35);
-        oyaShaft.castShadow = true;
-        var oyaGiboshi = new THREE.Mesh(
-          GeoBuilders.createTurnedPostGeo(0.145, 0.24),
-          MATS.brassGoldMetalMat
-        );
-        oyaGiboshi.position.set(oyabashiraX, 0.7, -0.35);
-        oyaGiboshi.castShadow = true;
-        var oyaAo = GeoBuilders.createContactAO(MATS, 0.28, 0.28);
-        oyaAo.position.set(oyabashiraX, 0.055, -0.35);
-        boardGroup.add(oyaShaft, oyaGiboshi, oyaAo);
+        oyaCap.position.set(oyabashiraX, 0.46, -1.05);
+        oyaCap.scale.set(1.15, 0.52, 1.15);
+        var oyaAo = GeoBuilders.createContactAO(MATS, 0.34, 0.34);
+        oyaAo.position.set(oyabashiraX, 0.01, -1.05);
+        boardGroup.add(oyaStone, oyaCap, oyaAo);
       }
 
-      // 桟橋下横梁（約1.9m = 0.95m×2 ピッチで真鍮ソケット列とリズムを統一）
-      var crossTieCount = Math.max(4, Math.round(cfg.boardLength / 1.9));
+      // 3-1-1. 桟橋下横梁 tieBeam：y = -0.34m・高さ 0.18m・奥行 0.20m の暗色下部桁（偽横棒ノイズ根絶）
+      var crossTieCount = Math.max(4, Math.round(cfg.boardLength / 2.4));
+      var tieZPositions = [];
       for (var ti = 0; ti <= crossTieCount; ti++) {
         var tz = (ti / crossTieCount) * cfg.boardLength;
+        tieZPositions.push(tz);
         var tieBeam = new THREE.Mesh(
-          GeoBuilders.createChamferedBeam(totalBoardW, 0.18, 0.38, 0.032, 'x'),
-          MATS.boardDeckWalnutMat
+          GeoBuilders.createChamferedBeam(totalBoardW, 0.18, 0.20, 0.025, 'x'),
+          MATS.structuralSubTimberMat
         );
-        tieBeam.position.set(0, -0.08, tz);
+        tieBeam.position.set(0, -0.34, tz);
         tieBeam.castShadow = true;
         tieBeam.receiveShadow = true;
         boardGroup.add(tieBeam);
       }
 
-      // 両脇の木枠縦梁と約4.5mピッチの丸太橋脚＋川底沓石（合計8〜12本）
-      var pierIntervals = Math.max(3, Math.round(cfg.boardLength / 4.5));
+      // 3-1-1. 両脇の外枠縦梁 sideRim：y = -0.26m の暗色下部耳桁へ沈め、縦棒との並走競合を解消
+      var pierIntervals = Math.max(3, Math.round(cfg.boardLength / 3.8));
       for (var sideIdx = -1; sideIdx <= 1; sideIdx += 2) {
-        var rimX = sideIdx * (totalBoardW * 0.5 - 0.16);
+        var rimX = sideIdx * (totalBoardW * 0.5 - 0.14);
         var sideRim = new THREE.Mesh(
-          GeoBuilders.createChamferedBeam(0.28, 0.28, cfg.boardLength + 0.8, 0.042, 'z'),
-          MATS.boardDeckWalnutMat
+          GeoBuilders.createChamferedBeam(0.22, 0.20, cfg.boardLength + 0.6, 0.032, 'z'),
+          MATS.structuralSubTimberMat
         );
-        sideRim.position.set(rimX, 0.02, cfg.boardLength * 0.5);
+        sideRim.position.set(rimX, -0.26, cfg.boardLength * 0.5);
         sideRim.castShadow = true;
         sideRim.receiveShadow = true;
         boardGroup.add(sideRim);
 
         for (var p = 0; p <= pierIntervals; p++) {
           var pz = (p / pierIntervals) * cfg.boardLength;
-          var pierLog = new THREE.Mesh(pierTimberGeo, MATS.fixedRungTimberMat);
-          pierLog.position.set(rimX, -0.79, pz);
+          var pierLog = new THREE.Mesh(pierTimberGeo, MATS.structuralSubTimberMat);
+          pierLog.position.set(rimX, -1.04, pz);
           pierLog.castShadow = true;
           boardGroup.add(pierLog);
 
           var kutsuIshi = new THREE.Mesh(pierFoundationStoneGeo, MATS.wetWaterlineStoneMat);
-          kutsuIshi.position.set(rimX, -1.06, pz);
+          kutsuIshi.position.set(rimX, -1.32, pz);
           boardGroup.add(kutsuIshi);
 
           if (p > 0 && wakeSlot < pierWakeAnchors.length) {
             pierWakeAnchors[wakeSlot].x = rimX;
-            pierWakeAnchors[wakeSlot].z = pz + 0.06;
-            pierWakeAnchors[wakeSlot].radiusScale = 0.78;
+            pierWakeAnchors[wakeSlot].z = pz - 0.04;
+            pierWakeAnchors[wakeSlot].radiusScale = 0.88;
+            pierWakeAnchors[wakeSlot].yaw = 0;
             pierWakeAnchors[wakeSlot].active = true;
             wakeSlot++;
           }
         }
       }
 
-      // 5-4-1. 複層木工縦棒（主レール本体＋U字溝底濃色摺り木ライナー＋両端真鍮沓キャップ）
+      // 3-1-2. 高明度木曽檜縦棒（幅0.38m、y=+0.06m、上面y=+0.22m）＋暗色焼杉縦フレーム台座＋白木象牙ガイドインレイ2本
       var railGeo = GeoBuilders.createGroovedRailGeo(cfg.boardLength);
+      var railSleeperGeo = GeoBuilders.createChamferedBeam(0.24, 0.18, cfg.boardLength, 0.02, 'z');
       var grooveLinerGeo = GeoBuilders.createChamferedBeam(
-        0.165,
-        0.024,
-        cfg.boardLength - 0.06,
-        0.006,
+        0.132,
+        0.020,
+        cfg.boardLength - 0.05,
+        0.004,
+        'z'
+      );
+      var inlayGuideGeo = GeoBuilders.createChamferedBeam(
+        0.026,
+        0.010,
+        cfg.boardLength - 0.04,
+        0.002,
         'z'
       );
 
+      var railTieAoCoords = [];
+
       for (var c = 0; c < cfg.numCols; c++) {
         var rx = colToWorldX(c);
+
+        // 縦棒直下の暗い焼杉縦フレーム台座（y = -0.14m、列間は暗い橋下水面がそのまま抜けて見える）
+        var darkSleeper = new THREE.Mesh(railSleeperGeo, MATS.charredCedarMat);
+        darkSleeper.position.set(rx, -0.15, cfg.boardLength * 0.5);
+        darkSleeper.castShadow = true;
+        boardGroup.add(darkSleeper);
+
         var railMesh = new THREE.Mesh(railGeo, MATS.verticalRailHinokiMat);
-        railMesh.position.set(rx, 0.03, 0);
+        railMesh.position.set(rx, 0.06, 0);
         railMesh.castShadow = true;
         railMesh.receiveShadow = true;
         boardGroup.add(railMesh);
 
         var grooveLiner = new THREE.Mesh(grooveLinerGeo, MATS.railGrooveLinerMat);
-        grooveLiner.position.set(rx, 0.052, cfg.boardLength * 0.5);
+        grooveLiner.position.set(rx, 0.088, cfg.boardLength * 0.5);
         grooveLiner.receiveShadow = true;
         boardGroup.add(grooveLiner);
+
+        // U字溝両肩に通す白木象牙ガイド筋メッシュ（幅0.026m × 厚さ0.010m、先頭から終端まで連続）
+        for (var shSide = -1; shSide <= 1; shSide += 2) {
+          var inlayStrip = new THREE.Mesh(inlayGuideGeo, MATS.railInlayIvoryMat);
+          inlayStrip.position.set(rx + shSide * 0.106, 0.221, cfg.boardLength * 0.5);
+          boardGroup.add(inlayStrip);
+        }
 
         for (var endIdx = 0; endIdx < 2; endIdx++) {
           var capZ = endIdx === 0 ? -0.02 : cfg.boardLength + 0.02;
           var brassCap = new THREE.Mesh(railBrassCapGeo, MATS.brassGoldMetalMat);
-          brassCap.position.set(rx, 0.04, capZ);
+          brassCap.position.set(rx, 0.075, capZ);
           brassCap.castShadow = true;
           boardGroup.add(brassCap);
         }
+
+        for (var tzi = 0; tzi < tieZPositions.length; tzi++) {
+          railTieAoCoords.push({ x: rx, z: tieZPositions[tzi] });
+        }
       }
 
-      // 5-4-2. 有効追加区間 z ∈ [1.2, boardLength - 1.2] の0.95mピッチ木組みほぞ穴＆真鍮鳩目ソケット列
+      // 縦棒台座と下部横桁の交点に小径の角丸矩形 Contact AO を配置
+      if (railTieAoCoords.length > 0) {
+        var tieJoinAoInst = new THREE.InstancedMesh(
+          new THREE.PlaneGeometry(0.36, 0.20),
+          MATS.rectContactAoShadowMat.clone(),
+          railTieAoCoords.length
+        );
+        tieJoinAoInst.renderOrder = 1;
+        for (var rti = 0; rti < railTieAoCoords.length; rti++) {
+          dummy.position.set(railTieAoCoords[rti].x, -0.246, railTieAoCoords[rti].z);
+          dummy.rotation.set(-Math.PI * 0.5, 0, 0);
+          dummy.scale.setScalar(1);
+          dummy.updateMatrix();
+          tieJoinAoInst.setMatrixAt(rti, dummy.matrix);
+        }
+        tieJoinAoInst.instanceMatrix.needsUpdate = true;
+        boardGroup.add(tieJoinAoInst);
+      }
+
+      // 3-1-1. 真鍮鳩目リング 80〜140個 (grommetInst) を廃止し、控えめな暗色ほぞ刻み（半径0.024m, #1c1109）のみ表示
       var socketCoords = [];
-      for (var sz = 1.2; sz <= cfg.boardLength - 1.19; sz += 0.95) {
+      for (var sz2 = 1.2; sz2 <= cfg.boardLength - 1.19; sz2 += 0.95) {
         for (var scCol = 0; scCol < cfg.numCols; scCol++) {
           var srx = colToWorldX(scCol);
           if (scCol > 0) {
-            socketCoords.push({ x: srx - 0.205, z: sz });
+            socketCoords.push({ x: srx - 0.155, z: sz2 });
           }
           if (scCol < cfg.numCols - 1) {
-            socketCoords.push({ x: srx + 0.205, z: sz });
+            socketCoords.push({ x: srx + 0.155, z: sz2 });
           }
         }
       }
-
       if (socketCoords.length > 0) {
-        var grommetInst = new THREE.InstancedMesh(
-          grommetRingGeo,
-          MATS.brassGoldMetalMat.clone(),
-          socketCoords.length
-        );
         var mortiseMat = MATS.railGrooveLinerMat.clone();
-        mortiseMat.color.setHex(0x1c1008);
+        mortiseMat.color.setHex(0x1c1109);
         var mortiseInst = new THREE.InstancedMesh(
-          mortiseHoleGeo,
+          mortiseNotchGeo,
           mortiseMat,
           socketCoords.length
         );
-
         for (var sci = 0; sci < socketCoords.length; sci++) {
           var scP = socketCoords[sci];
-          dummy.position.set(scP.x, 0.176, scP.z);
+          dummy.position.set(scP.x, 0.210, scP.z);
           dummy.rotation.set(0, 0, 0);
           dummy.scale.setScalar(1);
           dummy.updateMatrix();
-          grommetInst.setMatrixAt(sci, dummy.matrix);
-
-          dummy.position.set(scP.x, 0.165, scP.z);
-          dummy.updateMatrix();
           mortiseInst.setMatrixAt(sci, dummy.matrix);
         }
-        grommetInst.instanceMatrix.needsUpdate = true;
         mortiseInst.instanceMatrix.needsUpdate = true;
-        boardGroup.add(grommetInst, mortiseInst);
+        boardGroup.add(mortiseInst);
       }
 
-      // スタートゲート遮断棒
-      var startGateBar = new THREE.Mesh(
-        GeoBuilders.createChamferedBeam(totalBoardW - 0.4, 0.11, 0.11, 0.022, 'x'),
+      // 3-1-1. 主人公の初期列のみを跨ぐ幅 0.76m・高さ 0.24m の小型真鍮発進ゲート（z = 1.08m、全幅横棒ノイズ解消）
+      var heroStartX = colToWorldX(cfg.heroStart.col);
+      var startGateFrame = new THREE.Group();
+      startGateFrame.position.set(heroStartX, 0.19, 1.08);
+      for (var gpSide = -1; gpSide <= 1; gpSide += 2) {
+        var gatePillar = new THREE.Mesh(
+          GeoBuilders.createTurnedPostGeo(0.044, 0.25),
+          MATS.brassGoldMetalMat
+        );
+        gatePillar.position.set(gpSide * 0.34, 0, 0);
+        gatePillar.castShadow = true;
+        startGateFrame.add(gatePillar);
+      }
+      var startGateBarSub = new THREE.Group();
+      startGateBarSub.position.y = 0.03;
+      var gateCrossBar = new THREE.Mesh(
+        GeoBuilders.createChamferedBeam(0.76, 0.068, 0.068, 0.015, 'x'),
         MATS.brassGoldMetalMat
       );
-      startGateBar.position.set(0, 0.38, 1.15);
-      startGateBar.userData = { interactiveKind: 'startGate' };
-      boardGroup.add(startGateBar);
-      state.startGateBar = startGateBar;
+      gateCrossBar.position.y = 0.18;
+      gateCrossBar.castShadow = true;
+      var gateEmblem = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.055, 1),
+        MATS.emeraldJadeMat
+      );
+      gateEmblem.position.y = 0.24;
+      startGateBarSub.add(gateCrossBar, gateEmblem);
+      startGateFrame.add(startGateBarSub);
+      startGateFrame.userData = { interactiveKind: 'startGate' };
+      startGateFrame.traverse(function (ch) {
+        if (ch.isMesh) ch.userData = { interactiveKind: 'startGate' };
+      });
+      boardGroup.add(startGateFrame);
+      state.startGateBar = startGateFrame;
+      state.startGateDropSub = startGateBarSub;
 
       // 第1段階の導入ガイド橋プレビュー
       if (stageIndex === 0) {
@@ -3671,7 +5194,7 @@
         state.invitePulseBeam = null;
       }
 
-      // 初期配置の固定横線
+      // 初期配置の固定横線（fixedRungHinokiMat ＋ 中央象牙インレイ ＋ 黒漆ほぞカラー＆真鍮目釘）
       for (var r = 0; r < cfg.initialRungs.length; r++) {
         var ir = cfg.initialRungs[r];
         var span = Math.abs(ir.colB - ir.colA);
@@ -3696,14 +5219,21 @@
         });
       }
 
-      // ゴール石台座（川底まで貫通する裾広がり基礎石柱＋水面濡れ帯付き、浮遊外側AO廃止）
+      // 3-1-4. ゴール石台座（gz = cfg.boardLength + 0.82m で 0.35m の水面ギャップ＋幅0.18mの真鍮渡り樋＋リング径0.48m）
+      var chuteGeo = GeoBuilders.createChamferedBeam(0.18, 0.036, 0.42, 0.008, 'z');
       for (var g = 0; g < cfg.goals.length; g++) {
         var gDef = cfg.goals[g];
         var gx = colToWorldX(gDef.col);
-        var gz = cfg.boardLength + 0.55;
+        var gz = cfg.boardLength + 0.82;
+
+        // 縦棒終端から台座へ渡る短い真鍮渡り樋（幅 0.18m）
+        var crossingChute = new THREE.Mesh(chuteGeo, MATS.brassGoldMetalMat);
+        crossingChute.position.set(gx, 0.195, cfg.boardLength + 0.20);
+        crossingChute.castShadow = true;
+        boardGroup.add(crossingChute);
 
         var pedGrp = new THREE.Group();
-        pedGrp.position.set(gx, -0.05, gz);
+        pedGrp.position.set(gx, -0.02, gz);
 
         var pedStone = new THREE.Mesh(goalPedestalFullGeo, MATS.pedestalStoneMat);
         pedStone.castShadow = true;
@@ -3711,19 +5241,21 @@
         pedGrp.add(pedStone);
 
         var wetRing = new THREE.Mesh(goalWetBandGeo, MATS.wetWaterlineStoneMat);
-        wetRing.position.y = -0.71;
+        wetRing.position.y = -0.74;
         pedGrp.add(wetRing);
 
         if (wakeSlot < pierWakeAnchors.length) {
           pierWakeAnchors[wakeSlot].x = gx;
-          pierWakeAnchors[wakeSlot].z = gz + 0.12;
-          pierWakeAnchors[wakeSlot].radiusScale = 1.15;
+          pierWakeAnchors[wakeSlot].z = gz - 0.05;
+          pierWakeAnchors[wakeSlot].radiusScale = 1.12;
+          pierWakeAnchors[wakeSlot].yaw = 0;
           pierWakeAnchors[wakeSlot].active = true;
           wakeSlot++;
         }
 
+        // 台座リング径 0.48m（管径 0.032m）へ引き締め
         var heroRing = new THREE.Mesh(
-          new THREE.TorusGeometry(0.6, 0.052, 14, 32),
+          new THREE.TorusGeometry(0.48, 0.032, 14, 32),
           MATS.pedestalGlowHeroMat
         );
         heroRing.rotation.x = Math.PI * 0.5;
@@ -3732,17 +5264,17 @@
         pedGrp.add(heroRing);
 
         var spikeRing = new THREE.Mesh(
-          new THREE.TorusGeometry(0.68, 0.036, 12, 28),
+          new THREE.TorusGeometry(0.53, 0.024, 12, 28),
           MATS.pedestalGlowSpikeMat
         );
         spikeRing.rotation.x = Math.PI * 0.5;
-        spikeRing.position.y = 0.22;
+        spikeRing.position.y = 0.24;
         spikeRing.visible = false;
         pedGrp.add(spikeRing);
 
         var itemMesh = GeoBuilders.createGoalItemMesh(MATS, gDef.kind);
         itemMesh.position.y = 0.44;
-        var itemAo = GeoBuilders.createContactAO(MATS, 0.36, 0.36);
+        var itemAo = GeoBuilders.createContactAO(MATS, 0.33, 0.33);
         itemAo.position.y = 0.432;
         pedGrp.add(itemAo, itemMesh);
 
@@ -3765,10 +5297,26 @@
         });
       }
 
-      // 主人公の生成
+      // 残りの航跡スロットも上流橋・川中岩で有効活用（計32基）
+      var extraWakeCoords = [
+        { x: -3.8 - 4.2, z: 43.2, s: 1.15, yaw: -0.22 },
+        { x: -3.8 + 3.6, z: 41.6, s: 1.15, yaw: -0.22 },
+        { x: -2.2, z: 29.5, s: 0.72, yaw: -0.10 },
+        { x: 2.4, z: 26.8, s: 0.68, yaw: 0.0 }
+      ];
+      for (var ewi = 0; ewi < extraWakeCoords.length && wakeSlot < pierWakeAnchors.length; ewi++) {
+        pierWakeAnchors[wakeSlot].x = extraWakeCoords[ewi].x;
+        pierWakeAnchors[wakeSlot].z = extraWakeCoords[ewi].z;
+        pierWakeAnchors[wakeSlot].radiusScale = extraWakeCoords[ewi].s;
+        pierWakeAnchors[wakeSlot].yaw = extraWakeCoords[ewi].yaw;
+        pierWakeAnchors[wakeSlot].active = true;
+        wakeSlot++;
+      }
+
+      // 3-1-2. 主人公・トゲ玉の走行基準Yを +0.03m 同期（0.11 → 0.14）して新縦棒上面と完全接地
       var heroVisual = GeoBuilders.createHeroCharacter(MATS);
       var hx = colToWorldX(cfg.heroStart.col);
-      heroVisual.root.position.set(hx, 0.11, cfg.heroStart.z);
+      heroVisual.root.position.set(hx, 0.14, cfg.heroStart.z);
       heroVisual.bodyGroup.userData = { interactiveKind: 'startGate' };
       heroVisual.bodyGroup.traverse(function (child) {
         if (child.isMesh) child.userData = { interactiveKind: 'startGate' };
@@ -3795,12 +5343,11 @@
         bonkAnim: null
       };
 
-      // コミカルな丸いトゲ玉の生成
       for (var s = 0; s < cfg.spikes.length; s++) {
         var sDef = cfg.spikes[s];
         var spVis = GeoBuilders.createComicalSpikeBall(MATS);
         var sx = colToWorldX(sDef.col);
-        spVis.root.position.set(sx, 0.11, sDef.z);
+        spVis.root.position.set(sx, 0.14, sDef.z);
         boardGroup.add(spVis.root);
 
         state.spikes.push({
@@ -3834,7 +5381,7 @@
     }
 
     // -----------------------------------------------------------------------
-    // プレイヤーによる横線描き足し＆スタート開放
+    // プレイヤーによる横線描き足し＆スタート開放（完全維持）
     // -----------------------------------------------------------------------
     function openStartGateIfReady() {
       if (state.phase === 'READY_GATE') {
@@ -3884,16 +5431,16 @@
       openStartGateIfReady();
 
       SoundEngine.playWoodBridge(span);
-      spawnBurst((xA + xB) * 0.5, 0.35 + archH * 0.5, z, span >= 2 ? 10 : 5);
+      spawnBurst((xA + xB) * 0.5, 0.38 + archH * 0.5, z, span >= 2 ? 10 : 5);
       return true;
     }
 
     // -----------------------------------------------------------------------
-    // ポインタ入力（タップ＆ドラッグ：橋工作＋接合ソケット発光フィードバック＋カメラ操作）
+    // ポインタ入力（レイキャスト平面 y=0.20m に同期・操作仕様完全維持）
     // -----------------------------------------------------------------------
     var raycaster = new THREE.Raycaster();
     var pointerNDC = new THREE.Vector2();
-    var boardPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.14);
+    var boardPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.20);
     var planeHit = new THREE.Vector3();
 
     var validSocketRingGeo = new THREE.TorusGeometry(0.14, 0.028, 12, 24);
@@ -3980,13 +5527,12 @@
         minZ
       );
 
-      // 5-4-2. 接合ソケット発光フィードバック（配置可＝脈動琥珀金リング、近接不可＝控えめな赤銅小リング）
       var ringGeo = valid.ok ? validSocketRingGeo : invalidSocketRingGeo;
       var ringMat = valid.ok ? MATS.previewBridgeMat : MATS.socketInvalidCopperMat;
       var ringA = new THREE.Mesh(ringGeo, ringMat);
-      ringA.position.set(xA, 0.18, z);
+      ringA.position.set(xA, 0.23, z);
       var ringB = new THREE.Mesh(ringGeo, ringMat);
-      ringB.position.set(xB, 0.18, z);
+      ringB.position.set(xB, 0.23, z);
       previewGroup.add(ringA, ringB);
       if (valid.ok) {
         state.previewSocketRings.push(ringA, ringB);
@@ -4023,11 +5569,27 @@
       clearGroupChildren(routeRibbonGroup);
       var hRoute = previewCalc.routesById[state.hero.id];
       if (hRoute) {
-        buildRouteRibbonForEntity(hRoute, MATS.routePulseHeroMat, 0.16, 0.13);
+        buildRouteRibbonForEntity(hRoute, MATS.routePulseHeroMat, 0.050, 0.258, 0.0, true);
+      }
+      for (var s = 0; s < state.spikes.length; s++) {
+        var sp = state.spikes[s];
+        if (sp.finished) continue;
+        var spRoute = previewCalc.routesById[sp.id];
+        if (spRoute) {
+          buildRouteRibbonForEntity(
+            spRoute,
+            MATS.routePulseSpikeMat,
+            0.024,
+            0.242,
+            s % 2 === 0 ? 0.045 : -0.045,
+            false
+          );
+        }
       }
       for (var g = 0; g < state.goalPedestals.length; g++) {
         var ped = state.goalPedestals[g];
         ped.heroRing.visible = previewCalc.targetedByHero === ped.col;
+        ped.spikeRing.visible = !!previewCalc.targetedBySpikes[ped.col];
       }
 
       var midX = (xA + xB) * 0.5;
@@ -4191,7 +5753,7 @@
     window.addEventListener('pointercancel', onPointerUp);
 
     // -----------------------------------------------------------------------
-    // 物理・グラフ遷移ステップ更新（毎フレーム状態変数直接評価・無条件維持）
+    // 物理・グラフ遷移ステップ更新（無変更で完全維持）
     // -----------------------------------------------------------------------
     function stepEntityOnGraph(ent, dt) {
       if (ent.finished || !state.graphCalc) return;
@@ -4296,7 +5858,7 @@
           t: 0
         };
         SoundEngine.playBoing();
-        spawnBurst(state.hero.x, 0.55 + state.hero.y, state.hero.z, 12);
+        spawnBurst(state.hero.x, 0.58 + state.hero.y, state.hero.z, 12);
       } else if (nextPhase === 'STATE_JUNK_STALL') {
         state.hero.status = 'STALLED_DIZZY';
         state.canAdvanceStage = false;
@@ -4323,7 +5885,7 @@
         if (state.stageIndex + 1 > state.maxUnlockedStage && state.stageIndex + 1 <= 2) {
           state.maxUnlockedStage = state.stageIndex + 1;
           stageLanterns[state.maxUnlockedStage].unlocked = true;
-          stageLanterns[state.maxUnlockedStage].firebox.material = MATS.lanternGlowAmberMat;
+          stageLanterns[state.maxUnlockedStage].firebox.material = MATS.washiLanternLitMat;
         }
 
         retryDrumGroup.visible = false;
@@ -4347,7 +5909,7 @@
 
         if (isGrand) {
           for (var fli = 0; fli < festivalLanterns.length; fli++) {
-            festivalLanterns[fli].material = MATS.lanternGlowAmberMat;
+            festivalLanterns[fli].material = MATS.washiLanternLitMat;
           }
           for (var psi = 0; psi < petalStates.length; psi++) {
             petalStates[psi].celebrateT = 1.0;
@@ -4358,49 +5920,67 @@
     }
 
     // -----------------------------------------------------------------------
-    // 毎フレーム更新（水面2層進行波・水流ストリーク・橋脚水紋・上流水車・物理進行・カメラ）
+    // 毎フレーム更新（2層水面フロー・非整数3波・水流80本・V字航跡32基・柳簾揺れ・光路UVスクロール）
     // -----------------------------------------------------------------------
     function updateSimulation(dt) {
       state.clockTime += dt;
       var ct = state.clockTime;
 
-      // 5-2-2. 水面法線マップのスクロール＋頂点2波進行揺らぎ
-      waterTexSet.waveNormal.offset.y -= dt * 0.19;
-      waterTexSet.waveNormal.offset.x = Math.sin(ct * 0.35) * 0.04;
-      waterTexSet.roughnessMap.offset.y = waterTexSet.waveNormal.offset.y;
+      // 3-2-2. 2層水面法線UVスクロール（非周期比で規則リピートを完全に消去）
+      waterUniforms.uFlowOffsetA.value.y -= dt * 0.11;
+      waterUniforms.uFlowOffsetA.value.x = Math.sin(ct * 0.23) * 0.024;
+      waterUniforms.uFlowOffsetB.value.y -= dt * 0.185;
+      waterUniforms.uFlowOffsetB.value.x = Math.cos(ct * 0.31) * 0.019;
 
+      // 3-2-2. 岸際で振幅0に減衰するエンベロープ × 非整数周期3波合成（交差格子サイン波廃止）
       var waterNorm = waterGeo.attributes.normal;
       for (var wvi2 = 0; wvi2 < waterPos.count; wvi2++) {
-        var wxB = waterBaseXZ[wvi2 * 2];
-        var wzB = waterBaseXZ[wvi2 * 2 + 1];
-        var phA = wzB * 0.85 - ct * 2.6 + wxB * 0.5;
-        var phB = wzB * 1.7 - ct * 3.4 - wxB * 0.9;
-        var sinA = Math.sin(phA);
-        var cosA = Math.cos(phA);
-        var sinB = Math.sin(phB);
-        var cosB = Math.cos(phB);
-        waterPos.setY(wvi2, 0.024 * sinA + 0.014 * cosB);
-        var dwdx = 0.012 * cosA + 0.0126 * sinB;
-        var dwdz = 0.0204 * cosA - 0.0238 * sinB;
+        var b3 = wvi2 * 3;
+        var lwxB = waterBaseLXZ[b3];
+        var wzB = waterBaseLXZ[b3 + 2];
+        var shoreEnv = smooth01((5.1 - Math.abs(lwxB)) / 2.2);
+
+        var ph1 = wzB * 0.73 - ct * 2.35 + Math.sin(lwxB * 0.41) * 0.75;
+        var ph2 = wzB * 1.49 - ct * 3.15 + lwxB * 0.27;
+        var ph3 = wzB * 2.63 - ct * 4.10 - lwxB * 0.33;
+
+        var wy =
+          (0.016 * Math.sin(ph1) + 0.009 * Math.sin(ph2) + 0.005 * Math.cos(ph3)) * shoreEnv;
+        waterPos.setY(wvi2, wy);
+
+        var dwdx =
+          (0.016 * Math.cos(ph1) * 0.3075 * Math.cos(lwxB * 0.41) +
+            0.009 * 0.27 * Math.cos(ph2) +
+            0.005 * 0.33 * Math.sin(ph3)) *
+          shoreEnv;
+        var dwdz =
+          (0.016 * 0.73 * Math.cos(ph1) +
+            0.009 * 1.49 * Math.cos(ph2) -
+            0.005 * 2.63 * Math.sin(ph3)) *
+          shoreEnv;
         var invWn = 1.0 / Math.sqrt(dwdx * dwdx + 1.0 + dwdz * dwdz);
         waterNorm.setXYZ(wvi2, -dwdx * invWn, invWn, -dwdz * invWn);
       }
       waterPos.needsUpdate = true;
       waterNorm.needsUpdate = true;
 
-      // 水流ストリーク（花びらと同じ +Z 下流方向へ循環スクロール）
+      // 3-2-3. 水流リボン80本（流心は速く、上流蛇行に沿って+Zへ流れる）
       for (var wsi2 = 0; wsi2 < waterStreakStates.length; wsi2++) {
         var wsObj = waterStreakStates[wsi2];
         wsObj.z += wsObj.speed * dt;
-        if (wsObj.z > 40) wsObj.z = -13;
+        if (wsObj.z > 62) wsObj.z = -14;
+        var bendNow = upstreamBendX(wsObj.z);
+        var bendNext = upstreamBendX(wsObj.z + 1.0);
+        var streamYaw = Math.atan2(bendNext - bendNow, 1.0);
+
         dummy.position.set(
-          wsObj.x + Math.sin(ct * 1.1 + wsObj.phase) * 0.08,
+          wsObj.localX + bendNow + Math.sin(ct * 0.95 + wsObj.phase) * 0.07,
           -0.738,
           wsObj.z
         );
-        dummy.rotation.set(0, 0, 0);
+        dummy.rotation.set(0, streamYaw, 0);
         dummy.scale.set(
-          0.85 + Math.sin(ct * 2.2 + wsObj.phase) * 0.2,
+          wsObj.wScale * (0.9 + Math.sin(ct * 2.1 + wsObj.phase) * 0.14),
           1,
           wsObj.len
         );
@@ -4409,28 +5989,46 @@
       }
       waterStreaksInst.instanceMatrix.needsUpdate = true;
 
-      // 橋脚・台座柱の水紋リング脈動更新
+      // 3-2-3. V字ケルビン航跡32基（foamWakeMask のUVを毎フレーム下流へスクロール）
+      wakeUniforms.uWakeScroll.value += dt * 0.72;
       for (var pwi2 = 0; pwi2 < pierWakeAnchors.length; pwi2++) {
         var pw = pierWakeAnchors[pwi2];
         if (!pw.active) {
           dummy.position.set(0, -99, 0);
           dummy.scale.setScalar(0.001);
         } else {
-          var pulseW = 1 + Math.sin(ct * 3.2 + pwi2 * 1.3) * 0.14;
-          dummy.position.set(pw.x, -0.735, pw.z);
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(
-            pw.radiusScale * pulseW,
-            1,
-            pw.radiusScale * (1.28 + Math.cos(ct * 2.7 + pwi2) * 0.18)
-          );
+          var pulseW = 1 + Math.sin(ct * 2.8 + pwi2 * 1.1) * 0.06;
+          dummy.position.set(pw.x, -0.736, pw.z);
+          dummy.rotation.set(0, pw.yaw || 0, 0);
+          dummy.scale.set(pw.radiusScale * pulseW, 1, pw.radiusScale);
         }
         dummy.updateMatrix();
         pierWakesInst.setMatrixAt(pwi2, dummy.matrix);
       }
       pierWakesInst.instanceMatrix.needsUpdate = true;
 
-      // 上流木造水車の回転（dt * 0.65 rad）と足元の水しぶき脈動
+      // 3-3-1. しだれ柳の柳簾カード240房のそよ風揺れ（±0.035 rad）
+      for (var wci = 0; wci < willowCurtainAnchors.length; wci++) {
+        var wca = willowCurtainAnchors[wci];
+        var sway = Math.sin(ct * 1.45 + wca.phase) * 0.035;
+        dummy.position.set(wca.x, wca.y, wca.z);
+        dummy.rotation.set(sway * 0.6, wca.yaw, sway);
+        dummy.scale.set(wca.sx, wca.sy, wca.sx);
+        dummy.updateMatrix();
+        willowCurtainInst.setMatrixAt(wci, dummy.matrix);
+      }
+      willowCurtainInst.instanceMatrix.needsUpdate = true;
+
+      // 3-6-1. 左下前景の小丸提灯の微かな風揺れ
+      fgLanternHolder.rotation.z = Math.sin(ct * 1.6) * 0.045;
+
+      // 3-6-2. 川霧レイヤーの緩やかなたなびき
+      for (var mli2 = 0; mli2 < riverMistLayers.length; mli2++) {
+        var ml = riverMistLayers[mli2];
+        ml.mesh.position.x = ml.baseX + Math.sin(ct * 0.18 + ml.phase) * 1.6;
+      }
+
+      // 上流木造水車の回転と水しぶき
       waterwheelRotor.rotation.x += dt * 0.65;
       for (var msi2 = 0; msi2 < millSplashPuffs.length; msi2++) {
         var spM = millSplashPuffs[msi2];
@@ -4438,7 +6036,7 @@
         spM.scale.set(spScale, spScale, 1);
       }
 
-      // ドラッグ中プレビュー接合ソケットリングの脈動
+      // ドラッグ中プレビュー接合ソケットリング脈動
       if (state.previewSocketRings.length > 0) {
         var ringPulse = 1 + Math.sin(ct * 7.5) * 0.16;
         for (var psr = 0; psr < state.previewSocketRings.length; psr++) {
@@ -4446,12 +6044,12 @@
         }
       }
 
-      // 浮遊花びら更新（+Z下流方向）
+      // 浮遊花びら更新（上流蛇行に沿って+Zへ）
       for (var pi2 = 0; pi2 < petalStates.length; pi2++) {
         var ps = petalStates[pi2];
         ps.z += ps.speed * dt;
         ps.rot += dt * 1.4;
-        if (ps.z > 38) ps.z = -12;
+        if (ps.z > 46) ps.z = -12;
         if (ps.celebrateT > 0) {
           ps.celebrateT = Math.max(0, ps.celebrateT - dt * 0.35);
         }
@@ -4460,7 +6058,8 @@
           (ps.celebrateT > 0
             ? Math.sin(ps.celebrateT * Math.PI) * (2.2 + (pi2 % 5) * 0.45)
             : 0);
-        dummy.position.set(ps.x + Math.sin(ct + pi2) * 0.12, py, ps.z);
+        var pxPetal = ps.localX + upstreamBendX(ps.z) + Math.sin(ct + pi2) * 0.12;
+        dummy.position.set(pxPetal, py, ps.z);
         dummy.rotation.set(-Math.PI * 0.5 + ps.celebrateT * 0.8, ps.rot, 0);
         dummy.scale.setScalar(0.9 + (pi2 % 3) * 0.2);
         dummy.updateMatrix();
@@ -4494,7 +6093,7 @@
         }
       }
 
-      // 景品屋台・木桶へ飛んでいく蓄積オブジェクトの放物線アニメーション
+      // 景品屋台・木桶への放物線移送アニメーション
       for (var fi = state.flyingTransfers.length - 1; fi >= 0; fi--) {
         var tr = state.flyingTransfers[fi];
         tr.t = Math.min(1, tr.t + dt * 1.35);
@@ -4509,18 +6108,18 @@
         }
       }
 
-      // スタートゲートバーと導入ガイドの脈動
-      if (state.startGateBar) {
-        var targetGateY = state.phase === 'READY_GATE' ? 0.38 : -0.14;
-        state.startGateBar.position.y +=
-          (targetGateY - state.startGateBar.position.y) * Math.min(1, dt * 8);
+      // 小型発進ゲートと導入ガイドの脈動
+      if (state.startGateDropSub) {
+        var targetGateY = state.phase === 'READY_GATE' ? 0.03 : -0.36;
+        state.startGateDropSub.position.y +=
+          (targetGateY - state.startGateDropSub.position.y) * Math.min(1, dt * 8);
       }
       if (state.invitePulseBeam && state.invitePulseBeam.visible) {
         var sPulse = 0.92 + Math.sin(ct * 4.2) * 0.1;
         state.invitePulseBeam.scale.set(1, sPulse, 1);
       }
 
-      // ゴール台座アイテムの揺れ＆連鎖粉砕ガラクタ飛散
+      // 3-1-4. ゴール台座景品（非ターゲット台座の回転は 0.25 rad/s に抑制、ターゲットのみ軽快バウンス）
       for (var gi = 0; gi < state.goalPedestals.length; gi++) {
         var ped = state.goalPedestals[gi];
         if (ped.bounceImpulse > 0) {
@@ -4541,15 +6140,19 @@
           ped.itemMesh.position.y = 0.44 + idleBob + ped.bounceImpulse * 0.16;
           ped.itemMesh.scale.set(popS, 2 - popS, popS);
           if (ped.category === 'prize') {
-            ped.itemMesh.rotation.y += dt * (ped.isHeroTarget ? 1.8 : 0.65);
+            ped.itemMesh.rotation.y += dt * (ped.isHeroTarget ? 1.8 : 0.25);
           }
         }
       }
 
-      MATS.routePulseHeroMat.emissiveIntensity = 0.48 + Math.sin(ct * 5.0) * 0.2;
+      // 3-1-3. 予測ルートチューブのUV進行方向スクロール＆発光脈動
+      if (MATS.routePulseHeroMat.map) {
+        MATS.routePulseHeroMat.map.offset.x -= dt * 1.45;
+      }
+      MATS.routePulseHeroMat.emissiveIntensity = 0.62 + Math.sin(ct * 4.8) * 0.18;
 
       // ---------------------------------------------------------------------
-      // FLOWING フェーズ中のグラフ歩行・連鎖・衝突判定
+      // FLOWING フェーズ中のグラフ歩行・連鎖・衝突判定（論理座標・閾値完全維持）
       // ---------------------------------------------------------------------
       if (state.phase === 'READY_GATE') {
         state.hero.visual.bodyGroup.position.y = Math.abs(Math.sin(ct * 3.8)) * 0.08;
@@ -4574,11 +6177,11 @@
                 2.5
               );
               if (state.resonanceCount < loomResonanceOrbs.length) {
-                loomResonanceOrbs[state.resonanceCount].material = MATS.lanternGlowAmberMat;
+                loomResonanceOrbs[state.resonanceCount].material = MATS.washiLanternLitMat;
                 state.resonanceCount++;
               }
               SoundEngine.playJunkSmash();
-              spawnBurst(colToWorldX(sp.col), 0.7, state.config.boardLength + 0.5, 10);
+              spawnBurst(colToWorldX(sp.col), 0.72, state.config.boardLength + 0.82, 10);
             }
           }
         }
@@ -4607,7 +6210,7 @@
           }
         }
 
-        state.hero.visual.root.position.set(state.hero.x, 0.11 + state.hero.y, state.hero.z);
+        state.hero.visual.root.position.set(state.hero.x, 0.14 + state.hero.y, state.hero.z);
         state.hero.visual.ao.position.y = Math.max(-state.hero.y + 0.015, -1.2);
         var heroAoScale = Math.max(0.45, 1 - state.hero.y * 0.42);
         state.hero.visual.ao.scale.setScalar(heroAoScale);
@@ -4629,7 +6232,7 @@
 
         for (var k = 0; k < state.spikes.length; k++) {
           var spk = state.spikes[k];
-          spk.visual.root.position.set(spk.x, 0.11 + spk.y, spk.z);
+          spk.visual.root.position.set(spk.x, 0.14 + spk.y, spk.z);
           spk.visual.spinGroup.rotation.x += spk.speed * dt * 2.5;
           if (spk.squashImpulse > 0) {
             spk.squashImpulse = Math.max(0, spk.squashImpulse - dt * 3.0);
@@ -4641,7 +6244,7 @@
           spk.visual.ao.position.y = Math.max(-spk.y + 0.015, -1.2);
         }
 
-        // 主人公 vs トゲ玉の真の3D衝突判定（立体太鼓橋アーチ上空通過中は y 差により立体交差回避）
+        // 主人公 vs トゲ玉の真の3D衝突判定
         for (var hc = 0; hc < state.spikes.length; hc++) {
           var hzSpike = state.spikes[hc];
           if (hzSpike.finished) continue;
@@ -4660,8 +6263,8 @@
           var goalPed = state.goalPedestals[state.hero.col];
           state.hero.visual.root.position.set(
             colToWorldX(state.hero.col),
-            0.42,
-            state.config.boardLength + 0.55
+            0.44,
+            state.config.boardLength + 0.82
           );
           if (goalPed.category === 'junk' && goalPed.status !== 'JUNK_CLEARED_SAFE') {
             enterTerminalState('STATE_JUNK_STALL');
@@ -4702,7 +6305,7 @@
       }
 
       // ---------------------------------------------------------------------
-      // 透視投影カメラ追従と太陽光シャドウ追従
+      // 3-5-1. 透視投影カメラ追従と斜め横前方低め斜光 (-22, 13.5, camFocusZ + 4.5) 追従
       // ---------------------------------------------------------------------
       var targetFocusZ = Math.min(
         state.config.boardLength - 1.5,
@@ -4735,8 +6338,8 @@
       camera.position.z += (desiredCamZ - camera.position.z) * Math.min(1, dt * 6.0);
       camera.lookAt(state.camLookX, 0.65, state.camFocusZ + 2.4);
 
-      sunLight.position.set(18, 19, state.camFocusZ - 9);
-      sunLight.target.position.set(0, 0, state.camFocusZ + 2);
+      sunLight.position.set(-22, 13.5, state.camFocusZ + 4.5);
+      sunLight.target.position.set(0, 0, state.camFocusZ + 2.5);
       sunLight.target.updateMatrixWorld();
     }
 
