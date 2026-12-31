@@ -112,39 +112,53 @@
 
   <!--
   ==============================================================================
-  【1. 全マテリアルの素材名と使用マップ（map / bumpMap / roughnessMap / envMap 等）対応表】
+  【1. 全マテリアルの素材名と使用マップ（map / bumpMap / roughnessMap / clearcoat / envMap 等）対応表】
   ==============================================================================
-  本プロジェクトで使用する全22マテリアルの完全対応表（単色ベタ塗りの主要マテリアルなし）：
+  本プロジェクト（v2 全面改善版）で使用する全36マテリアルの完全対応表（単色ベタ塗りの主要マテリアルなし）：
 
-  01. matSkyGradient       | 空ドーム（天頂群青〜地平薄霞）       | vertexColors (3D頂点グラデーション)
-  02. matMeadowGround      | 庭園地面（芝・クローバー・苔黒土）   | map (1024x1024), bumpMap (1024x1024), roughnessMap (1024x1024)
-  03. matTreeCanopy        | 庭園樹木の葉冠（InstancedMesh）      | map (1024x1024), bumpMap (1024x1024), roughnessMap (1024x1024)
-  04. matGardenWater       | 庭園小川の水面（UV流動波紋）         | map (512x512), bumpMap (512x512), roughnessMap (512x512), envMap (PMREM)
-  05. matHardwoodTable     | 欅・ウォールナット無垢材天板・脚・箱 | map (1024x1024), bumpMap (1024x1024), roughnessMap (1024x1024), envMap (PMREM)
-  06. matHardwoodChuteDouble| ボール供給木製樋（両面描画無垢材）  | map (1024x1024), bumpMap (1024x1024), roughnessMap (1024x1024), envMap (PMREM)
-  07. matSandstoneWall     | 砂岩切石積みの反発壁（手前・奥・側） | map (512x512), bumpMap (512x512), roughnessMap (512x512)
-  08. matBambooRubberRod   | しなる積層竹＋天然ゴムグリップ棒     | map (512x512), bumpMap (512x512), roughnessMap (512x512), envMap (PMREM)
-  09. matGloveFabric       | 両手パーツの厚手綾織りクラフト綿布   | map (512x512), bumpMap (512x512), roughnessMap (512x512)
-  10. matHammeredBrass     | 槌目アンティーク真鍮（共鳴杯・鋲・縁）| map (512x512), bumpMap (512x512), roughnessMap (512x512), envMap (PMREM)
-  11. matRattanNatural     | かご口縁の天然ラタン編み             | map (512x512), bumpMap (512x512), roughnessMap (512x512)
-  12. matBasketRed         | 茜色（赤）染めラタン編みかご本体     | map (512x512), bumpMap (512x512), roughnessMap (512x512)
-  13. matBasketBlue        | 藍色（青）染めラタン編みかご本体     | map (512x512), bumpMap (512x512), roughnessMap (512x512)
-  14. matBasketGreen       | 翠緑色（緑）染めラタン編みかご本体   | map (512x512), bumpMap (512x512), roughnessMap (512x512)
-  15. matBallRed           | 茜色（赤）艶漆塗りろくろ木球         | map (512x512), bumpMap (512x512), roughnessMap (512x512), envMap (PMREM)
-  16. matBallBlue          | 藍色（青）艶漆塗りろくろ木球         | map (512x512), bumpMap (512x512), roughnessMap (512x512), envMap (PMREM)
-  17. matBallGreen         | 翠緑色（緑）艶漆塗りろくろ木球       | map (512x512), bumpMap (512x512), roughnessMap (512x512), envMap (PMREM)
-  18. matAmberBead         | 琥珀の共鳴珠（第2の蓄積物・結晶珠）  | map (512x512), bumpMap (512x512), roughnessMap (512x512), envMap (PMREM)
-  19. matContactAO         | 接地部の接触影（AO相当ソフト暗がり） | map (256x256 放射アルファ減衰テクスチャ)
-  20. matAimDewPearl       | 弾道プレビュー光滴球・衝突微粒子     | map (512x512), roughnessMap (512x512)
-  21. matCascadeWave       | 共鳴カスケード発火時の拡散光輪       | map (512x512), roughnessMap (512x512)
-  22. matInviteRing        | 初回誘導用の水面リップル波紋リング   | map (512x512), roughnessMap (512x512)
+  01. matSkyGradient        | 空ドーム（天頂群青〜地平薄霞）             | vertexColors (3D頂点グラデーション)
+  02. matMeadowGround       | 庭園地面（若草・深苔・クローバー・湿潤川床）| map (1024x1024), bumpMap, roughnessMap, vertexColors
+  03. matGardenWater        | 清流水面（川底が透ける反射水面）           | map (512x512), bumpMap, roughnessMap, clearcoat:0.90, envMap (PMREM)
+  04. matTreeBark           | 樹木主幹・太枝・丸太柵柱の縦割れ樹皮       | map (512x512), bumpMap, roughnessMap
+  05. matFoliageSun         | 樹木葉叢・日向の上層冠（広葉樹専用葉脈図） | map (512x512), bumpMap, roughnessMap
+  06. matFoliageMid         | 樹木葉叢・中間層＆水辺植物                 | map (512x512), bumpMap, roughnessMap
+  07. matFoliageShade       | 樹木葉叢・日陰の下層懐＆木漏れ日ゴボ枝葉   | map (512x512), bumpMap, roughnessMap
+  08. matFlowerBlossom      | 低木生垣・素焼き鉢植えの草花花弁           | map (512x512), bumpMap, roughnessMap
+  09. matPlankedWalnutField | 仕分け台7枚寄せ木フィールド天板（AOベイク）| map (1024x1024), bumpMap, roughnessMap, clearcoat:0.22, envMap
+  10. matFrameWood          | 留め継ぎ外枠框・脚・肉厚樋・ホッパー・木橋 | map (512x512), bumpMap, roughnessMap, clearcoat:0.30, envMap
+  11. matWoolFeltRunway     | 玉の通り道・深苔オリーブ織り羅紗フェルト   | map (1024x1024), bumpMap, roughnessMap (麻糸ステッチ＆転走跡)
+  12. matSaddleLeather      | 打撃可動域・栗皮茶オイルドサドルレザー     | map (512x512), bumpMap, roughnessMap, envMap
+  13. matCoiledRushPad      | かご置き場・渦巻きい草／コルク編み受け座   | map (512x512), bumpMap, roughnessMap
+  14. matSandstoneWall      | 38分割切石ブロック反発壁（個体明度差付き） | map (512x512), bumpMap, roughnessMap, vertexColors
+  15. matSandstonePlain     | 切石礎石・共鳴杯石台座・飛び石             | map (512x512), bumpMap, roughnessMap
+  16. matMortarDark         | 切石目地底の濃灰褐色モルタル芯材・テラス床 | map (512x512), bumpMap, roughnessMap
+  17. matBambooRubberRod    | 48節スプライン積層竹＋天然ゴムしなり棒     | map (512x512), bumpMap, roughnessMap, clearcoat:0.36, envMap
+  18. matGloveCanvas        | 作業手袋甲シェル・リブ編み折返し布カフス   | map (512x512), bumpMap, roughnessMap (生成り厚手綾織り帆布)
+  19. matGloveSuede         | 作業手袋手のひら・指腹の濃茶スエード当て革 | map (512x512), bumpMap, roughnessMap
+  20. matHammeredBrass      | 槌目古美アンティーク真鍮（共鳴杯・レール等）| map (512x512), bumpMap, roughnessMap, metalness:0.90, envMap
+  21. matRattanNatural      | かご二重巻き口縁・耳取っ手・籐飾り巻き帯   | map (512x512), bumpMap, roughnessMap
+  22. matBasketRed          | 赤かご（斜め2/2網代竹編み・丸胴耳付き籠）  | map (512x512), bumpMap, roughnessMap
+  23. matBasketBlue         | 青かご（太細横輪積み柳編み・朝顔波縁籠）   | map (512x512), bumpMap, roughnessMap
+  24. matBasketGreen        | 緑かご（3軸六つ目透かし青竹編み・角丸底籠）| map (512x512), bumpMap, roughnessMap
+  25. matGreenLinenLiner    | 緑かご内側の深緑麻布内張り                 | map (256x256), bumpMap, roughnessMap
+  26. matBasketInnerShadow  | 全かご・収穫木箱の内部暗部シャドウライナー | map (256x256), bumpMap, roughnessMap
+  27. matBallRed            | 茜色（赤）透き漆ろくろ木球（鏡面本漆）     | map (512x512), bumpMap, roughnessMap, clearcoat:1.0, envMap
+  28. matBallBlue           | 藍色（青）透き漆ろくろ木球（鏡面本漆）     | map (512x512), bumpMap, roughnessMap, clearcoat:1.0, envMap
+  29. matBallGreen          | 翠緑色（緑）透き漆ろくろ木球（鏡面本漆）   | map (512x512), bumpMap, roughnessMap, clearcoat:1.0, envMap
+  30. matAmberBead          | 内部クラック・気泡透け琥珀共鳴珠           | map (512x512), bumpMap, roughnessMap, clearcoat:1.0, envMap
+  31. matRawTurnedWood      | 前景脇机の削りかけ無塗装ろくろ木球＆鉋屑   | map (256x256), bumpMap, roughnessMap
+  32. matTerracotta         | 前景脇机のろくろ挽き素焼き植木鉢           | map (256x256), bumpMap, roughnessMap
+  33. matContactAO          | 真の乗算接地影（下地木目・繊維保持暗がり） | map (256x256 白外周〜深焦げ茶中心 乗算ブレンド)
+  34. matAimDewPearl        | 弾道プレビュー光滴球・衝突微粒子           | map (512x512), roughnessMap, clearcoat:0.90
+  35. matCascadeWave        | 共鳴カスケード発火時の拡散光輪             | map (512x512), roughnessMap
+  36. matInviteRing         | 初回誘導用の水面リップル波紋リング         | map (512x512), roughnessMap
 
   ==============================================================================
   【2. 連鎖と蓄積の仕組み（2種類以上の蓄積＋2段階以上の状態伝播ルール）】
   ==============================================================================
-  - 蓄積種別A「色かご内の仕分けボールの山（basket.storedBalls ＆ クリア後の収穫木箱 harvestedBalls）」：
+  - 蓄積種別A「色かご内の仕分けボールの山（basket.storedBalls ＆ クリア後の角型収穫木箱 harvestedBalls）」：
     同色かごの開口付近に適正速度で届いたボールは消えずに吸着され、かごの底からピラミッド状に物理堆積する。
-    段階クリア時のかご満杯ボール群はテーブル右奥の収穫木箱へ移され、セッションを通じて視覚的に積み上がる。
+    段階クリア時のかご満杯ボール群はテーブル右奥の角型仕切り付き収穫木箱へ移され、セッションを通じて視覚的に積み上がる。
   - 蓄積種別B「中央・真鍮共鳴ボウル内の琥珀の共鳴珠（resonanceBowl.storedBeads ＆ 祝祭皿 crystallizedBeads）」：
     ミスなく同色かごへ連続仕分けするたび連鎖数（chainStreak）が増加し、かご縁の真鍮ベルリングが振動して
     真鍮象嵌レール越しに中央の共鳴ボウルへ「琥珀の共鳴珠」が1粒ずつ放物線を描いて飛び込み物理堆積する。
@@ -176,14 +190,14 @@
   - 到達状態ID     : 'STATE_MATCH_CAPTURED'
   - 発生する構造変化: ボールが左赤かごの basket.storedBalls に追加されて3D堆積メッシュが増加し（蓄積A = 1）、
                      かご真鍮ベル共鳴から中央真鍮ボウルへ琥珀の共鳴珠メッシュが生成・蓄積され（蓄積B = 1, chainStreak = 1）、
-                     供給樋から次の新規ボールが生成されて次操作が ['STRIKE_NEW_SPAWNED_BALL'] に遷移する。
+                     供給樋および傾斜待機レールから次の新規ボールが送り出されて次操作が ['STRIKE_NEW_SPAWNED_BALL'] に遷移する。
 
   [検証ケース3：最大域の過負荷入力（かご飛び越し＆奥壁・手前の壁バウンド・目標不成立・自動補正なし）]
   - 具体的入力値   : { pullDistance: 0.94, aimAngleRad: -0.72 } （左赤かご方向・最大引き、赤ボール配置）
   - 発火条件式     : planarSpeed > basket.maxCaptureSpeed (6.40) （実測初速 launchSpeed = 8.078 でかご開口を通過）
                      && (ball.z - ball.radius <= bounds.minZ || ball.z + ball.radius >= bounds.maxZ)
   - 到達状態ID     : 'STATE_OVERSHOOT_WALL_REBOUND'
-  - 発生する構造変化: ボールは赤かごに吸着されず奥へ飛び越し、奥の砂岩壁および手前の砂岩壁で物理バウンド
+  - 発生する構造変化: ボールは赤かごに吸着されず奥へ飛び越し、奥の砂岩切石壁および手前の砂岩切石壁で物理バウンド
                      （wallBounceCount = 3, reboundedFrontWall = true）して status='ON_TABLE_REBOUNDED' として
                      テーブル上に跳ね返り残留し、壁衝突粒子が発生、chainStreak が 0 に破綻する。
 
