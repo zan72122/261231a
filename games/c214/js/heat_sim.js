@@ -41,14 +41,14 @@
     {
       index: 0,
       id: 'small_sheet',
-      nx: 34,
-      ny: 26,
+      nx: 44,
+      ny: 34,
       worldWidth: 1.24,
       worldHeight: 0.92,
       orientation: 'horizontal', // 1. 小さなシーツ（キルティング布張りアイロン台上）
       ironRadiusUV: 0.155,
-      wrinkleAmp: 0.048,
-      wrinkleFreq: 2.2,
+      wrinkleAmp: 0.054,
+      wrinkleFreq: 2.6,
       initialMoisture: 0.42,
       clearThreshold: 0.91,
       gravityBiasV: 0.0
@@ -56,14 +56,14 @@
     {
       index: 1,
       id: 'large_bed_sheet',
-      nx: 50,
-      ny: 36,
+      nx: 56,
+      ny: 40,
       worldWidth: 2.16,
       worldHeight: 1.54,
       orientation: 'horizontal', // 2. 大きなベッドシーツ（木製ベッド上）
       ironRadiusUV: 0.112,
-      wrinkleAmp: 0.058,
-      wrinkleFreq: 3.1,
+      wrinkleAmp: 0.064,
+      wrinkleFreq: 3.4,
       initialMoisture: 0.40,
       clearThreshold: 0.91,
       gravityBiasV: 0.0
@@ -71,14 +71,14 @@
     {
       index: 2,
       id: 'window_curtain',
-      nx: 42,
-      ny: 50,
+      nx: 46,
+      ny: 54,
       worldWidth: 1.72,
       worldHeight: 2.12,
       orientation: 'vertical', // 3. カーテン（窓辺に吊るされた縦ドレープ布地）
       ironRadiusUV: 0.115,
-      wrinkleAmp: 0.064,
-      wrinkleFreq: 3.6,
+      wrinkleAmp: 0.068,
+      wrinkleFreq: 3.8,
       initialMoisture: 0.39,
       clearThreshold: 0.91,
       gravityBiasV: 0.32
@@ -201,12 +201,19 @@
     this.bunchedWaveMass = 0;
 
     var seed = 101 + idx * 73;
-    // 水平布用の4本の異方性折れ尾根パラメータ（長辺・斜め方向に走る立体的な布折れ構造）
-    var ridgeAxes = [
-      { ax: 2.25, ay: 0.78, ph: 0.42 + idx * 0.85, w: 0.36 },
-      { ax: -1.65, ay: 2.35, ph: 1.80 + idx * 1.15, w: 0.32 },
-      { ax: 3.10, ay: -1.42, ph: 2.95 + idx * 0.65, w: 0.27 },
-      { ax: 0.74, ay: 2.85, ph: 4.15 + idx * 1.25, w: 0.23 }
+
+    // 水平ステージ用 第1階層：主たたみジワ・干し折れ線 3本
+    var foldLines = [
+      { nx: 0.94, ny: 0.34, c: 0.44 + idx * 0.05, w: 0.068, amp: 0.74 },
+      { nx: -0.28, ny: 0.96, c: 0.36 - idx * 0.04, w: 0.062, amp: 0.68 },
+      { nx: 0.82, ny: -0.57, c: 0.24 + idx * 0.06, w: 0.072, amp: 0.56 }
+    ];
+    // 水平ステージ用 第2階層：洗濯乾燥後の枝分かれクシャジワ畝 4系統（Ridged Multifractal）
+    var crinkleAxes = [
+      { ax: 4.6, ay: 1.7, ph: 0.5 + idx * 0.8, w: 0.34 },
+      { ax: -3.2, ay: 4.4, ph: 1.9 + idx * 1.1, w: 0.30 },
+      { ax: 5.4, ay: -2.8, ph: 3.1 + idx * 0.7, w: 0.24 },
+      { ax: 1.6, ay: 5.8, ph: 4.3 + idx * 1.2, w: 0.20 }
     ];
 
     for (var j = 0; j < cfg.ny; j++) {
@@ -217,52 +224,62 @@
 
         var h = 0;
         if (cfg.orientation === 'vertical') {
-          // 24個のカーテンリング周期に呼応する12山の縦プリーツ波＋横方向のたたみジワ尾根3本
-          var sway = (valueNoise2D(u * 2.4, v * 2.2, seed + 11) - 0.5) * 0.36;
-          var pleat12 = Math.cos((u * 24.0 + sway * 0.80) * Math.PI);
-          var headerPinch = 0.76 + 0.24 * smoothstep(0.0, 0.15, v);
-          var bottomFlare = 0.60 + 0.40 * smoothstep(0.08, 1.0, v);
-          var pleatWave = (0.28 + 0.44 * pleat12) * headerPinch * bottomFlare;
+          // Stage 2 カーテン：縦12山プリーツ（非対称裾広がりドレープ）＋先鋭化した横たたみジワ3本＋斜め引っ張りジワ
+          var sway = (valueNoise2D(u * 2.6, v * 2.4, seed + 11) - 0.5) * 0.38;
+          var asymDrift = Math.sin(u * Math.PI * 3.0 + 0.6) * 0.08 * v;
+          var pleat12 = Math.cos((u * 24.0 + sway * 0.82 + asymDrift) * Math.PI);
+          var headerPinch = 0.78 + 0.22 * smoothstep(0.0, 0.14, v);
+          var bottomFlare = (0.56 + 0.48 * smoothstep(0.06, 1.0, v)) * (0.92 + 0.16 * Math.sin(u * 5.2 + 0.4));
+          var pleatWave = (0.16 + 0.50 * pleat12) * headerPinch * bottomFlare;
 
-          var fold1 = Math.exp(-Math.pow((v - 0.31 + sway * 0.06) / 0.075, 2)) * 0.34;
-          var fold2 = Math.exp(-Math.pow((v - 0.62 - sway * 0.05) / 0.085, 2)) * 0.31;
-          var fold3 = Math.exp(-Math.pow((v - 0.84 + sway * 0.04) / 0.070, 2)) * 0.25;
+          // 先鋭化した横方向のたたみ折れ線3本（半値幅 0.038〜0.045）
+          var fold1 = Math.exp(-Math.pow((v - 0.30 + sway * 0.045) / 0.040, 2)) * 0.42;
+          var fold2 = Math.exp(-Math.pow((v - 0.61 - sway * 0.040) / 0.045, 2)) * 0.38;
+          var fold3 = Math.exp(-Math.pow((v - 0.84 + sway * 0.035) / 0.038, 2)) * 0.32;
 
-          var billowV = valueNoise2D(u * cfg.wrinkleFreq * 1.35, v * cfg.wrinkleFreq * 1.45, seed + 29);
-          var rawV = (pleatWave * 0.74 + (fold1 + fold2 + fold3) + (billowV - 0.35) * 0.38) * cfg.wrinkleAmp;
-          if (Math.abs(rawV) < 0.0112) {
-            rawV = (rawV >= 0 ? 1 : -1) * (0.0112 + 0.0035 * billowV);
-          }
-          h = clamp(rawV, -0.024, 0.062);
+          // 斜め引っ張りジワ（リッジ波形）
+          var diagPh = (u * 3.8 - v * 2.9 + sway * 0.7) * Math.PI;
+          var diagPull = Math.pow(1.0 - Math.abs(Math.sin(diagPh)), 3.2) * 0.24 * smoothstep(0.08, 0.65, v);
+          var billowV = valueNoise2D(u * cfg.wrinkleFreq * 1.4, v * cfg.wrinkleFreq * 1.5, seed + 29);
+
+          var rawV = (pleatWave * 0.72 + (fold1 + fold2 + fold3) + diagPull + (billowV - 0.42) * 0.28) * cfg.wrinkleAmp;
+          h = clamp(rawV, -0.032, 0.066);
         } else {
-          // 水平布（Stage 0 / Stage 1）：台面に接する平坦気味の谷と方向性のある折れ尾根（0.0 <= h <= wrinkleAmp * 1.05）
-          var warpNoise = valueNoise2D(u * cfg.wrinkleFreq * 1.15, v * cfg.wrinkleFreq * 1.15, seed) - 0.5;
-          var warpNoise2 = valueNoise2D(u * cfg.wrinkleFreq * 2.15 + 5.3, v * cfg.wrinkleFreq * 2.0 + 2.7, seed + 17) - 0.5;
+          // 水平ステージ（Stage 0 / Stage 1）：台面に密着する平坦な谷（35〜40%）＋鋭いたたみ尾根＋クシャジワの3階層合成
+          var w1 = valueNoise2D(u * 3.2, v * 3.2, seed) - 0.5;
+          var w2 = valueNoise2D(u * 6.8 + 4.1, v * 6.5 + 2.3, seed + 17) - 0.5;
 
-          var ridgePeak = 0;
-          var ridgeBlend = 0;
-          for (var r = 0; r < 4; r++) {
-            var ra = ridgeAxes[r];
-            var phase = (u * ra.ax + v * ra.ay) * Math.PI + ra.ph + warpNoise * 2.2 + warpNoise2 * 0.85;
-            var ridgeN = Math.pow(0.5 + 0.5 * Math.cos(phase), 2.2);
-            ridgeBlend += ridgeN * ra.w;
-            if (ridgeN > ridgePeak) ridgePeak = ridgeN;
+          // 第1階層：主たたみジワ・干し折れ線 3本（テント尾根断面、最大尾根＋交差0.22倍合成）
+          var maxFold = 0.0;
+          var sumFold = 0.0;
+          for (var fIdx = 0; fIdx < 3; fIdx++) {
+            var fd = foldLines[fIdx];
+            var distF = Math.abs(u * fd.nx + v * fd.ny - fd.c + w1 * 0.055 + w2 * 0.022);
+            if (distF < fd.w) {
+              var rf = Math.pow(Math.max(0.0, 1.0 - distF / fd.w), 1.55) * fd.amp;
+              sumFold += rf;
+              if (rf > maxFold) maxFold = rf;
+            }
+          }
+          var foldH = maxFold + (sumFold - maxFold) * 0.22;
+
+          // 第2階層：洗濯乾燥後の枝分かれクシャジワ畝 4系統（Ridged Multifractal：谷が0に落ち尾根が鋭く立つ）
+          var envC = 0.45 + 0.55 * valueNoise2D(u * 2.4 + 1.7, v * 2.4 + 3.1, seed + 29);
+          var crinkleH = 0.0;
+          for (var cIdx = 0; cIdx < 4; cIdx++) {
+            var ca = crinkleAxes[cIdx];
+            var ph = (u * ca.ax + v * ca.ay) * Math.PI + ca.ph + w1 * 1.85 + w2 * 0.72;
+            var ridgeTerm = 1.0 - Math.abs(Math.sin(ph));
+            crinkleH += (ridgeTerm * ridgeTerm * ridgeTerm) * ca.w * envC;
           }
 
-          // 2オクターブの緩やかな布うねり
-          var billow1 = valueNoise2D(u * cfg.wrinkleFreq * 1.5 + 1.3, v * cfg.wrinkleFreq * 1.3 + 0.9, seed + 37);
-          var billow2 = valueNoise2D(u * cfg.wrinkleFreq * 2.9 + 7.1, v * cfg.wrinkleFreq * 2.6 + 4.2, seed + 53);
-          var billow = billow1 * 0.68 + billow2 * 0.32;
+          // 第3階層：外縁ヘム寄りのギャザー波と微細パッカリング
+          var edgeDist = Math.min(Math.min(u, 1.0 - u), Math.min(v, 1.0 - v));
+          var edgeGather = (1.0 - smoothstep(0.0, 0.16, edgeDist)) *
+                           (0.5 + 0.5 * Math.sin((u * 13.0 + v * 11.0 + w1 * 2.0) * Math.PI)) * 0.22;
+          var micro = Math.max(0.0, valueNoise2D(u * 9.5 + 2.1, v * 9.2 + 5.7, seed + 53) - 0.42) * 0.20;
 
-          // 四隅のみ緩やかに減衰
-          var cornerDistX = Math.min(u, 1 - u);
-          var cornerDistY = Math.min(v, 1 - v);
-          var cornerDiag = Math.sqrt(cornerDistX * cornerDistX + cornerDistY * cornerDistY);
-          var cornerTaper = 0.72 + 0.28 * smoothstep(0.0, 0.22, cornerDiag);
-
-          // 谷は台面近く(0.08..0.18*wrinkleAmp)まで落ち着き、折れ尾根は高く(〜0.96*wrinkleAmp)立ち上がるコントラスト波形
-          var normH = (0.065 + ridgeBlend * 0.44 + ridgePeak * 0.31 + billow * 0.26) * cornerTaper;
-          h = clamp(normH, 0.0, 1.05) * cfg.wrinkleAmp;
+          h = clamp(0.006 + foldH + crinkleH * 0.62 + edgeGather + micro, 0.0, 1.08) * cfg.wrinkleAmp;
         }
 
         this.height[k] = h;
@@ -533,6 +550,7 @@
     });
 
     var maxR2 = 0.34 * 0.34;
+    var crispEps = this.config.wrinkleAmp * 0.15;
     for (var j = 0; j < this.ny; j++) {
       var cv = j / (this.ny - 1);
       for (var i = 0; i < this.nx; i++) {
@@ -546,6 +564,9 @@
             var w = 1 - Math.sqrt(d2) / 0.34;
             if (Math.abs(this.height[k]) < this.config.wrinkleAmp * 0.72) {
               this.height[k] *= (1 - 0.72 * w);
+              if (Math.abs(this.height[k]) < crispEps) {
+                this.crisp[k] = Math.max(this.crisp[k], 0.15 * w);
+              }
               if ((i + j) % 4 === 0) {
                 this.pendingSteamParticles.push({
                   u: cu,
@@ -729,7 +750,8 @@
         this.moisture[idx] = Math.min(0.24, this.moisture[idx] + 0.03 * dt);
       }
 
-      if (!this.jammed[idx] && !this.overheated[idx] && Math.abs(this.height[idx]) < crispEps) {
+      // 温度・接触（または既に開始した平滑化）を条件に含め、開始待機時の未接触平坦谷での crisp 自動上昇を防止
+      if (!this.jammed[idx] && !this.overheated[idx] && Math.abs(this.height[idx]) < crispEps && (T > 0.035 || this.crisp[idx] > 0.01)) {
         this.crisp[idx] = Math.min(1.0, this.crisp[idx] + 5.2 * dt + (T > 0.18 ? 0.40 : 0));
       } else if (this.jammed[idx] || this.overheated[idx]) {
         this.crisp[idx] = Math.max(0, this.crisp[idx] - 3.0 * dt);
