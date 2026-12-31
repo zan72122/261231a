@@ -50,33 +50,45 @@
 </html>
 <!--
 ===============================================================================
-【3D品質仕様 完了条件5：全マテリアルと使用マップ（map／bumpMap／roughnessMap等）対応表】
+【3D品質仕様 完了条件5：全マテリアルと使用マップ（map／normalMap／roughnessMap／IBL等）対応表】
+（全 MeshStandardMaterial は createRooftopEnvironment() 生成の PMREM 屋上IBL環境マップを反射）
 -------------------------------------------------------------------------------
-No. | マテリアル名 (key)  | 対象オブジェクト                         | プロシージャル生成関数            | 解像度    | 使用マップ
-----|---------------------|------------------------------------------|-----------------------------------|-----------|--------------------------------------
-01  | gymFloor            | 体育館寄せ木フローリング床面             | generateGymParquetWood()          | 1024x1024 | map, bumpMap, roughnessMap
-02  | arenaWall           | アリーナ外周レンガ・石積み壁             | generateArenaBrickStone()         | 512x512   | map, bumpMap, roughnessMap
-03  | tableTop            | 卓球台面取り天板（塗装シボ＋コート白線） | generateTableCourtCoat()          | 512x512   | map, bumpMap, roughnessMap
-04  | tableApronWood      | 卓球台下部エプロン木枠・相手側3玉トレー  | generateRacketMapleWood(dark)     | 512x512   | map, bumpMap, roughnessMap
-05  | steelFrame          | 台脚曲管・ネット支柱・ローラー枠・カゴ等 | generateBrushedMetal(steel)       | 512x512   | map, bumpMap, roughnessMap
-06  | brassMetal          | コイルバネ・リベット・ソケット枠・床鋲   | generateBrushedMetal(brass)       | 512x512   | map, bumpMap, roughnessMap
-07  | netMesh             | 卓球ネット織りメッシュ生地               | generateWovenFabric(net)          | 512x512   | map, bumpMap, roughnessMap (alpha)
-08  | cornerMatFabric     | 敗北相手ラケット蓄積コーナー織りマット   | generateWovenFabric(mat)          | 512x512   | map, bumpMap, roughnessMap
-09  | racketBladeWood     | ラケットブレード合板・手前トレー・ベンチ | generateRacketMapleWood(maple)    | 512x512   | map, bumpMap, roughnessMap
-10  | racketHandleWood    | ラケットフレアグリップ回転体             | generateRacketMapleWood(walnut)   | 512x512   | map, bumpMap, roughnessMap
-11  | rubberCrimson       | 基本打球面ディンプル赤ラバー             | generateDimpleRubber(crimson)     | 512x512   | map, bumpMap, roughnessMap
-12  | rubberCobalt        | 裏面・ワイド板・台脚ゴムディンプル青     | generateDimpleRubber(cobalt)      | 512x512   | map, bumpMap, roughnessMap
-13  | rubberEmerald       | お椀型湾曲ディッシュ緑ディンプルラバー   | generateDimpleRubber(emerald)     | 512x512   | map, bumpMap, roughnessMap
-14  | rubberTangerine     | 回転スピンローラー橙ディンプルラバー     | generateDimpleRubber(tangerine)   | 512x512   | map, bumpMap, roughnessMap
-15  | partPlasticCobalt   | 第1段階：横広ワイド板成形ABS樹脂         | generateMoldedPlastic(cobalt)     | 512x512   | map, bumpMap, roughnessMap
-16  | partPlasticAmber    | 第1段階：張り出しサイドウイング成形樹脂  | generateMoldedPlastic(amber)      | 512x512   | map, bumpMap, roughnessMap
-17  | partPlasticCyan     | 第3段階：三叉スプリット枠成形ABS樹脂     | generateMoldedPlastic(cyan)       | 512x512   | map, bumpMap, roughnessMap
-18  | partPlasticMagenta  | 第3段階：ターボパッド打撃盤成形ABS樹脂   | generateMoldedPlastic(magenta)    | 512x512   | map, bumpMap, roughnessMap
-19  | pingPongBall        | 公式ピンポン玉・ネット白コード・予備玉群 | generateMoldedPlastic(whiteSeam)  | 512x512   | map, bumpMap, roughnessMap
-20  | goldenBall          | 得点蓄積玉・分裂魔球・ソケットコア球     | generateMoldedPlastic(goldSeam)   | 512x512   | map, bumpMap, roughnessMap
-21  | socketGlowRing      | 合体装着ソケットリング・軌道スピンリング | generateBrushedMetal(brass+emiss) | 512x512   | map, bumpMap, roughnessMap, emissive
-22  | contactAO           | 台脚・ラケット・玉・カゴ・隅マット接触影 | generateContactAOTexture()        | 512x512   | map (radial ambient occlusion alpha)
-23  | skyDome             | 天球グラデーション背景ドーム             | generateSkyGradientTexture()      | 512x512   | map (sky vertical gradient)
+No. | マテリアル名 (key)  | 対象オブジェクト                                   | プロシージャル生成関数               | 解像度    | 使用マップ・特性
+----|---------------------|----------------------------------------------------|--------------------------------------|-----------|--------------------------------------------
+01  | rooftopConcrete     | 屋上防水モルタル床スラブ・パラペット壁・塔屋       | generateRooftopConcrete()            | 1024x1024 | map, normalMap(Sobel), roughnessMap (rep 5x5)
+02  | courtWoodDeck       | 中央インレイ木製コートデッキ・背もたれベンチ木板   | generateCourtWoodDeck()              | 1024x1024 | map, normalMap(Sobel), roughnessMap (rep 2x3)
+03  | darkCastMetal       | 卓球台エプロン枠・角脚・ベンチ鋳鉄肘掛・塔屋扉枠   | generateDarkCastMetal()              | 512x512   | map, normalMap(Sobel), roughnessMap, metal
+04  | steelFrame          | 折りたたみ可動支柱・ネット支柱・安全柵・受水槽架台 | generateBrushedMetal(galvanized)     | 512x512   | map, normalMap(Sobel), roughnessMap, metal
+05  | brassMetal          | コイルバネ・Cクランプ締付ネジ・リベット・メダリオン| generateBrushedMetal(brass)          | 512x512   | map, normalMap(Sobel), roughnessMap, metal
+06  | tableTop            | 卓球台2分割サテン塗装天板（白線＋打球帯摩耗艶差）  | generateTableCourtCoat()             | 1024x1024 | map, normalMap(Sobel), roughnessMap, IBL
+07  | netMesh             | 卓球ネット実透過透かし編み生地                     | generateCutoutNetMesh()              | 512x256   | map(alpha), normalMap, roughnessMap, alphaTest:0.42
+08  | windbreakGlass      | 屋上安全柵ポリカ防風板・飲料ボトル・ゴーグルレンズ | generateWindbreakPolycarbonate()     | 512x512   | map, normalMap, roughnessMap, opacity:0.32, IBL
+09  | barrierFabric       | コート囲いAフレームバリケード布・キャディバスケット| generateWovenFabric(oxfordNavy)      | 512x512   | map, normalMap(Sobel), roughnessMap (rep 2x2)
+10  | cornerMatFabric     | 敗北相手ラケット縮小蓄積コーナー織りマット         | generateWovenFabric(oxfordForest)    | 512x512   | map, normalMap(Sobel), roughnessMap (rep 2x2)
+11  | racketBladeWood     | ラケット合板ブレード・手前側3玉トレー              | generateRacketMapleWood(maple)       | 512x512   | map, normalMap(Sobel), roughnessMap
+12  | racketHandleWood    | ラケットフレアグリップ回転体                       | generateRacketMapleWood(walnut)      | 512x512   | map, normalMap(Sobel), roughnessMap
+13  | tableApronWood      | 相手側3玉トレー木枠                                | generateRacketMapleWood(walnut)      | 512x512   | map, normalMap(Sobel), roughnessMap
+14  | rubberCrimson       | 基本打球面六方最密ディンプル赤ラバー               | generateDimpleRubber(crimson)        | 512x512   | map, normalMap(Sobel), roughnessMap (rep 2x2)
+15  | rubberCobalt        | 裏面・第1段階相手・ワイド板ディンプル青ラバー      | generateDimpleRubber(cobalt)         | 512x512   | map, normalMap(Sobel), roughnessMap (rep 2x2)
+16  | rubberEmerald       | 第2段階相手・お椀型湾曲ディッシュ緑ディンプルラバー| generateDimpleRubber(emerald)        | 512x512   | map, normalMap(Sobel), roughnessMap (rep 2x2)
+17  | rubberTangerine     | 第3段階相手・回転スピンローラー橙ディンプルラバー  | generateDimpleRubber(tangerine)      | 512x512   | map, normalMap(Sobel), roughnessMap (rep 2x2)
+18  | partPlasticCobalt   | 第1段階：横広ワイド板成形ABS樹脂                   | generateMoldedPlastic(cobalt)        | 512x512   | map, normalMap(Sobel), roughnessMap, IBL
+19  | partPlasticAmber    | 第1段階：張り出しサイドウイング・クレートABS樹脂   | generateMoldedPlastic(amber)         | 512x512   | map, normalMap(Sobel), roughnessMap, IBL
+20  | partPlasticCyan     | 第3段階：三叉スプリット枠・ボトル成形ABS樹脂       | generateMoldedPlastic(cyan)          | 512x512   | map, normalMap(Sobel), roughnessMap, IBL
+21  | partPlasticMagenta  | 第3段階：ターボパッド打撃盤成形ABS樹脂             | generateMoldedPlastic(magenta)       | 512x512   | map, normalMap(Sobel), roughnessMap, IBL
+22  | pingPongBall        | 公式白ピンポン玉（微細赤道シーム）・ネット白帯     | generateMoldedPlastic(whiteSeam)     | 512x512   | map, normalMap(Sobel), roughnessMap
+23  | goldenBall          | 黄金得点蓄積玉・分裂魔球・ソケットコア球           | generateMoldedPlastic(goldSeam)      | 512x512   | map, normalMap(Sobel), roughnessMap, metal
+24  | socketGlowRing      | 合体装着ソケットリング・サーブ誘導リング・軌跡     | generateBrushedMetal(brass+emissive) | 512x512   | map, normalMap(Sobel), roughnessMap, emissive
+25  | athleteSkin         | 相手打ち手アスリートの顔・首・腕・脚の肌           | generateSmoothSkinOrClay(skin)       | 512x512   | map, normalMap(Sobel), roughnessMap
+26  | athleteFabric       | 相手ユニフォーム・ショーツ・靴・タオル・バッグ布地 | generateWovenFabric(piqueJersey)     | 512x512   | map, normalMap(Sobel), roughnessMap (6試合染色)
+27  | athleteDark         | 相手髪・瞳・眉・キャスター車輪・プランター培養土   | generateSmoothSkinOrClay(charcoal)   | 512x512   | map, normalMap(Sobel), roughnessMap
+28  | terracottaPlanter   | 屋上長方形テラコッタプランター鉢6基                | generateSmoothSkinOrClay(terracotta) | 512x512   | map, normalMap(Sobel), roughnessMap (rep 2x2)
+29  | foliageLeaf         | 屋上プランター植栽リーフクラスター（3階調緑染色）  | generateFoliageCluster()             | 512x512   | map, normalMap(Sobel), roughnessMap, instanceColor
+30  | buildingFacade      | 周辺都市ビル群（22棟）外壁パネル目地＆反射窓ガラス | generateBuildingFacade()             | 512x512   | map, normalMap(Sobel), roughnessMap, IBL
+31  | cloudPuff           | 遠景立体積雲クラスター（8群）頂点カラー2層陰影     | generateSmoothSkinOrClay(cloud)      | 512x512   | map, normalMap, roughnessMap, vertexColors
+32  | contactAO           | 台下・靴裏・ベンチ・プランター・玉の乗算円形接地影 | generateContactAOTexture()           | 512x512   | map (CustomBlending乗算, toneMapped:false)
+33  | linearAO            | パラペット際・コートデッキ段差・塔屋足元の帯状AO影 | generateLinearAOTexture()            | 256x256   | map (CustomBlending乗算, toneMapped:false)
+34  | skyDome             | 午後斜光太陽ハロー・遠景層雲レイヤー入り天球ドーム | generateSkyGradientTexture()         | 1024x512  | map (大気散乱＋太陽方向光輪＋遠景層雲)
 ===============================================================================
 
 【インタラクティブ実装の完了条件4：3つの具体的入力値・発火条件式・到達状態ID・発生する構造変化】
@@ -93,19 +105,19 @@ No. | マテリアル名 (key)  | 対象オブジェクト                      
 
 2. ケース2（標準返球・ラリー継続状態）
    - 具体的入力値：`{ racketX: 0.00, ballX: 0.02, dragVelX: 0.05, swingSpeed: 0.30 }`（範囲中央・穏やかな正面当て）
-   - 発火条件式：`Math.abs(ballX - racketX) <= synthesizedParams.captureHalfWidth && Math.abs(dragVelX) < 0.35 && swingSpeed < 1.75 && !hitLocalPart`
+   - 発火条件式：`Math.abs(ballX - racketX) <= synthesizedParams.captureHalfWidth && Math.abs(dragVelX) < 0.35 && swingSpeed < 1.75 && !hitOuterPart && Math.abs(ballX - racketX) < 0.19`
    - 到達状態ID：`STATE_RETURN_STANDARD_RALLY`
    - 発生する構造変化：
-     (a) 表示要素の構成：単一ピンポン玉（1球）が必ず相手コート中央安全圏へ放物線返球され、相手ラケット3Dメッシュが到達点へ移動してスイング返球を行う（トレー玉数は変化しない）。
+     (a) 表示要素の構成：単一ピンポン玉（1球）が必ず相手コート中央安全圏へ放物線返球され、相手打ち手アスリート＆ラケット3Dメッシュが到達点へ移動してスイング返球を行う（トレー玉数は変化しない）。
      (b) 物理的・論理的ステータス：ボールが `owner = 'player'`, `isChainShot = false`, `spawnCount = 1` となり、相手AI守備範囲内で捕球成立して `owner = 'opponent'` の返球軌道へ再遷移。
      (c) 次に実行可能な操作：`PHASE_RALLY` が維持され、相手から返ってくる次球に対する連続ドラッグ移動・スイング操作がそのまま実行可能。
 
 3. ケース3（目標成立状態・特性連鎖ウィナー＆パーツちょい足し合体遷移）
    - 具体的入力値：`{ racketX: -0.24, ballX: 0.00, dragVelX: 1.85, swingSpeed: 3.10 }`（装着パーツ部位＋横方向への鋭いドラッグスイング）
-   - 発火条件式：`Math.abs(ballX - racketX) <= synthesizedParams.captureHalfWidth && (Math.abs(dragVelX) >= 0.35 || swingSpeed >= 1.75 || hitLocalPart)`
+   - 発火条件式：`Math.abs(ballX - racketX) <= synthesizedParams.captureHalfWidth && (Math.abs(dragVelX) >= 0.35 || swingSpeed >= 1.75 || hitOuterPart || Math.abs(ballX - racketX) >= 0.19)`
    - 到達状態ID：`STATE_CHAIN_WINNER_GRAFT`
    - 発生する構造変化：
-     (a) 表示要素の構成：ラケット上のローラー回転・コイルバネ伸縮が発火し、実体ピンポン玉メッシュが2〜3球へ分裂（スピンリング軌跡付き大カーブ＆高速加速）して相手守備を突破。手前側トレーに黄金ピンポン玉が追加され、3球到達時は相手ラケットから固有パーツが分離して手前へ浮上・自ラケット周囲に装着ソケットリング群が出現し、敗北相手ラケットは0.58倍に縮小してコート左奥隅の蓄積マットへ移動配置される。
+     (a) 表示要素の構成：ラケット上のローラー回転・コイルバネ伸縮が発火し、実体ピンポン玉メッシュが2〜3球へ分裂（スピンリング軌跡付き大カーブ＆高速加速）して相手守備を突破。手前側トレーに黄金ピンポン玉が追加され、3球到達時は相手ラケットから固有パーツが分離して手前へ浮上・自ラケット周囲に装着ソケットリング群が出現し、敗北相手ラケットは0.58倍に縮小してコート左奥隅の蓄積マットへ移動配置され、相手打ち手は一礼して退場する。
      (b) 物理的・論理的ステータス：`isChainShot = true` の多段状態伝播（要素A:ラケット接触 → 要素B:分裂カーブ加速球群 → 要素C:相手守備突破＆パーツ剥離・縮小蓄積）が駆動し、3球到達で `PHASE_PART_GRAFT` へ遷移し透視投影カメラがワークベンチ近接視点へドリーインする。
      (c) 次に実行可能な操作：ラリースイング操作から切り替わり、浮遊する奪取パーツを任意の空きソケットへドラッグ（またはソケットを直接タップ）して自ラケットへ永久合体させる工作操作が実行可能になる。
 ===============================================================================
