@@ -7,7 +7,7 @@
  * - Zero text, numbers, or symbols anywhere (strict Wordless guarantee).
  * - L1-cache row-buffered bilinear FBM sampling, inlined 32-bit RGBA pixel packing,
  *   LUT inverse-sqrt tangent-space normalMap synthesis, and pattern caching
- *   keep total boot texture + PMREM synthesis under 250ms.
+ *   keep total boot texture + PMREM synthesis well under 350ms.
  */
 (function (root) {
   'use strict';
@@ -47,7 +47,6 @@
     INV_NORM_2048[ni] = 127.5 / Math.sqrt(1.0 + (ni / 128.0));
   }
 
-  // Clamped gray -> 32-bit RGBA lookup table for instant 1-array-read grayscale packing!
   var GRAY32_CLAMP = new Uint32Array(512);
   for (var gi = 0; gi < 512; gi++) {
     var gv = gi - 128;
@@ -199,15 +198,15 @@
   }
 
   /**
-   * 4.1.1 Fast Tangent-Space Normal Map Builder from Height/Bump ImageData
-   * Reads blue/red channel via 32-bit u32Bump array (1 shift/mask instead of 4x stride)
+   * Fast Tangent-Space Normal Map Builder from Height/Bump ImageData
    */
   function createNormalMapFromHeight(imBump, w, h, strength, repX, repY) {
     var cNorm = document.createElement('canvas');
     cNorm.width = w;
     cNorm.height = h;
     var ctxN = cNorm.getContext('2d');
-    var imN = ctxN.createImageData(w, h);
+    var poolKeyN = 'imN_' + w + '_' + h;
+    var imN = scratchImagePool[poolKeyN] || (scratchImagePool[poolKeyN] = ctxN.createImageData(w, h));
     var src32 = new Uint32Array(imBump.data.buffer);
     var dst32 = new Uint32Array(imN.data.buffer);
     var scale = (strength !== undefined ? strength : 1.8) / 255.0;
@@ -256,6 +255,8 @@
     return makeCanvasTex(cNorm, false, repX, repY);
   }
 
+  var scratchImagePool = {};
+
   function allocTriplet(w, h) {
     var cMap = document.createElement('canvas');
     var cBump = document.createElement('canvas');
@@ -265,9 +266,10 @@
     var ctxM = cMap.getContext('2d');
     var ctxB = cBump.getContext('2d');
     var ctxR = cRough.getContext('2d');
-    var imM = ctxM.createImageData(w, h);
-    var imB = ctxB.createImageData(w, h);
-    var imR = ctxR.createImageData(w, h);
+    var pk = w + '_' + h;
+    var imM = scratchImagePool['M_' + pk] || (scratchImagePool['M_' + pk] = ctxM.createImageData(w, h));
+    var imB = scratchImagePool['B_' + pk] || (scratchImagePool['B_' + pk] = ctxB.createImageData(w, h));
+    var imR = scratchImagePool['R_' + pk] || (scratchImagePool['R_' + pk] = ctxR.createImageData(w, h));
     return {
       w: w,
       h: h,
@@ -294,6 +296,9 @@
 
   var patternCache = {};
 
+  /**
+   * Studio Atelier PMREM Environment Map (Section 6.2.2: Darkened lower floor-bounce hemisphere #140D09)
+   */
   function createAtelierEnvEquirectTexture(w, h) {
     w = w || 512;
     h = h || 256;
@@ -303,39 +308,41 @@
     var ctx = canvas.getContext('2d');
 
     var baseGrad = ctx.createLinearGradient(0, 0, 0, h);
-    baseGrad.addColorStop(0.00, '#CFE4FA');
-    baseGrad.addColorStop(0.24, '#B9CAD8');
-    baseGrad.addColorStop(0.46, '#9B8D7E');
-    baseGrad.addColorStop(0.54, '#8C7D70');
-    baseGrad.addColorStop(0.72, '#4A3628');
-    baseGrad.addColorStop(1.00, '#2A1D15');
+    baseGrad.addColorStop(0.00, '#C8DEF6');
+    baseGrad.addColorStop(0.24, '#B2C3D2');
+    baseGrad.addColorStop(0.46, '#908273');
+    baseGrad.addColorStop(0.53, '#726356');
+    baseGrad.addColorStop(0.70, '#281C14');
+    baseGrad.addColorStop(1.00, '#140D09');
     ctx.fillStyle = baseGrad;
     ctx.fillRect(0, 0, w, h);
 
-    var keyGlow = ctx.createRadialGradient(w * 0.28, h * 0.28, w * 0.02, w * 0.28, h * 0.28, w * 0.24);
-    keyGlow.addColorStop(0.00, 'rgba(255, 246, 232, 0.96)');
-    keyGlow.addColorStop(0.38, 'rgba(255, 238, 214, 0.58)');
-    keyGlow.addColorStop(1.00, 'rgba(255, 238, 214, 0.0)');
+    // 3/4 Left-top studio modeling highlight lobe
+    var keyGlow = ctx.createRadialGradient(w * 0.24, h * 0.26, w * 0.018, w * 0.24, h * 0.26, w * 0.22);
+    keyGlow.addColorStop(0.00, 'rgba(255, 245, 228, 0.98)');
+    keyGlow.addColorStop(0.36, 'rgba(255, 234, 208, 0.56)');
+    keyGlow.addColorStop(1.00, 'rgba(255, 234, 208, 0.0)');
     ctx.fillStyle = keyGlow;
     ctx.fillRect(0, 0, w, h);
 
+    // Back arched window daylight reflection lobe (gives crisp window reflections on glass, brass, shears & glaze)
     var winGlow = ctx.createRadialGradient(w * 0.68, h * 0.32, w * 0.015, w * 0.68, h * 0.32, w * 0.20);
-    winGlow.addColorStop(0.00, 'rgba(255, 250, 240, 0.95)');
-    winGlow.addColorStop(0.45, 'rgba(207, 228, 250, 0.65)');
-    winGlow.addColorStop(1.00, 'rgba(207, 228, 250, 0.0)');
+    winGlow.addColorStop(0.00, 'rgba(255, 251, 242, 0.96)');
+    winGlow.addColorStop(0.44, 'rgba(204, 228, 252, 0.64)');
+    winGlow.addColorStop(1.00, 'rgba(204, 228, 252, 0.0)');
     ctx.fillStyle = winGlow;
     ctx.fillRect(0, 0, w, h);
 
-    ctx.fillStyle = 'rgba(255, 249, 238, 0.72)';
+    ctx.fillStyle = 'rgba(255, 250, 240, 0.78)';
     ctx.beginPath();
-    ctx.arc(w * 0.68, h * 0.30, w * 0.045, Math.PI, 0, false);
-    ctx.lineTo(w * 0.725, h * 0.42);
-    ctx.lineTo(w * 0.635, h * 0.42);
+    ctx.arc(w * 0.68, h * 0.30, w * 0.044, Math.PI, 0, false);
+    ctx.lineTo(w * 0.724, h * 0.42);
+    ctx.lineTo(w * 0.636, h * 0.42);
     ctx.closePath();
     ctx.fill();
 
-    var rimGlow = ctx.createRadialGradient(w * 0.86, h * 0.40, 4, w * 0.86, h * 0.40, w * 0.14);
-    rimGlow.addColorStop(0.0, 'rgba(255, 206, 152, 0.48)');
+    var rimGlow = ctx.createRadialGradient(w * 0.86, h * 0.39, 4, w * 0.86, h * 0.39, w * 0.13);
+    rimGlow.addColorStop(0.0, 'rgba(255, 206, 152, 0.42)');
     rimGlow.addColorStop(1.0, 'rgba(255, 206, 152, 0.0)');
     ctx.fillStyle = rimGlow;
     ctx.fillRect(0, 0, w, h);
@@ -347,110 +354,79 @@
     return tex;
   }
 
+  /**
+   * Section 3.1: Authentic Venetian Troweled Lime Plaster (コテ仕上げ石灰漆喰)
+   * Zero brown/red patches; clean warm ivory-parchment lime RGB(204,194,177) -> RGB(236,228,213),
+   * fan-shaped trowel sweep ridges, micro sand aggregate pinholes, and burnished crest vs matte aggregate roughness.
+   */
   function createAtelierPlasterBrickTextures(w, h) {
     w = w || 1024;
     h = h || 1024;
-    var key = 'plaster_brick_' + w + '_' + h;
+    var key = 'venetian_lime_plaster_' + w + '_' + h;
     if (patternCache[key]) return patternCache[key];
 
     var t = allocTriplet(w, h);
     var u32M = t.u32M, u32B = t.u32B, u32R = t.u32R;
     var bc = BYTE_CLAMP, gc = GRAY32_CLAMP;
 
-    var patchSamp = createFastFbmSampler(64, 64, 2, 2, 3, 1301, w);
-    var trowelSamp = createFastFbmSampler(128, 128, 5, 5, 4, 1319, w);
-    var brickSamp = createFastFbmSampler(128, 128, 10, 10, 3, 1361, w);
-
-    var rows = 6, cols = 3;
-    var brickShades = new Float32Array(rows * cols);
-    for (var rr = 0; rr < rows; rr++) {
-      for (var cc = 0; cc < cols; cc++) {
-        brickShades[rr * cols + cc] = 0.88 + 0.22 * hash2(rr, cc, 509);
-      }
-    }
+    var macroSamp = createFastFbmSampler(64, 64, 3, 3, 3, 1301, w);
+    var trowelSamp = createFastFbmSampler(128, 128, 7, 7, 4, 1319, w);
 
     var invW = 1.0 / w, invH = 1.0 / h;
 
     for (var y = 0; y < h; y++) {
       var v = y * invH;
-      var rScaled = v * rows;
-      var rIdx = rScaled | 0;
-      var rFrac = rScaled - rIdx;
-      var baseMortarY = rFrac < 0.5 ? rFrac : 1.0 - rFrac;
-      var stag = (rIdx & 1) * 0.5;
+      var v2 = v * 2.0;
+      var v3 = v * 3.0;
       var gRow = (y & 255) << 8;
       var rowOff = y * w;
-      var vSwp = v * 1.7;
 
-      var patchRow = patchSamp.evalRow(y, h);
+      var macroRow = macroSamp.evalRow(y, h);
       var trowelRow = trowelSamp.evalRow(y, h);
-      var brickRow = brickSamp.evalRow(y, h);
 
       for (var x = 0; x < w; x++) {
         var pIdx = rowOff + x;
-        var patchN = patchRow[x];
+        var macro = macroRow[x];
         var trowel = trowelRow[x];
-        var sand = GRAIN_256_A[gRow | (x & 255)];
+        var xm = x & 255;
+        var sandA = GRAIN_256_A[gRow | xm];
+        var sandB = GRAIN_256_B[gRow | xm];
         var u = x * invW;
 
-        var pMix = trowel * 0.78 + sand * 0.14;
-        if (pMix > 1.0) pMix = 1.0;
-        var swp = SIN01_2048[(((u * 2.2 + vSwp + trowel * 1.4) * 2048.0) | 0) & 2047] - 0.5;
-        var pR = 196.0 + 27.0 * pMix + swp * 7.0;
-        var pG = 185.0 + 29.0 * pMix + swp * 6.5;
-        var pB = 168.0 + 32.0 * pMix + swp * 6.0;
-        var pHeight = 168.0 + (trowel - 0.5) * 34.0 + swp * 14.0 + (sand - 0.5) * 15.0;
-        var pRough = 231.0 + (1.0 - trowel) * 14.0 + (sand - 0.5) * 6.0;
+        var arcA = SIN01_2048[(((u * 3.0 + v2 + trowel * 1.15) * 2048.0) | 0) & 2047];
+        var arcB = SIN01_2048[(((u * -2.0 + v3 + macro * 0.95 + 16.0) * 2048.0) | 0) & 2047];
+        var bScaled = arcB * 0.85;
+        var ridge = arcA > bScaled ? arcA : bScaled;
+        var crest = smoothstep(0.42, 0.78, ridge);
 
-        var rawPatch = patchN + (trowel - 0.5) * 0.08;
-        if (rawPatch >= 0.355) {
-          u32M[pIdx] = IS_LITTLE_ENDIAN
-            ? ((0xFF000000 | (bc[(pB | 0) + 128] << 16) | (bc[(pG | 0) + 128] << 8) | bc[(pR | 0) + 128]) >>> 0)
-            : packRGBA(pR, pG, pB);
-          u32B[pIdx] = gc[(pHeight | 0) + 128];
-          u32R[pIdx] = gc[(pRough | 0) + 128];
-        } else {
-          var patchMask = 1.0 - smoothstep(0.285, 0.355, rawPatch);
-          var uOff = u + stag;
-          if (uOff >= 1.0) uOff -= 1.0;
-          var cScaled = uOff * cols;
-          var cIdx = cScaled | 0;
-          var cFrac = cScaled - cIdx;
+        var limeTone = clamp01(crest * 0.54 + trowel * 0.28 + macro * 0.18 + (sandA - 0.5) * 0.045);
+        var pinhole = sandB < 0.036 ? -1.0 : 0.0;
+        var pinDark = pinhole * 6.0;
 
-          var bNoise = brickRow[x];
-          var mY = baseMortarY + (bNoise - 0.5) * 0.032;
-          var mX = ((cFrac < 0.5 ? cFrac : 1.0 - cFrac) + (bNoise - 0.5) * 0.020) * 1.65;
-          var mortarBlend = 1.0 - smoothstep(0.055, 0.088, mY < mX ? mY : mX);
+        // Warm ivory-parchment lime: RGB(204, 194, 177) .. RGB(236, 228, 213)
+        var pR = 204.0 + 32.0 * limeTone + pinDark;
+        var pG = 194.0 + 34.0 * limeTone + pinDark * 0.95;
+        var pB = 177.0 + 36.0 * limeTone + pinDark * 0.90;
 
-          var bShade = brickShades[rIdx * cols + cIdx] + (bNoise - 0.5) * 0.18;
-          var limeDust = smoothstep(0.45, 0.85, trowel) * 0.22;
+        var pHeight = 112.0 + crest * 86.0 + (trowel - 0.5) * 26.0 + (sandA - 0.5) * 13.0 + pinhole * 24.0;
+        // Burnished smooth trowel crest ~186 (eff roughness ~0.73) vs exposed sand aggregate recess ~244 (eff roughness ~0.96)
+        var pRough = 244.0 - crest * 58.0 + (0.5 - trowel) * 10.0 + (sandA - 0.5) * 7.0 - pinhole * 10.0;
 
-          var brR = (130.0 * bShade) * (1.0 - limeDust) + 195.0 * limeDust + (sand - 0.5) * 10.0;
-          var brG = (76.0 * bShade) * (1.0 - limeDust) + 184.0 * limeDust + (sand - 0.5) * 8.0;
-          var brB = (61.0 * bShade) * (1.0 - limeDust) + 168.0 * limeDust + (sand - 0.5) * 7.0;
-
-          var subR = brR + (189.0 + (sand - 0.5) * 16.0 - brR) * mortarBlend;
-          var subG = brG + (179.0 + (sand - 0.5) * 15.0 - brG) * mortarBlend;
-          var subB = brB + (164.0 + (sand - 0.5) * 14.0 - brB) * mortarBlend;
-          var subH = (126.0 + bNoise * 38.0 + sand * 14.0) * (1.0 - mortarBlend) + (96.0 + sand * 18.0) * mortarBlend;
-          var subRough = 224.0 + bNoise * 20.0 + mortarBlend * 10.0;
-
-          var fR = pR + (subR - pR) * patchMask;
-          var fG = pG + (subG - pG) * patchMask;
-          var fB = pB + (subB - pB) * patchMask;
-          u32M[pIdx] = IS_LITTLE_ENDIAN
-            ? ((0xFF000000 | (bc[(fB | 0) + 128] << 16) | (bc[(fG | 0) + 128] << 8) | bc[(fR | 0) + 128]) >>> 0)
-            : packRGBA(fR, fG, fB);
-          u32B[pIdx] = gc[((pHeight + (subH - pHeight) * patchMask) | 0) + 128];
-          u32R[pIdx] = gc[((pRough + (subRough - pRough) * patchMask) | 0) + 128];
-        }
+        u32M[pIdx] = IS_LITTLE_ENDIAN
+          ? ((0xFF000000 | (bc[(pB | 0) + 128] << 16) | (bc[(pG | 0) + 128] << 8) | bc[(pR | 0) + 128]) >>> 0)
+          : packRGBA(pR, pG, pB);
+        u32B[pIdx] = gc[(pHeight | 0) + 128];
+        u32R[pIdx] = gc[(pRough | 0) + 128];
       }
     }
-    var out = commitQuad(t, 1, 1, 1.9);
+    var out = commitQuad(t, 1, 1, 1.65);
     patternCache[key] = out;
     return out;
   }
 
+  /**
+   * Section 3.2: Semi-Gloss Oil-Painted Wainscot Wood (highlights along chamfered panel stiles & rails)
+   */
   function createWainscotWoodTextures(w, h, baseHex) {
     w = w || 512;
     h = h || 512;
@@ -477,17 +453,21 @@
         var woodPore = poreRow[x];
         var coat = coatRow[x];
 
-        var shade = 0.90 + 0.12 * woodPore + 0.06 * (coat - 0.5) + 0.04 * (brush - 0.5);
+        var shade = 0.90 + 0.13 * woodPore + 0.06 * (coat - 0.5) + 0.035 * (brush - 0.5);
         u32M[pIdx] = IS_LITTLE_ENDIAN
           ? ((0xFF000000 | (bc[((rgb.b * shade) | 0) + 128] << 16) | (bc[((rgb.g * shade) | 0) + 128] << 8) | bc[((rgb.r * shade) | 0) + 128]) >>> 0)
           : packRGBA(rgb.r * shade, rgb.g * shade, rgb.b * shade);
-        u32B[pIdx] = gc[((122.0 + (woodPore - 0.5) * 48.0 + (brush - 0.5) * 20.0 + (fine - 0.5) * 10.0) | 0) + 128];
-        u32R[pIdx] = gc[((178.0 + (1.0 - woodPore) * 26.0 + coat * 10.0) | 0) + 128];
+        u32B[pIdx] = gc[((124.0 + (woodPore - 0.5) * 44.0 + (brush - 0.5) * 16.0 + (fine - 0.5) * 8.0) | 0) + 128];
+        // Leveled semi-gloss oil paint film (195..245 -> eff roughness ~0.40..0.48)
+        u32R[pIdx] = gc[((196.0 + (1.0 - woodPore) * 38.0 + (1.0 - coat) * 14.0) | 0) + 128];
       }
     }
-    return commitQuad(t, 1, 1, 1.2);
+    return commitQuad(t, 1, 1, 1.15);
   }
 
+  /**
+   * Section 3.2: Smoked Oak Plank Floor (gleaming sunbeam reflection on waxed planks, matte 0.95+ plank grooves)
+   */
   function createOakFloorTextures(w, h) {
     w = w || 1024;
     h = h || 1024;
@@ -549,28 +529,35 @@
         var fine = GRAIN_256_A[gRow | ((x >> 1) & 255)];
 
         var streak = SIN01_2048[(((rowCoord + (n1 - 0.5) * 1.65 + (n2 - 0.5) * 0.55) * 2252.8) | 0) & 2047];
-        var pore = fine < 0.14 ? -0.10 : (fine - 0.5) * 0.05;
-        var shade = (0.82 + 0.22 * streak + 0.10 * (n2 - 0.5) + pore) * pTones[pk];
+        var pore = fine < 0.14 ? -0.11 : (fine - 0.5) * 0.05;
+        var shade = (0.82 + 0.23 * streak + 0.10 * (n2 - 0.5) + pore) * pTones[pk];
         var pIdx = rowOff + x;
 
-        var fR = (28.0 + (122.0 * shade - 28.0) * groove) | 0;
-        var fG = (18.0 + (86.0 * shade - 18.0) * groove) | 0;
-        var fB = (12.0 + (56.0 * shade - 12.0) * groove) | 0;
+        var fR = (22.0 + (124.0 * shade - 22.0) * groove) | 0;
+        var fG = (14.0 + (87.0 * shade - 14.0) * groove) | 0;
+        var fB = (9.0 + (57.0 * shade - 9.0) * groove) | 0;
         u32M[pIdx] = IS_LITTLE_ENDIAN
           ? ((0xFF000000 | (bc[fB + 128] << 16) | (bc[fG + 128] << 8) | bc[fR + 128]) >>> 0)
           : packRGBA(fR, fG, fB);
-        u32B[pIdx] = gc[(((124.0 + streak * 42.0 + pore * 120.0) * groove) | 0) + 128];
-        u32R[pIdx] = gc[((152.0 + (1.0 - streak) * 38.0 + (1.0 - groove) * 58.0) | 0) + 128];
+        u32B[pIdx] = gc[(((126.0 + streak * 44.0 + pore * 130.0) * groove) | 0) + 128];
+        // Plank face 172..220 (polished oak sheen), seam groove & deep pores -> 255 (matte groove)
+        var plankRough = 172.0 + (1.0 - streak) * 44.0 + (pore < -0.05 ? 32.0 : 0.0);
+        var finalRough = plankRough * groove + 254.0 * (1.0 - groove);
+        u32R[pIdx] = gc[(finalRough | 0) + 128];
       }
     }
-    return commitQuad(t, 3, 3, 1.8);
+    return commitQuad(t, 3, 3, 1.85);
   }
 
+  /**
+   * Section 3.2: Beeswax-Polished Solid Walnut Furniture Wood
+   * Strong contrast between waxed grain crests (low roughness) and open vessel pores (high matte roughness)
+   */
   function createStraightGrainWoodTextures(w, h, baseHex) {
     w = w || 1024;
     h = h || 1024;
     var rgb = hexToRgb(baseHex !== undefined ? baseHex : 0x6E472B);
-    var cacheKey = 'straight_wood_' + w + '_' + h;
+    var cacheKey = 'beeswax_walnut_' + w + '_' + h;
     var base = patternCache[cacheKey];
     var bc = BYTE_CLAMP, gc = GRAY32_CLAMP;
 
@@ -607,8 +594,8 @@
         var bIdx = bScaled | 0;
         var bFrac = bScaled - bIdx;
         var glueLine = smoothstep(0.0, 0.008, Math.min(bFrac, 1.0 - bFrac));
-        var glueShade = 0.76 + 0.24 * glueLine;
-        var glueBump = 0.75 + 0.25 * glueLine;
+        var glueShade = 0.75 + 0.25 * glueLine;
+        var glueBump = 0.74 + 0.26 * glueLine;
         var rowMult = bToneArr[bIdx] * (0.96 + 0.08 * Math.sin(bFrac * Math.PI)) * glueShade;
         var ox = bOffX[bIdx];
         var fRow = fiberSamp.evalRow((y + bOffY[bIdx]) % h, h);
@@ -621,12 +608,15 @@
           var fiber = fRow[(x + ox) & maskW];
           var macro = mRow[x];
           var poreSample = GRAIN_256_B[gRow | ((x >> 2) & 255)];
-          var isPore = poreSample < 0.095 ? (poreSample * 10.526 - 1.0) * 0.16 : 0.0;
+          var isPore = poreSample < 0.105 ? (poreSample * 9.523 - 1.0) * 0.20 : 0.0;
 
-          shadeField[pIdx] = (0.83 + 0.24 * fiber + 0.08 * (macro - 0.5) + isPore) * rowMult;
-          u32B[pIdx] = gc[(((128.0 + (fiber - 0.5) * 56.0 + isPore * 165.0) * glueBump) | 0) + 128];
-          var rVal = (174.0 + (1.0 - fiber) * 40.0 + (isPore < 0 ? 14.0 : 0.0)) | 0;
-          u32R[pIdx] = gc[(rVal < 172 ? 172 : (rVal > 228 ? 228 : rVal)) + 128];
+          shadeField[pIdx] = (0.82 + 0.26 * fiber + 0.08 * (macro - 0.5) + isPore) * rowMult;
+          u32B[pIdx] = gc[(((128.0 + (fiber - 0.5) * 62.0 + isPore * 190.0) * glueBump) | 0) + 128];
+          // High contrast: waxed grain ridge ~192 (0.42 * 0.75 = 0.32..0.36) vs open pore & glue seam 255
+          var rVal = isPore < -0.02
+            ? 254
+            : ((188.0 + (1.0 - fiber) * 56.0 + (1.0 - glueLine) * 45.0) | 0);
+          u32R[pIdx] = gc[(rVal < 180 ? 180 : (rVal > 255 ? 255 : rVal)) + 128];
         }
       }
 
@@ -635,7 +625,7 @@
       base = {
         shadeField: shadeField,
         bumpMap: makeCanvasTex(cBump, false, 1, 1),
-        normalMap: createNormalMapFromHeight(imB, w, h, 1.5, 1, 1),
+        normalMap: createNormalMapFromHeight(imB, w, h, 1.65, 1, 1),
         roughnessMap: makeCanvasTex(cRough, false, 1, 1)
       };
       patternCache[cacheKey] = base;
@@ -664,6 +654,66 @@
       normalMap: base.normalMap,
       roughnessMap: base.roughnessMap
     };
+  }
+
+  /**
+   * Section 3.2: Dedicated Mother-of-Pearl Shell / Natural Horn Button Texture (256x256)
+   * Concentric micro lathe-turning rings + nacreous cloudy marble sheen (replaces wood-grain reuse!)
+   */
+  function createShellHornButtonTextures(w, h) {
+    w = w || 256;
+    h = h || 256;
+    var cacheKey = 'shell_horn_btn_' + w + '_' + h;
+    if (patternCache[cacheKey]) return patternCache[cacheKey];
+
+    var t = allocTriplet(w, h);
+    var u32M = t.u32M, u32B = t.u32B, u32R = t.u32R;
+    var bc = BYTE_CLAMP, gc = GRAY32_CLAMP;
+
+    var nacreSampA = createFastFbmSampler(64, 64, 4, 4, 3, 2503, w);
+    var nacreSampB = createFastFbmSampler(64, 64, 9, 5, 3, 2521, w);
+    var invW = 1.0 / w, invH = 1.0 / h;
+
+    for (var y = 0; y < h; y++) {
+      var dy = (y * invH - 0.5) * 2.0;
+      var dy2 = dy * dy;
+      var rowOff = y * w;
+      var nRowA = nacreSampA.evalRow(y, h);
+      var nRowB = nacreSampB.evalRow(y, h);
+      var gRow = (y & 255) << 8;
+
+      for (var x = 0; x < w; x++) {
+        var pIdx = rowOff + x;
+        var dx = (x * invW - 0.5) * 2.0;
+        var rad = Math.sqrt(dx * dx + dy2);
+        var ang = Math.atan2(dy, dx);
+
+        var nA = nRowA[x];
+        var nB = nRowB[x];
+        var fine = GRAIN_256_A[gRow | (x & 255)];
+
+        // Concentric micro lathe-turning rings + nacreous marble swirls
+        var latheRing = SIN01_2048[(((rad * 26.0 + nA * 0.25) * 2048.0) | 0) & 2047];
+        var nacreWave = SIN01_2048[(((nA * 1.35 + nB * 0.85 + Math.cos(ang * 2.0) * 0.14) * 2048.0) | 0) & 2047];
+
+        // Subtle pearlescent warm-pink vs cool-aqua iridescence around bright neutral base (tints cleanly via instanceColor)
+        var iridShift = (nacreWave - 0.5) * 15.0;
+        var baseLum = 224.0 + nacreWave * 24.0 + (latheRing - 0.5) * 8.0 + (fine - 0.5) * 4.0;
+        var fR = baseLum + iridShift * 0.75;
+        var fG = baseLum + (0.5 - Math.abs(nacreWave - 0.5)) * 6.0;
+        var fB = baseLum - iridShift * 0.65;
+
+        u32M[pIdx] = IS_LITTLE_ENDIAN
+          ? ((0xFF000000 | (bc[(fB | 0) + 128] << 16) | (bc[(fG | 0) + 128] << 8) | bc[(fR | 0) + 128]) >>> 0)
+          : packRGBA(fR, fG, fB);
+        u32B[pIdx] = gc[((122.0 + latheRing * 32.0 + nacreWave * 22.0 + (fine - 0.5) * 8.0) | 0) + 128];
+        u32R[pIdx] = gc[((186.0 + (1.0 - nacreWave) * 48.0 + (1.0 - latheRing) * 18.0) | 0) + 128];
+      }
+    }
+
+    var out = commitQuad(t, 1, 1, 1.15);
+    patternCache[cacheKey] = out;
+    return out;
   }
 
   function createFleeceFabricTextures(w, h, baseHex, repeatScale) {
@@ -720,11 +770,11 @@
           var yarn = yarnRow[x];
           var fiber = GRAIN_256_A[gRow | (x & 255)];
 
-          shadeField[pIdx] = 0.84 + 0.17 * stitch + 0.11 * (nap - 0.5);
-          melangeField[pIdx] = ((yarn - 0.5) * 0.72 + (fiber - 0.5) * 0.28) * 0.20;
+          shadeField[pIdx] = 0.84 + 0.18 * stitch + 0.11 * (nap - 0.5);
+          melangeField[pIdx] = ((yarn - 0.5) * 0.72 + (fiber - 0.5) * 0.28) * 0.22;
 
-          u32B[pIdx] = gc[((92.0 + stitch * 108.0 + (nap - 0.5) * 24.0 + (fiber - 0.5) * 18.0) | 0) + 128];
-          u32R[pIdx] = gc[((216.0 + (1.0 - stitch) * 26.0 + (1.0 - nap) * 6.0) | 0) + 128];
+          u32B[pIdx] = gc[((88.0 + stitch * 116.0 + (nap - 0.5) * 24.0 + (fiber - 0.5) * 20.0) | 0) + 128];
+          u32R[pIdx] = gc[((224.0 + (1.0 - stitch) * 24.0 + (1.0 - nap) * 6.0) | 0) + 128];
         }
       }
 
@@ -734,7 +784,7 @@
         shadeField: shadeField,
         melangeField: melangeField,
         bumpMap: makeCanvasTex(cBump, false, rep, rep),
-        normalMap: createNormalMapFromHeight(imB, w, h, 1.7, rep, rep),
+        normalMap: createNormalMapFromHeight(imB, w, h, 1.85, rep, rep),
         roughnessMap: makeCanvasTex(cRough, false, rep, rep)
       };
       patternCache[cacheKey] = base;
@@ -755,7 +805,7 @@
       var sh = sf[i];
       var mel = mf[i];
       var k = sh * (1.0 + mel * 0.85);
-      var lift = mel > 0 ? mel * 40.0 : 0.0;
+      var lift = mel > 0 ? mel * 42.0 : 0.0;
       var fr = (br * k + lift) | 0;
       var fg = (bg * k + lift) | 0;
       var fb = (bb * k + lift * 0.9) | 0;
@@ -816,7 +866,7 @@
       var ribLUT = new Float32Array(257);
       for (var rl = 0; rl <= 256; rl++) {
         var boxDist = Math.pow((rl / 256.0) * 2.0, 1.0 / 3.4);
-        ribLUT[rl] = smoothstep(0.42, 0.90, boxDist > 1.0 ? 1.0 : boxDist);
+        ribLUT[rl] = smoothstep(0.38, 0.90, boxDist > 1.0 ? 1.0 : boxDist);
       }
 
       for (var y = 0; y < h; y++) {
@@ -833,9 +883,9 @@
           var yarnTwist = SIN01_2048[(twistX[x] + ty) & 2047];
           var fuzz = GRAIN_256_A[gRow | (x & 255)];
 
-          shadeField[pIdx] = 0.76 + 0.28 * ribProfile + 0.04 * yarnTwist * ribProfile + 0.05 * (softRow[x] - 0.5);
-          u32B[pIdx] = gc[((52.0 + ribProfile * 162.0 + yarnTwist * 20.0 + (fuzz - 0.5) * 12.0) | 0) + 128];
-          u32R[pIdx] = gc[((226.0 + (1.0 - ribProfile) * 22.0) | 0) + 128];
+          shadeField[pIdx] = 0.72 + 0.32 * ribProfile + 0.05 * yarnTwist * ribProfile + 0.05 * (softRow[x] - 0.5);
+          u32B[pIdx] = gc[((44.0 + ribProfile * 176.0 + yarnTwist * 20.0 + (fuzz - 0.5) * 12.0) | 0) + 128];
+          u32R[pIdx] = gc[((228.0 + (1.0 - ribProfile) * 22.0) | 0) + 128];
         }
       }
 
@@ -844,7 +894,7 @@
       base = {
         shadeField: shadeField,
         bumpMap: makeCanvasTex(cBump, false, rep, rep),
-        normalMap: createNormalMapFromHeight(imB, w, h, 2.4, rep, rep),
+        normalMap: createNormalMapFromHeight(imB, w, h, 2.65, rep, rep),
         roughnessMap: makeCanvasTex(cRough, false, rep, rep)
       };
       patternCache[cacheKey] = base;
@@ -908,7 +958,7 @@
       for (var ix = 0; ix < w; ix++) {
         var phase = ((ix / w) * wales) % 1.0;
         var rib = smoothstep(0.14, 0.86, Math.sin(phase * Math.PI * 2.0) * 0.5 + 0.5);
-        var subCrown = 1.0 - 0.12 * Math.exp(-Math.pow((phase - 0.25) * 9.0, 2.0));
+        var subCrown = 1.0 - 0.14 * Math.exp(-Math.pow((phase - 0.25) * 9.0, 2.0));
         colRibRaw[ix] = rib;
         colRibCrown[ix] = rib * subCrown;
         colChev[ix] = (Math.abs(((phase * 2.0) % 1.0) - 0.5) * 0.7 * 2048.0) | 0;
@@ -926,9 +976,9 @@
           var crossLoop = SIN01_2048[(vPhase + colChev[x]) & 2047];
           var fuzz = GRAIN_256_B[gRow | (x & 255)];
 
-          shadeField[pIdx] = (0.62 + 0.42 * rc) * (0.95 + 0.08 * crossLoop) + 0.04 * (weaveRow[x] - 0.5);
-          u32B[pIdx] = gc[((42.0 + rc * 158.0 + crossLoop * 36.0 + (fuzz - 0.5) * 12.0) | 0) + 128];
-          u32R[pIdx] = gc[((214.0 + (1.0 - colRibRaw[x]) * 32.0) | 0) + 128];
+          shadeField[pIdx] = (0.58 + 0.46 * rc) * (0.95 + 0.08 * crossLoop) + 0.04 * (weaveRow[x] - 0.5);
+          u32B[pIdx] = gc[((38.0 + rc * 166.0 + crossLoop * 36.0 + (fuzz - 0.5) * 12.0) | 0) + 128];
+          u32R[pIdx] = gc[((218.0 + (1.0 - colRibRaw[x]) * 32.0) | 0) + 128];
         }
       }
 
@@ -949,7 +999,7 @@
     if (!maps) {
       maps = {
         bumpMap: makeCanvasTex(base.cBump, false, repX, repY),
-        normalMap: createNormalMapFromHeight(base.imB, w, h, 2.4, repX, repY),
+        normalMap: createNormalMapFromHeight(base.imB, w, h, 2.55, repX, repY),
         roughnessMap: makeCanvasTex(base.cRough, false, repX, repY)
       };
       base.normByRep[repKey] = maps;
@@ -1081,23 +1131,29 @@
         var ply = SIN01_2048[(((firstOver ? p2 : p1) * 5.0 * 2048.0) | 0) & 2047];
         var fiber = GRAIN_256_A[gRow | (x & 255)];
 
-        var shade = 0.60 + 0.45 * braid + 0.04 * (ply - 0.5) * braid + 0.04 * (fiber - 0.5);
+        var shade = 0.58 + 0.47 * braid + 0.05 * (ply - 0.5) * braid + 0.04 * (fiber - 0.5);
         u32M[pIdx] = IS_LITTLE_ENDIAN
           ? ((0xFF000000 | (bc[((rgb.b * shade) | 0) + 128] << 16) | (bc[((rgb.g * shade) | 0) + 128] << 8) | bc[((rgb.r * shade) | 0) + 128]) >>> 0)
           : packRGBA(rgb.r * shade, rgb.g * shade, rgb.b * shade);
-        u32B[pIdx] = gc[((38.0 + braid * 184.0 + ply * 16.0 + (fiber - 0.5) * 14.0) | 0) + 128];
-        u32R[pIdx] = gc[((198.0 + (1.0 - braid) * 44.0) | 0) + 128];
+        u32B[pIdx] = gc[((36.0 + braid * 188.0 + ply * 16.0 + (fiber - 0.5) * 14.0) | 0) + 128];
+        u32R[pIdx] = gc[((198.0 + (1.0 - braid) * 46.0) | 0) + 128];
       }
     }
-    return commitQuad(t, 1, 6, 2.6);
+    return commitQuad(t, 1, 6, 2.75);
   }
 
+  /**
+   * Section 3.2: Brushed Metal & Forged Dark Iron Textures
+   * - Low rBase (steel/brass): crisp anisotropic hairline satin streaks.
+   * - High rBase >= 105 (dark forged iron): subtle forged hammertone micro-dimples + dull oxide sheen.
+   */
   function createBrushedMetalTextures(w, h, baseHex, roughnessBase) {
     w = w || 512;
     h = h || 512;
     var rgb = hexToRgb(baseHex !== undefined ? baseHex : 0xD8A95B);
     var rBase = roughnessBase !== undefined ? roughnessBase : 68;
-    var cacheKey = 'metal_' + w + '_' + h;
+    var isForgedIron = rBase >= 105;
+    var cacheKey = (isForgedIron ? 'forged_iron_' : 'satin_metal_') + w + '_' + h;
     var base = patternCache[cacheKey];
     var bc = BYTE_CLAMP, gc = GRAY32_CLAMP;
 
@@ -1111,21 +1167,42 @@
       var imB = ctxB.createImageData(w, h);
       var u32B = new Uint32Array(imB.data.buffer);
 
-      var patSamp = createFastFbmSampler(64, 64, 5, 5, 3, 929, w);
-      var aniSamp = createFastFbmSampler(32, 128, 8, 128, 2, 919, w);
-
-      for (var y = 0; y < h; y++) {
-        var brushBand = GRAIN_256_A[(y & 255) << 8] * 0.35;
-        var rowOff = y * w;
-        var pRow = patSamp.evalRow(y, h);
-        var aRow = aniSamp.evalRow(y, h);
-        for (var x = 0; x < w; x++) {
-          var pIdx = rowOff + x;
-          var pat = pRow[x];
-          var strk = brushBand + aRow[x] * 0.65;
-          streakField[pIdx] = strk;
-          patinaField[pIdx] = pat;
-          u32B[pIdx] = gc[((108.0 + strk * 64.0 + (pat - 0.5) * 18.0) | 0) + 128];
+      if (isForgedIron) {
+        var hamSampA = createFastFbmSampler(64, 64, 16, 16, 3, 937, w);
+        var hamSampB = createFastFbmSampler(64, 64, 6, 6, 3, 953, w);
+        for (var yi = 0; yi < h; yi++) {
+          var rowOffI = yi * w;
+          var hRowA = hamSampA.evalRow(yi, h);
+          var hRowB = hamSampB.evalRow(yi, h);
+          var gRowI = (yi & 255) << 8;
+          for (var xi = 0; xi < w; xi++) {
+            var pI = rowOffI + xi;
+            var dimple = Math.abs(hRowA[xi] - 0.5) * 2.0;
+            var hammer = smoothstep(0.08, 0.85, dimple);
+            var patI = hRowB[xi];
+            var microI = GRAIN_256_B[gRowI | (xi & 255)];
+            streakField[pI] = hammer;
+            patinaField[pI] = patI;
+            u32B[pI] = gc[((92.0 + hammer * 84.0 + (patI - 0.5) * 26.0 + (microI - 0.5) * 14.0) | 0) + 128];
+          }
+        }
+      } else {
+        var patSamp = createFastFbmSampler(64, 64, 5, 5, 3, 929, w);
+        var aniSamp = createFastFbmSampler(16, 256, 6, 192, 2, 919, w);
+        for (var y = 0; y < h; y++) {
+          var brushBand = GRAIN_256_A[(y & 255) << 8] * 0.42;
+          var fineLine = SIN01_2048[(((y / h) * 180.0 * 2048.0) | 0) & 2047] * 0.16;
+          var rowOff = y * w;
+          var pRow = patSamp.evalRow(y, h);
+          var aRow = aniSamp.evalRow(y, h);
+          for (var x = 0; x < w; x++) {
+            var pIdx = rowOff + x;
+            var pat = pRow[x];
+            var strk = brushBand + fineLine + aRow[x] * 0.48;
+            streakField[pIdx] = strk;
+            patinaField[pIdx] = pat;
+            u32B[pIdx] = gc[((104.0 + strk * 72.0 + (pat - 0.5) * 16.0) | 0) + 128];
+          }
         }
       }
       ctxB.putImageData(imB, 0, 0);
@@ -1133,7 +1210,7 @@
         streakField: streakField,
         patinaField: patinaField,
         bumpMap: makeCanvasTex(cBump, false, 2, 2),
-        normalMap: createNormalMapFromHeight(imB, w, h, 1.2, 2, 2)
+        normalMap: createNormalMapFromHeight(imB, w, h, isForgedIron ? 1.55 : 1.25, 2, 2)
       };
       patternCache[cacheKey] = base;
     }
@@ -1154,11 +1231,11 @@
 
     for (var i = 0; i < total; i++) {
       var strk2 = sf[i], pat2 = pf[i];
-      var shade = 0.86 + 0.18 * strk2 + 0.10 * (pat2 - 0.5);
+      var shade = 0.85 + 0.20 * strk2 + 0.10 * (pat2 - 0.5);
       u32M[i] = IS_LITTLE_ENDIAN
         ? ((0xFF000000 | (bc[((bb * shade) | 0) + 128] << 16) | (bc[((bg * shade) | 0) + 128] << 8) | bc[((br * shade) | 0) + 128]) >>> 0)
         : packRGBA(br * shade, bg * shade, bb * shade);
-      u32R[i] = gc[((rBase + (1.0 - strk2) * 38.0 + pat2 * 22.0) | 0) + 128];
+      u32R[i] = gc[((rBase + (1.0 - strk2) * 44.0 + pat2 * 24.0) | 0) + 128];
     }
     ctxM.putImageData(imM, 0, 0);
     ctxR.putImageData(imR, 0, 0);
@@ -1171,6 +1248,9 @@
     };
   }
 
+  /**
+   * Section 3.2: Wet-Glazed Celadon Ceramic Texture with Subtle Glaze Crazing (貫入微細凹凸)
+   */
   function createCeramicTextures(w, h, baseHex) {
     w = w || 512;
     h = h || 512;
@@ -1179,20 +1259,25 @@
     var u32M = t.u32M, u32B = t.u32B, u32R = t.u32R;
     var bc = BYTE_CLAMP, gc = GRAY32_CLAMP;
     var glazeSamp = createFastFbmSampler(64, 64, 6, 6, 3, 1013, w);
+    var crazeSamp = createFastFbmSampler(128, 128, 14, 14, 2, 1031, w);
 
     for (var y = 0; y < h; y++) {
       var v = y / h;
       var wheelBand = Math.sin(v * 24.0 * Math.PI) * 0.5 + 0.5;
-      var rimDrip = smoothstep(0.72, 1.0, v) * 0.12;
+      var rimDrip = smoothstep(0.72, 1.0, v) * 0.14;
       var gRow = ((y >> 1) & 255) << 8;
       var rowOff = y * w;
       var gRowVals = glazeSamp.evalRow(y, h);
+      var cRowVals = crazeSamp.evalRow(y, h);
 
       for (var x = 0; x < w; x++) {
         var pIdx = rowOff + x;
         var glaze = gRowVals[x];
-        var speckle = GRAIN_256_B[gRow | ((x >> 1) & 255)] > 0.972 ? -0.18 : 0.0;
-        var shade = 0.80 + 0.20 * glaze + 0.07 * wheelBand + rimDrip + speckle;
+        // Fine glaze crazing crackle where craze FBM crosses 0.50 contour
+        var cDist = Math.abs(cRowVals[x] - 0.50);
+        var crazeLine = cDist < 0.014 ? (1.0 - cDist / 0.014) : 0.0;
+        var speckle = GRAIN_256_B[gRow | ((x >> 1) & 255)] > 0.975 ? -0.16 : 0.0;
+        var shade = 0.80 + 0.21 * glaze + 0.07 * wheelBand + rimDrip + speckle - crazeLine * 0.09;
         var fr = (rgb.r * shade + wheelBand * 8.0) | 0;
         var fg = (rgb.g * shade + wheelBand * 10.0) | 0;
         var fb = (rgb.b * shade + wheelBand * 8.0) | 0;
@@ -1200,13 +1285,17 @@
         u32M[pIdx] = IS_LITTLE_ENDIAN
           ? ((0xFF000000 | (bc[fb + 128] << 16) | (bc[fg + 128] << 8) | bc[fr + 128]) >>> 0)
           : packRGBA(fr, fg, fb);
-        u32B[pIdx] = gc[((118.0 + wheelBand * 44.0 + glaze * 36.0 + speckle * 45.0) | 0) + 128];
-        u32R[pIdx] = gc[((48.0 + (1.0 - glaze) * 38.0 + (speckle < 0 ? 35.0 : 0.0)) | 0) + 128];
+        u32B[pIdx] = gc[((122.0 + wheelBand * 42.0 + glaze * 34.0 - crazeLine * 32.0 + speckle * 40.0) | 0) + 128];
+        u32R[pIdx] = gc[((168.0 + (1.0 - glaze) * 44.0 + crazeLine * 65.0 + (speckle < 0 ? 45.0 : 0.0)) | 0) + 128];
       }
     }
-    return commitQuad(t, 1, 1, 1.3);
+    return commitQuad(t, 1, 1, 1.35);
   }
 
+  /**
+   * Section 3.2: Ficus Leaf PBR + High-Contrast Silhouette Vein Translucency Map
+   * Veins drop to 0.14 (crisp silhouette occlusion), mesophyll lamina rises to 0.94!
+   */
   function createBotanicalLeafTextures(w, h) {
     w = w || 512;
     h = h || 512;
@@ -1233,7 +1322,7 @@
       var lat = Math.abs((ix / w) - 0.5) * 2.0;
       xLat[ix] = lat;
       xArchOff[ix] = 0.16 * Math.pow(lat, 1.35) + 0.04 * lat;
-      xLatFade[ix] = smoothstep(0.02, 0.14, lat) * (1.0 - smoothstep(0.76, 0.98, lat));
+      xLatFade[ix] = smoothstep(0.02, 0.12, lat) * (1.0 - smoothstep(0.78, 0.98, lat));
     }
 
     var GAUSS_256 = new Float32Array(257);
@@ -1244,7 +1333,7 @@
 
     for (var y = 0; y < h; y++) {
       var v = 1.0 - (y / h);
-      var invMidW = 64.0 / (0.048 * (1.0 - 0.68 * v) + 0.008);
+      var invMidW = 64.0 / (0.050 * (1.0 - 0.68 * v) + 0.008);
       var rowOff = y * w;
       var cellRow = cellSamp.evalRow(y, h);
 
@@ -1257,9 +1346,9 @@
         var pairCoord = (v - xArchOff[x]) * 8.4;
         var pairIdx = Math.floor(pairCoord);
         var pairDist = Math.abs(pairCoord - pairIdx - 0.5);
-        var lIdx = (pairDist * (64.0 / 0.085)) | 0;
+        var lIdx = (pairDist * (64.0 / 0.082)) | 0;
         var latGauss = lIdx >= 256 ? 0.0 : GAUSS_256[lIdx];
-        var inSpan = (pairIdx >= 0 && pairIdx < 8) ? 0.82 : 0.28;
+        var inSpan = (pairIdx >= 0 && pairIdx < 8) ? 0.88 : 0.30;
         var lateral = latGauss * xLatFade[x] * inSpan;
 
         var vein = midrib > lateral ? midrib : lateral;
@@ -1275,17 +1364,21 @@
         var fg = (baseG + (veinG.g - baseG) * vm) | 0;
         var fb = (baseB + (veinG.b - baseB) * vm) | 0;
 
+        // Vein silhouette drops to 0.14; backlit lamina rises to 0.94
+        var veinMask = clamp01(vein * 1.12);
+        var transVal = clamp01((0.94 * (1.0 - veinMask) + 0.14 * veinMask) * (0.95 + 0.06 * edgeMix));
+
         u32M[pIdx] = IS_LITTLE_ENDIAN
           ? ((0xFF000000 | (bc[fb + 128] << 16) | (bc[fg + 128] << 8) | bc[fr + 128]) >>> 0)
           : packRGBA(fr, fg, fb);
-        u32B[pIdx] = gc[((96.0 + vein * 132.0 + cell * 22.0) | 0) + 128];
-        u32R[pIdx] = gc[((80.0 + (1.0 - cell) * 28.0 + vein * 18.0) | 0) + 128];
-        u32T[pIdx] = gc[((clamp01((0.88 - vein * 0.68) * (0.82 + 0.24 * edgeMix)) * 255.0) | 0) + 128];
+        u32B[pIdx] = gc[((92.0 + vein * 138.0 + cell * 22.0) | 0) + 128];
+        u32R[pIdx] = gc[((80.0 + (1.0 - cell) * 28.0 + vein * 22.0) | 0) + 128];
+        u32T[pIdx] = gc[((transVal * 255.0) | 0) + 128];
       }
     }
 
     ctxT.putImageData(imT, 0, 0);
-    var quad = commitQuad(t, 1, 1, 1.9);
+    var quad = commitQuad(t, 1, 1, 1.95);
     quad.translucencyMap = makeCanvasTex(cTrans, false, 1, 1);
     return quad;
   }
@@ -1437,6 +1530,164 @@
       normalMap: createNormalMapFromHeight(t.imB, w, h, 1.1, 1, 1),
       roughnessMap: makeCanvasTex(t.cRough, false, 1, 1)
     };
+  }
+
+  /**
+   * Section 7.1: Woven Willow / Rattan Wicker Basket Texture (256x256)
+   */
+  function createWovenRattanTextures(w, h) {
+    w = w || 256;
+    h = h || 256;
+    var key = 'rattan_' + w + '_' + h;
+    if (patternCache[key]) return patternCache[key];
+
+    var t = allocTriplet(w, h);
+    var u32M = t.u32M, u32B = t.u32B, u32R = t.u32R;
+    var bc = BYTE_CLAMP, gc = GRAY32_CLAMP;
+    var caneSamp = createFastFbmSampler(32, 32, 6, 6, 2, 2617, w);
+    var base = hexToRgb(0x9C7245);
+    var stakes = 18.0;
+    var weavers = 28.0;
+    var invW = 1.0 / w, invH = 1.0 / h;
+
+    for (var y = 0; y < h; y++) {
+      var vW = (y * invH) * weavers;
+      var rIdx = vW | 0;
+      var rFrac = vW - rIdx;
+      var weaverArc = Math.sin(rFrac * Math.PI);
+      var rowOff = y * w;
+      var caneRow = caneSamp.evalRow(y, h);
+      var gRow = (y & 255) << 8;
+
+      for (var x = 0; x < w; x++) {
+        var pIdx = rowOff + x;
+        var uS = (x * invW) * stakes;
+        var cIdx = uS | 0;
+        var cFrac = uS - cIdx;
+        var stakeArc = Math.sin(cFrac * Math.PI);
+
+        var over = ((rIdx + cIdx) & 1) === 0;
+        var wave = over
+          ? weaverArc * (0.65 + 0.35 * Math.sin(cFrac * Math.PI))
+          : stakeArc * 0.72 * (0.55 + 0.45 * weaverArc);
+        var fiber = GRAIN_256_A[gRow | (x & 255)];
+        var tone = caneRow[x];
+
+        var shade = (0.52 + 0.56 * wave) * (0.90 + 0.20 * tone) + (fiber - 0.5) * 0.05;
+        var fR = base.r * shade;
+        var fG = base.g * shade;
+        var fB = base.b * shade;
+
+        u32M[pIdx] = IS_LITTLE_ENDIAN
+          ? ((0xFF000000 | (bc[(fB | 0) + 128] << 16) | (bc[(fG | 0) + 128] << 8) | bc[(fR | 0) + 128]) >>> 0)
+          : packRGBA(fR, fG, fB);
+        u32B[pIdx] = gc[((36.0 + wave * 188.0 + (fiber - 0.5) * 16.0) | 0) + 128];
+        u32R[pIdx] = gc[((164.0 + (1.0 - wave) * 68.0) | 0) + 128];
+      }
+    }
+
+    var out = commitQuad(t, 3, 2, 2.35);
+    patternCache[key] = out;
+    return out;
+  }
+
+  /**
+   * Section 7.2.2: Wordless Kraft Tailoring Pattern Paper Texture (512x512)
+   * Strict Wordless: ZERO letters, numbers, or symbols — only paper pulp fibers and dashed seam-allowance stitch guides.
+   */
+  function createKraftPatternPaperTextures(w, h) {
+    w = w || 512;
+    h = h || 512;
+    var key = 'kraft_pattern_' + w + '_' + h;
+    if (patternCache[key]) return patternCache[key];
+
+    var t = allocTriplet(w, h);
+    var u32M = t.u32M, u32B = t.u32B, u32R = t.u32R;
+    var bc = BYTE_CLAMP, gc = GRAY32_CLAMP;
+    var pulpSamp = createFastFbmSampler(64, 64, 8, 8, 3, 2711, w);
+    var base = hexToRgb(0xCCA97E);
+
+    for (var y = 0; y < h; y++) {
+      var gRow = (y & 255) << 8;
+      var rowOff = y * w;
+      var pulpRow = pulpSamp.evalRow(y, h);
+      for (var x = 0; x < w; x++) {
+        var pIdx = rowOff + x;
+        var pulp = pulpRow[x];
+        var fleck = GRAIN_256_B[gRow | (x & 255)];
+        var sh = 0.91 + 0.14 * pulp + (fleck < 0.04 ? -0.09 : (fleck - 0.5) * 0.04);
+        u32M[pIdx] = IS_LITTLE_ENDIAN
+          ? ((0xFF000000 | (bc[((base.b * sh) | 0) + 128] << 16) | (bc[((base.g * sh) | 0) + 128] << 8) | bc[((base.r * sh) | 0) + 128]) >>> 0)
+          : packRGBA(base.r * sh, base.g * sh, base.b * sh);
+        u32B[pIdx] = gc[((122.0 + (pulp - 0.5) * 34.0 + (fleck - 0.5) * 20.0) | 0) + 128];
+        u32R[pIdx] = gc[((218.0 + (1.0 - pulp) * 22.0) | 0) + 128];
+      }
+    }
+    t.ctxM.putImageData(t.imM, 0, 0);
+    t.ctxB.putImageData(t.imB, 0, 0);
+    t.ctxR.putImageData(t.imR, 0, 0);
+
+    // Pure geometric dashed seam-allowance guide lines & straight grainline rule (ZERO characters/numbers/arrows!)
+    var ctx = t.ctxM;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(88, 62, 38, 0.42)';
+    ctx.lineWidth = 2.0;
+    ctx.setLineDash([9, 7]);
+    var pad = w * 0.085;
+    ctx.strokeRect(pad, pad, w - pad * 2.0, h - pad * 2.0);
+
+    ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(88, 62, 38, 0.28)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.5, h * 0.18);
+    ctx.lineTo(w * 0.5, h * 0.82);
+    ctx.moveTo(w * 0.24, h * 0.46);
+    ctx.lineTo(w * 0.76, h * 0.46);
+    ctx.stroke();
+    ctx.restore();
+
+    var out = {
+      map: makeCanvasTex(t.cMap, true, 1, 1),
+      bumpMap: makeCanvasTex(t.cBump, false, 1, 1),
+      normalMap: createNormalMapFromHeight(t.imB, w, h, 1.2, 1, 1),
+      roughnessMap: makeCanvasTex(t.cRough, false, 1, 1)
+    };
+    patternCache[key] = out;
+    return out;
+  }
+
+  /**
+   * Section 7.2.2: Wordless Tailor's Measuring Ribbon / Ruler Tick Texture (256x64)
+   * Strict Wordless: graduated tick lines ONLY, ZERO numbers or letters!
+   */
+  function createWordlessMeasureRibbonTexture(w, h) {
+    w = w || 256;
+    h = h || 64;
+    var canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    var ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = '#E8D5A7';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = 'rgba(186, 158, 104, 0.22)';
+    ctx.fillRect(0, 0, w, 6);
+    ctx.fillRect(0, h - 6, w, 6);
+
+    ctx.strokeStyle = 'rgba(54, 42, 28, 0.62)';
+    ctx.lineWidth = 1.5;
+    var ticks = 32;
+    ctx.beginPath();
+    for (var i = 0; i < ticks; i++) {
+      var px = (i / ticks) * w + 2;
+      var tickLen = (i % 4 === 0) ? h * 0.40 : ((i % 2 === 0) ? h * 0.26 : h * 0.16);
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, tickLen);
+    }
+    ctx.stroke();
+
+    return makeCanvasTex(canvas, true, 3, 1);
   }
 
   function createNaturalStoneTextures(w, h, baseHex) {
@@ -1711,14 +1962,14 @@
     cMap.height = cAlpha.height = h;
 
     var ctxM = cMap.getContext('2d');
-    ctxM.fillStyle = '#0F0A07';
+    ctxM.fillStyle = '#0D0906';
     ctxM.fillRect(0, 0, w, h);
 
     var ctxA = cAlpha.getContext('2d');
     var g = ctxA.createRadialGradient(w * 0.5, h * 0.5, w * 0.03, w * 0.5, h * 0.5, w * 0.49);
-    g.addColorStop(0.0, 'rgba(255,255,255,0.90)');
-    g.addColorStop(0.42, 'rgba(185,185,185,0.50)');
-    g.addColorStop(0.78, 'rgba(65,65,65,0.15)');
+    g.addColorStop(0.0, 'rgba(255,255,255,0.92)');
+    g.addColorStop(0.42, 'rgba(185,185,185,0.52)');
+    g.addColorStop(0.78, 'rgba(65,65,65,0.16)');
     g.addColorStop(1.0, 'rgba(0,0,0,0.0)');
     ctxA.fillStyle = '#000000';
     ctxA.fillRect(0, 0, w, h);
@@ -1740,13 +1991,13 @@
     cMap.height = cAlpha.height = h;
 
     var ctxM = cMap.getContext('2d');
-    ctxM.fillStyle = '#0D0907';
+    ctxM.fillStyle = '#0B0806';
     ctxM.fillRect(0, 0, w, h);
 
     var ctxA = cAlpha.getContext('2d');
     var g = ctxA.createLinearGradient(0, h, 0, 0);
-    g.addColorStop(0.0, 'rgba(255,255,255,0.82)');
-    g.addColorStop(0.38, 'rgba(140,140,140,0.34)');
+    g.addColorStop(0.0, 'rgba(255,255,255,0.85)');
+    g.addColorStop(0.38, 'rgba(140,140,140,0.36)');
     g.addColorStop(1.0, 'rgba(0,0,0,0.0)');
     ctxA.fillStyle = '#000000';
     ctxA.fillRect(0, 0, w, h);
@@ -1802,6 +2053,7 @@
     createStraightGrainWoodTextures: createStraightGrainWoodTextures,
     createWalnutWoodTextures: createStraightGrainWoodTextures,
     createBrickWallTextures: createAtelierPlasterBrickTextures,
+    createShellHornButtonTextures: createShellHornButtonTextures,
     createFleeceFabricTextures: createFleeceFabricTextures,
     createWaffleLiningTextures: createWaffleLiningTextures,
     createRibKnitTextures: createRibKnitTextures,
@@ -1813,6 +2065,9 @@
     createPottingSoilTextures: createPottingSoilTextures,
     createTreeBarkTextures: createTreeBarkTextures,
     createCuttingMatTextures: createCuttingMatTextures,
+    createWovenRattanTextures: createWovenRattanTextures,
+    createKraftPatternPaperTextures: createKraftPatternPaperTextures,
+    createWordlessMeasureRibbonTexture: createWordlessMeasureRibbonTexture,
     createNaturalStoneTextures: createNaturalStoneTextures,
     createOutdoorCanopyTextures: createOutdoorCanopyTextures,
     createLinenClothTextures: createLinenClothTextures,
