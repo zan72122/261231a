@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Plaza 3D</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="stage-wrap">
+    <canvas id="plaza-canvas"></canvas>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="./js/gazePropagation.js"></script>
+  <script src="./js/textures.js"></script>
+  <script src="./js/sound.js"></script>
+  <script src="./js/main.js"></script>
+</body>
+<!--
+================================================================================
+【構成モジュール一覧】
+- index.html             : エントリHTML（画面内に文字・数字・記号・看板を一切表示しない完全ノンバーバル構成）
+- style.css              : フルビューポート＆タッチドラッグ制御スタイル（touch-action: none）
+- js/gazePropagation.js  : 【手法指定】独立モジュール（視線方向ベクトル・視野範囲コーン・遮蔽判定・近隣大人への注意＆怒り伝播ルール）
+- js/textures.js         : 実行時プロシージャルPBRテクスチャ生成（地面1024x1024、レンガ・木目・花崗岩・織布・オーニング布・金属・草葉・水面・パンクラスト等 512x512）
+- js/sound.js            : Web Audio API プロシージャル効果音合成
+- js/main.js             : Three.js 真の3D空間・3段階進行・2種類の物理戦利品蓄積・透視投影カメラ制御・検証関数 window.__verifyInteractiveStates()
+
+【全マテリアル・プロシージャルテクスチャマップ対応表（全40マテリアル網羅）】
+01. plazaCobble            : 広場石畳地面 (cobbleGround 1024x1024: map, bumpMap, roughnessMap)
+02. terraceGranite         : 上階テラス・石柱・縁石・プランター花崗岩 (graniteStone 512x512: map, bumpMap, roughnessMap)
+03. ceramicUmbrellaStand   : 陶製傘立て本体 (graniteStone 512x512: map, bumpMap, roughnessMap)
+04. distantTownStone       : 遠景街並み石壁・屋根 (graniteStone 512x512: map, bumpMap, roughnessMap)
+05. bakeryBrickWall        : パン屋・エレベーター塔焼きレンガ壁 (brickWall 512x512: map, bumpMap, roughnessMap)
+06. walnutWood             : ベンチ・荷車・陳列カウンター・テラス丸卓天然木 (woodGrain 512x512: map, bumpMap, roughnessMap)
+07. darkTimberFrame        : 店舗受け渡し盤・傘J字手元・街路樹幹濃色木目 (woodGrain 512x512: map, bumpMap, roughnessMap)
+08. bakeryStripedAwning    : パン屋ストライプ日除けテント布 (stripedAwning 512x512: map, bumpMap, roughnessMap)
+09. protagonistCoralCloth  : 主人公の珊瑚朱色コート・帽子・自分色の立派な傘布 (fabricWeave 512x512: map, bumpMap, roughnessMap)
+10. shabbyGreyUmbrellaCloth: 主人公初期の貧相な折れ傘布 (fabricWeave 512x512: map, bumpMap, roughnessMap)
+11. adultNavyCloth         : 住人A・青紺コート＆置き傘布 (fabricWeave 512x512: map, bumpMap, roughnessMap)
+12. adultOliveCloth        : 住人B・深緑コート＆置き傘布 (fabricWeave 512x512: map, bumpMap, roughnessMap)
+13. adultMustardCloth      : 住人C・辛子色コート＆荷車袋＆置き傘布 (fabricWeave 512x512: map, bumpMap, roughnessMap)
+14. adultPlumCloth         : 住人D・葡萄色コート布 (fabricWeave 512x512: map, bumpMap, roughnessMap)
+15. adultTealCloth         : エレベーター乗客・青緑コート布 (fabricWeave 512x512: map, bumpMap, roughnessMap)
+16. charTrousersShoe       : 登場人物の濃紺ズボン・革靴 (fabricWeave 512x512: map, bumpMap, roughnessMap)
+17. elevatorBrushedSteel   : エレベーター左右開閉扉ヘアライン鋼 (brushedMetal 512x512: map, bumpMap, roughnessMap)
+18. wroughtIronDark        : エレベーター塔鉄骨・荷車車輪・ベンチ脚鋳鉄 (brushedMetal 512x512: map, bumpMap, roughnessMap)
+19. warmBrassMetal         : 真鍮縁・傘石突・テラス傘スタンド・閉ボタン台座 (brushedMetal 512x512: map, bumpMap, roughnessMap)
+20. elevatorCloseButtonCap : エレベーター内・物理丸閉ボタン本体 (brushedMetal 512x512: map, bumpMap, roughnessMap, emissive)
+21. showcaseGlass          : パン屋ショーケース・エレベーターシャフト透明ガラス (brushedMetal 512x512: map, roughnessMap, transparent)
+22. hedgeFoliage           : 隠れ植え込み・街路樹の葉群 InstancedMesh (foliageLeaf 512x512: map, bumpMap, roughnessMap)
+23. rainWaterPuddle        : 広場石畳の雨水たまり水面 (waterPuddle 512x512: map, bumpMap, roughnessMap)
+24. raindropStreak         : 小雨の立体雨粒メッシュ InstancedMesh (waterPuddle 512x512: map, roughnessMap, transparent)
+25. bakedBreadCrust        : 焼き立てバゲット・クロワッサン Instanced/戦利品 (breadCrust 512x512: map, bumpMap, roughnessMap)
+26. bakeryOvenGlow         : パン屋奥の暖炉オーブン発光面 (breadCrust 512x512: map, roughnessMap, emissive)
+27. charSkinWarm           : 登場人物の頭部肌 (ceramicDoll 512x512: map, bumpMap, roughnessMap)
+28. charHairChestnut       : 登場人物の髪・可動眉 (ceramicDoll 512x512: map, bumpMap, roughnessMap)
+29. charEyeSclera          : 登場人物の立体白目 (ceramicDoll 512x512: map, roughnessMap)
+30. charEyePupil           : 登場人物の立体黒目 (ceramicDoll 512x512: map, roughnessMap)
+31. outrageRedCheek        : 発覚・怒り連鎖時の膨らむ赤頬 (ceramicDoll 512x512: map, roughnessMap, emissive)
+32. pigeonFeather          : 先頭客の気を引く広場の鳩 (ceramicDoll 512x512: map, bumpMap, roughnessMap)
+33. steamPuffMat           : 焼き立てパンから立ち上る白い湯気 (ceramicDoll 512x512: map, roughnessMap, transparent)
+34. skyDomeGrad            : 雨上がり多段グラデーション空ドーム (skyGradient 512x512: map)
+35. contactShadowAO        : 全オブジェクト接地部の接触影 AO (contactAO 512x512: map, transparent)
+36. gazeConeCalm           : 大人の通常視線コーン (gazeCone 512x512: map, transparent)
+37. gazeConeAlert          : 大人の不審・注意伝播視線コーン (gazeCone 512x512: map, transparent)
+38. gazeConeOutrage        : 大人の発覚・怒り連鎖視線コーン (gazeCone 512x512: map, transparent)
+39. stageTargetGlow        : 現在段階の狙い目スポット＆移動波紋の床面光輪 (contactAO 512x512: map, transparent)
+40. coverSafeGlow          : 物陰潜伏スポットの足元光輪 (contactAO 512x512: map, transparent)
+================================================================================
+-->
+</html>
