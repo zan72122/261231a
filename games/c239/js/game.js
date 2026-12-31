@@ -1,7 +1,7 @@
 /**
  * js/game.js
- * 「けんじゃの たまご」メインゲームループ・状態伝播エンジン・タップ＆ドラッグ吸着操作・
- * 透視投影オービット＆視差カメラ・決定論的3分岐検証モジュール
+ * 「けんじゃの たまご」メインゲームループ・プロシージャルPMREM環境マップ・明暗コントラスト照明・
+ * 状態伝播エンジン・タップ＆ドラッグ吸着操作・透視投影オービットカメラ・決定論的3分岐検証モジュール
  */
 (function (global) {
   'use strict';
@@ -186,13 +186,12 @@
      */
     function evaluateDropZoneFromCoords(dropX, dropZ, armSpan, panRadius) {
       var span = armSpan || (state.stageIndex === 0 ? 1.54 : (state.stageIndex === 1 ? 1.98 : 2.22));
-      var pRad = (panRadius || 0.62) + 0.78; // 見た目より一回り以上広い吸着半径
+      var pRad = (panRadius || 0.62) + 0.78;
 
       var distL = Math.hypot(dropX - (-span), dropZ - 0.12);
       var distR = Math.hypot(dropX - span, dropZ - 0.12);
 
       if (dropZ > 1.05 && Math.abs(dropX) < 2.65) {
-        // 控え玉トレイ領域
         var slotXs = [-1.75, -1.05, -0.35, 0.35, 1.05, 1.75];
         var bestSlot = 0;
         var bestD = 999;
@@ -248,25 +247,24 @@
 
       var cfg = physics.getStageConfig();
 
-      // 移動元を特定（まだ削除しない）
-      var srcType = null, srcIdx = -1, orbObj = null;
+      var srcType = null, orbObj = null;
       var i;
       for (i = 0; i < state.traySlots.length; i++) {
         if (state.traySlots[i] && state.traySlots[i].id === orbId) {
-          srcType = 'tray'; srcIdx = i; orbObj = state.traySlots[i]; break;
+          srcType = 'tray'; orbObj = state.traySlots[i]; break;
         }
       }
       if (!orbObj) {
         for (i = 0; i < state.leftPanOrbs.length; i++) {
           if (state.leftPanOrbs[i].id === orbId) {
-            srcType = 'left'; srcIdx = i; orbObj = state.leftPanOrbs[i]; break;
+            srcType = 'left'; orbObj = state.leftPanOrbs[i]; break;
           }
         }
       }
       if (!orbObj) {
         for (i = 0; i < state.rightPanOrbs.length; i++) {
           if (state.rightPanOrbs[i].id === orbId) {
-            srcType = 'right'; srcIdx = i; orbObj = state.rightPanOrbs[i]; break;
+            srcType = 'right'; orbObj = state.rightPanOrbs[i]; break;
           }
         }
       }
@@ -282,7 +280,6 @@
           if (destPan[i].color === orbObj.color) sameColorOnPan++;
         }
         var willMatchThree = sameColorOnPan >= 2;
-        // 皿の最大容量チェック（ただし3つそろって即消滅する場合は投入可能、または過負荷4個目で限界角破綻を試す場合は物理こぼれ落ちへ渡す）
         if (!willMatchThree && destPan.length >= cfg.maxPanOrbs + 1) {
           if (cb.onPanCapacityBounce) cb.onPanCapacityBounce(target.zone, orbObj);
           return { accepted: false, reason: 'PAN_CAPACITY_FULL' };
@@ -295,7 +292,6 @@
 
         if (cb.onOrbMoved) cb.onOrbMoved(orbObj, srcType, target.zone);
 
-        // 同色3個吸着チェック（要素Aの状態変化 → 3個吸着消滅発火）
         var trio = findMatchTrio(destPan);
         if (trio) {
           var ids = [trio.orbs[0].id, trio.orbs[1].id, trio.orbs[2].id];
@@ -312,7 +308,6 @@
         var existingTrayOrb = state.traySlots[tIdx];
         removeOrbFromSource(orbId);
         if (existingTrayOrb) {
-          // 皿の玉と控え台の玉を入れ替え（詰み防止の柔軟な調整）
           var srcPan = srcType === 'left' ? state.leftPanOrbs : state.rightPanOrbs;
           srcPan.push(existingTrayOrb);
           state.traySlots[tIdx] = orbObj;
@@ -373,9 +368,6 @@
     }
 
     function applyHarvestToAccumulations(harvest) {
-      if (state.harvestedStones.length >= 18) {
-        // 全18枠満杯後もタマゴへのエッセンス注入は継続
-      }
       var slotIdx = Math.min(17, state.harvestedStones.length);
       var stoneRecord = {
         slotIndex: slotIdx,
@@ -388,7 +380,6 @@
         state.harvestedStones.push(stoneRecord);
       }
 
-      // タマゴの成長と形態分岐更新（蓄積②）
       state.eggState.totalEssence += harvest.growthValue;
       state.eggState.dominantColor = harvest.dominantColor;
       if (harvest.tier === 3) {
@@ -410,7 +401,6 @@
         state.eggState.morphology = 'PEARL_SMOOTH';
       }
 
-      // 排他的到達状態IDの記録
       if (harvest.tier >= 3) {
         state.lastOutcomeId = 'STATE_HARVEST_CRYSTAL_CROWN';
       } else if (harvest.tier === 2) {
@@ -423,7 +413,6 @@
         cb.onStoneHarvested(stoneRecord, state.eggState, state.lastOutcomeId);
       }
 
-      // 段階昇格チェック（核の指示文どおり：下段4枠完了→第2段階「大きな天びん」、中段6枠＝累計10枠完了→第3段階「玉の色が増えた天びん」）
       var totalCount = state.harvestedStones.length;
       if (state.stageIndex === 0 && totalCount >= 4) {
         advanceToStage(1);
@@ -444,7 +433,6 @@
     }
 
     function handleSpillShatter(spillEvent) {
-      // 自動補正なしの目標不成立状態：重い側の皿から玉がこぼれ落ち、育てかけの原石核も霧散する
       var heavyPan = spillEvent.spillSide === 'right' ? state.rightPanOrbs : state.leftPanOrbs;
       var lightPan = spillEvent.spillSide === 'right' ? state.leftPanOrbs : state.rightPanOrbs;
 
@@ -453,7 +441,6 @@
       var spilledOrbs = heavyPan.splice(Math.max(0, heavyPan.length - spillCount), spillCount);
 
       physics.resetCrystalGrowth();
-      // こぼれ落ち反動で竿が跳ね返る
       physics.state.omega = (spillEvent.spillSide === 'right' ? -0.35 : 0.35);
       state.spillLockTimer = 1.15;
       state.lastOutcomeId = 'STATE_OVERLOAD_SPILL_SHATTER';
@@ -519,21 +506,18 @@
 
   /**
    * 【インタラクティブ実装の完了条件 検証関数】
-   * 有効入力範囲内の3つの異なる具体的入力値を実際の状態遷移・物理計算エンジンに代入し、
-   * 3種類の排他的な到達状態IDと表示要素・論理ステータス・次操作の構造変化を検証する。
    */
   function verifyInteractiveStates() {
     var results = [];
 
-    // ケース1：短期傾斜＋即水平復帰入力（左皿 dropX=-1.54 で赤3個消滅 → 1.40秒保持 → 右皿 dropX=+1.54 で黄3個消滅）
+    // ケース1：短期傾斜＋即水平復帰入力
     (function () {
       var core = createGameCore();
       core.initTrial(1001);
-      var redTrayOrb = core.state.traySlots[0];   // color: 'red'
-      var yellowTrayOrb = core.state.traySlots[1]; // color: 'yellow'
+      var redTrayOrb = core.state.traySlots[0];
+      var yellowTrayOrb = core.state.traySlots[1];
 
       var r1 = core.applyOrbDropInput(redTrayOrb.id, -1.54, 0.12, 1.54, 0.58);
-      // 0.25s マッチ消滅 + 1.40s 短期傾斜育成
       for (var i = 0; i < 100; i++) core.step(1 / 60);
       var gBeforeLevel = core.physics.state.growthValue;
 
@@ -563,18 +547,16 @@
       });
     })();
 
-    // ケース2：限界寸前の深傾維持＋熟成タップからの水平復帰入力（右皿へ異色玉追加 dropX=+1.54 で |dM|=3 警告域維持 5.2秒 → 水平復帰）
+    // ケース2：限界寸前の深傾維持＋熟成タップからの水平復帰入力
     (function () {
       var core = createGameCore();
       core.initTrial(1001);
       var redTrayOrb = core.state.traySlots[0];
       var yellowTrayOrb = core.state.traySlots[1];
 
-      // 左皿の赤3個を消して massLeft=1, massRight=3
       core.applyOrbDropInput(redTrayOrb.id, -1.54, 0.12, 1.54, 0.58);
       for (var i = 0; i < 45; i++) core.step(1 / 60);
 
-      // さらに控え台から黄以外の玉（赤または青）を右皿へ1個積んで massLeft=1, massRight=4 (|dM|=3 警告域ギリギリ)
       var nonYellowOrb = null;
       for (var s = 0; s < core.state.traySlots.length; s++) {
         if (core.state.traySlots[s] && core.state.traySlots[s].color !== 'yellow' && core.state.traySlots[s].id !== yellowTrayOrb.id) {
@@ -583,24 +565,20 @@
         }
       }
       if (!nonYellowOrb) {
-        // 万一全て黄なら青を生成セット
         core.state.traySlots[2] = { id: 'orb_brink_blue', color: 'blue' };
         nonYellowOrb = core.state.traySlots[2];
       }
       core.applyOrbDropInput(nonYellowOrb.id, 1.54, 0.12, 1.54, 0.58);
 
-      // 5.2秒間深い傾きを維持＋能動熟成タップ2回
       for (var k = 0; k < 312; k++) {
         if (k === 90 || k === 180) core.tapRipenPulse();
         core.step(1 / 60);
       }
       var gPeak = core.physics.state.growthValue;
 
-      // 右皿の黄3個を消滅させて massLeft=1, massRight=2 とし、左皿へ1個乗せて massLeft=2, massRight=2 で水平復帰
       core.applyOrbDropInput(yellowTrayOrb.id, 1.54, 0.12, 1.54, 0.58);
       for (var m = 0; m < 25; m++) core.step(1 / 60);
 
-      // 左皿の既存色（blue）と3個揃わない玉を左皿へ1個追加して 2 === 2 に釣り合わせる
       var balancerOrb = null;
       var leftColor = core.state.leftPanOrbs[0] ? core.state.leftPanOrbs[0].color : '';
       for (var t = 0; t < core.state.traySlots.length; t++) {
@@ -635,17 +613,15 @@
       });
     })();
 
-    // ケース3：片皿への過負荷積み増し入力（自動補正なしの目標不成立状態：限界角超過による玉こぼれ落ち＆原石核霧散破綻）
+    // ケース3：片皿への過負荷積み増し入力（自動補正なしの目標不成立状態）
     (function () {
       var core = createGameCore();
       core.initTrial(1001);
       var redTrayOrb = core.state.traySlots[0];
 
-      // 左皿の赤3個を消滅させて massLeft=1, massRight=3
       core.applyOrbDropInput(redTrayOrb.id, -1.54, 0.12, 1.54, 0.58);
       for (var i = 0; i < 35; i++) core.step(1 / 60);
 
-      // 左皿に残った1個（青）まで右皿 dropX=+1.58 へ移して massLeft=0, massRight=4 (|dM|=4 過負荷!)
       var lastLeftOrb = core.state.leftPanOrbs[0];
       core.applyOrbDropInput(lastLeftOrb.id, 1.58, 0.12, 1.54, 0.58);
 
@@ -683,6 +659,79 @@
     return { allPassed: allPassed, branches: results };
   }
 
+  /**
+   * Three.js r128 PMREMGenerator によるプロシージャル工房IBL環境マップ生成
+   * 窓方向の夕暮れ明部・左脇燭台の暖色輝点・石造ヴォールト天井の暗部を持ち、金属とガラスに鋭い反射と陰影を与える
+   */
+  function createProceduralWorkshopEnvironment(renderer) {
+    if (typeof THREE.PMREMGenerator !== 'function') return null;
+    var pmrem = new THREE.PMREMGenerator(renderer);
+    if (pmrem.compileCubemapShader) pmrem.compileCubemapShader();
+
+    var envScene = new THREE.Scene();
+
+    // 周囲を取り巻く暗色石造ヴォールト＆夕暮れ空ドーム
+    var domeGeo = new THREE.SphereGeometry(18, 32, 20);
+    var dp = domeGeo.attributes.position;
+    var dc = new Float32Array(dp.count * 3);
+    for (var i = 0; i < dp.count; i++) {
+      var ny = dp.getY(i) / 18.0;
+      var nz = dp.getZ(i) / 18.0;
+      var r, g, b;
+      if (ny > 0.35) {
+        // 石造ヴォールト天井の深い暗部（金属上面に落ち着いた暗色の締まりを作る）
+        r = 0.035; g = 0.030; b = 0.052;
+      } else if (ny >= -0.05) {
+        // 背面アーチ窓側は宵の群青〜夕焼け、手前室内側は暗い木壁色
+        var winFactor = Math.max(0.0, -nz);
+        r = 0.04 + winFactor * 0.24;
+        g = 0.03 + winFactor * 0.14;
+        b = 0.04 + winFactor * 0.26;
+      } else {
+        // 床・古木机からの落ち着いた暗褐色バウンス
+        r = 0.032; g = 0.020; b = 0.014;
+      }
+      dc[i * 3] = r;
+      dc[i * 3 + 1] = g;
+      dc[i * 3 + 2] = b;
+    }
+    domeGeo.setAttribute('color', new THREE.BufferAttribute(dc, 3));
+    var domeMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide });
+    var domeMesh = new THREE.Mesh(domeGeo, domeMat);
+    envScene.add(domeMesh);
+
+    function addHDRLightCard(w, h, pos, lookTarget, rHdr, gHdr, bHdr) {
+      var cGeo = new THREE.PlaneGeometry(w, h);
+      var cMat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+      cMat.color.setRGB(rHdr, gHdr, bHdr);
+      var card = new THREE.Mesh(cGeo, cMat);
+      card.position.set(pos[0], pos[1], pos[2]);
+      card.lookAt(lookTarget[0], lookTarget[1], lookTarget[2]);
+      envScene.add(card);
+      return { geo: cGeo, mat: cMat };
+    }
+
+    var disposables = [{ geo: domeGeo, mat: domeMat }];
+    // 左奥アーチ窓からの強い夕陽琥珀ハイライト
+    disposables.push(addHDRLightCard(4.6, 5.4, [-7.2, 4.4, -11.5], [0, 0.8, 0], 3.6, 2.05, 1.05));
+    // 中央アーチ窓の夕暮れ茜空
+    disposables.push(addHDRLightCard(4.2, 5.0, [0.0, 4.2, -12.4], [0, 0.8, 0], 2.1, 1.30, 1.15));
+    // 右奥アーチ窓の宵空クールブルー反射
+    disposables.push(addHDRLightCard(4.2, 4.8, [6.8, 4.4, -11.5], [0, 0.8, 0], 0.95, 1.25, 2.15));
+    // 左脇真鍮燭台の暖色炎輝点
+    disposables.push(addHDRLightCard(1.3, 1.6, [-7.5, 1.6, 0.5], [0, 0.8, 0], 4.2, 2.25, 0.78));
+    // 手前上方の控えめなクール天空リム
+    disposables.push(addHDRLightCard(5.0, 2.6, [3.5, 8.5, 7.5], [0, 0.5, 0], 0.48, 0.56, 0.85));
+
+    var envRT = pmrem.fromScene(envScene, 0.04);
+    pmrem.dispose();
+    for (var d = 0; d < disposables.length; d++) {
+      disposables[d].geo.dispose();
+      disposables[d].mat.dispose();
+    }
+    return envRT.texture;
+  }
+
   // ===== Three.js 3Dブラウザ実行部 =====
   function startBrowserGame() {
     if (typeof document === 'undefined' || typeof THREE === 'undefined') return;
@@ -700,60 +749,79 @@
       renderer.outputEncoding = THREE.sRGBEncoding;
     }
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 1.02;
     container.appendChild(renderer.domElement);
 
     var scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x1b1626, 0.0145);
+    scene.fog = new THREE.FogExp2(0x151220, 0.0082);
 
-    var camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 150);
+    // プロシージャルIBL環境マップの必須適用（金属とガラスの明暗反射を成立させる）
+    var envTexture = createProceduralWorkshopEnvironment(renderer);
+    if (envTexture) {
+      scene.environment = envTexture;
+    }
 
-    // ライティング：斜め窓からの主光（影生成）＋暖色工房ランプ＋落ち着いた空地面半球光
-    var hemiLight = new THREE.HemisphereLight(0x8aa4d6, 0x3a261c, 0.52);
+    var camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 160);
+
+    // ===== 明暗差（1:25以上の輝度比）を生む物理的ライティング設計 =====
+    // 1. 暗部を潰さない控えめな空地面半球光
+    var hemiLight = new THREE.HemisphereLight(0x5a70a6, 0x160f0b, 0.22);
     scene.add(hemiLight);
 
-    var keyLight = new THREE.DirectionalLight(0xffe6c2, 1.42);
-    keyLight.position.set(-5.8, 8.6, 5.2);
+    // 2. 左奥アーチ窓外からの夕暮れ斜光（石柱・飾り棚・天秤のドラマチックな斜め影を生成）
+    var keyLight = new THREE.DirectionalLight(0xffb870, 1.55);
+    keyLight.position.set(-7.2, 7.6, -8.5);
+    keyLight.target.position.set(0, 0.3, 0.4);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.width = 2048;
     keyLight.shadow.mapSize.height = 2048;
-    keyLight.shadow.camera.near = 1.0;
-    keyLight.shadow.camera.far = 26.0;
-    keyLight.shadow.camera.left = -6.5;
-    keyLight.shadow.camera.right = 6.5;
-    keyLight.shadow.camera.top = 6.0;
+    keyLight.shadow.camera.near = 1.5;
+    keyLight.shadow.camera.far = 28.0;
+    keyLight.shadow.camera.left = -7.5;
+    keyLight.shadow.camera.right = 7.5;
+    keyLight.shadow.camera.top = 6.5;
     keyLight.shadow.camera.bottom = -4.5;
-    keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.bias = -0.00035;
+    if ('normalBias' in keyLight.shadow) {
+      keyLight.shadow.normalBias = 0.018;
+    }
     scene.add(keyLight);
+    scene.add(keyLight.target);
 
-    var rimLight = new THREE.DirectionalLight(0x7c9eff, 0.58);
-    rimLight.position.set(4.5, 5.0, -6.5);
+    // 3. 左脇の真鍮燭台の炎位置に置かれたシャドウ付き暖色点光源（炎ゆらぎ連動）
+    var candleLight = new THREE.PointLight(0xff9a3c, 1.35, 11.5, 1.8);
+    candleLight.position.set(-4.55, 1.02, 0.18);
+    candleLight.castShadow = true;
+    candleLight.shadow.mapSize.width = 1024;
+    candleLight.shadow.mapSize.height = 1024;
+    candleLight.shadow.camera.near = 0.12;
+    candleLight.shadow.camera.far = 11.5;
+    candleLight.shadow.bias = -0.0006;
+    scene.add(candleLight);
+
+    // 4. 右奥からの控えめなクール天空リム補助光（影なし・暗部の輪郭のみ起こす）
+    var rimLight = new THREE.DirectionalLight(0x6c88c4, 0.26);
+    rimLight.position.set(5.2, 4.8, -7.2);
     scene.add(rimLight);
-
-    var lampLightL = new THREE.PointLight(0xffad5c, 0.65, 11.0);
-    lampLightL.position.set(-4.6, 3.2, 1.8);
-    scene.add(lampLightL);
 
     var textures = global.KenjaTextures.createAllProceduralTextures();
     var world = global.KenjaModels.createWorldModels(scene, textures);
     var audio = global.KenjaAudio.createAlchemyAudio();
 
-    // 実在メッシュ管理マップ
     var orbMeshMap = {};          // orb.id -> THREE.Group
-    var orbLocalOffsets = {};     // orb.id -> { x, z, vx, vz } 皿上の磁力クラスタ座標
+    var orbLocalOffsets = {};     // orb.id -> { x, z }
     var shelfStoneMeshes = [];
     var activeCrystalMesh = null;
     var activeCrystalTierRendered = -1;
     var activeCrystalColorRendered = '';
 
-    // 飛翔・破片・エッセンス演出配列
-    var flyingHarvestStones = []; // 結晶座 -> 棚スロットへの3D放物線飛翔
-    var essenceStreams = [];      // 結晶座/石 -> タマゴへの光雫ストリーム
-    var fallingSpillOrbs = [];    // 限界角超過で皿からこぼれ落ちる玉
-    var particleBursts = [];      // 3つそろえ消滅＆原石砕け散り粒子
+    var flyingHarvestStones = [];
+    var essenceStreams = [];
+    var fallingSpillOrbs = [];
+    var particleBursts = [];
 
     var hoveredZoneRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.64, 0.024, 12, 36),
+      new THREE.TorusGeometry(0.64, 0.022, 12, 40),
       world.mats.alignmentJewel.clone()
     );
     hoveredZoneRing.rotation.x = Math.PI * 0.5;
@@ -766,8 +834,7 @@
     var stageTransitionPulse = 0.0;
 
     function spawnBurstParticles(worldPos, colorId, count, isShatter) {
-      var pal = world.COLOR_PALETTE[colorId] || world.COLOR_PALETTE.yellow;
-      var geo = isShatter ? new THREE.OctahedronGeometry(0.065, 0) : new THREE.SphereGeometry(0.048, 10, 8);
+      var geo = isShatter ? new THREE.OctahedronGeometry(0.065, 0) : new THREE.SphereGeometry(0.046, 10, 8);
       var mat = world.mats.orbCoreMaterials[colorId] || world.mats.orbCoreMaterials.yellow;
       for (var i = 0; i < count; i++) {
         var m = new THREE.Mesh(geo, mat);
@@ -788,7 +855,7 @@
     function spawnEssenceStream(fromPos, toPos, colorId, tier) {
       var count = 8 + tier * 5;
       var mat = world.mats.orbCoreMaterials[colorId] || world.mats.orbCoreMaterials.yellow;
-      var geo = new THREE.SphereGeometry(0.052 + tier * 0.01, 12, 10);
+      var geo = new THREE.SphereGeometry(0.050 + tier * 0.01, 12, 10);
       for (var i = 0; i < count; i++) {
         var m = new THREE.Mesh(geo, mat);
         m.position.copy(fromPos);
@@ -808,8 +875,14 @@
 
     function ensureOrbMesh(orb) {
       if (!orbMeshMap[orb.id]) {
-        var m = world.createOrbMesh(orb.color);
+        var m = world.createOrbMesh(orb.color, orb.id);
         m.userData.orbId = orb.id;
+        if (m.userData.outerMesh) {
+          m.userData.outerMesh.userData.orbId = orb.id;
+          if (m.userData.outerMesh.parent) {
+            m.userData.outerMesh.parent.userData.orbId = orb.id;
+          }
+        }
         scene.add(m);
         orbMeshMap[orb.id] = m;
         var jitterAng = (orb.id.charCodeAt(orb.id.length - 1) * 2.1);
@@ -873,7 +946,7 @@
       world.eggPivot.scale.set(s, s, s);
       var pal = world.COLOR_PALETTE[eggState.dominantColor] || world.COLOR_PALETTE.yellow;
       world.eggPointLight.color.setHex(pal.lightHex);
-      world.eggPointLight.intensity = 0.55 + Math.min(1.1, eggState.totalEssence * 0.08);
+      world.eggPointLight.intensity = 0.36 + Math.min(0.95, eggState.totalEssence * 0.07);
 
       if (eggState.morphology === 'CRYSTAL_CROWNED') {
         world.eggCrystalCrownGroup.visible = true;
@@ -886,25 +959,26 @@
           var fg = world.flankCrystalGroups[f];
           fg.group.visible = f < eggState.crownSpursActive;
           if (fg.group.visible) {
-            fg.meshes[0].material = cMat;
-            fg.meshes[1].material = cMat;
+            for (var mi = 0; mi < fg.meshes.length; mi++) {
+              fg.meshes[mi].material = cMat;
+            }
           }
         }
         world.mats.eggShell.emissive.setHex(pal.emissive);
-        world.mats.eggShell.emissiveIntensity = 0.48;
+        world.mats.eggShell.emissiveIntensity = 0.28;
       } else if (eggState.morphology === 'PEARL_SMOOTH') {
         world.eggPearlHaloGroup.visible = true;
         world.eggCrystalCrownGroup.visible = eggState.crownSpursActive > 0;
         for (var f2 = 0; f2 < world.flankCrystalGroups.length; f2++) {
           world.flankCrystalGroups[f2].group.visible = f2 < eggState.crownSpursActive;
         }
-        world.mats.eggShell.emissive.setHex(0x4a3520);
-        world.mats.eggShell.emissiveIntensity = 0.34;
+        world.mats.eggShell.emissive.setHex(0x3a2716);
+        world.mats.eggShell.emissiveIntensity = 0.18;
       } else {
         world.eggPearlHaloGroup.visible = false;
         world.eggCrystalCrownGroup.visible = false;
-        world.mats.eggShell.emissive.setHex(0x2a180c);
-        world.mats.eggShell.emissiveIntensity = 0.22;
+        world.mats.eggShell.emissive.setHex(0x140b05);
+        world.mats.eggShell.emissiveIntensity = 0.05;
       }
     }
 
@@ -928,7 +1002,7 @@
       onPanCapacityBounce: function () {
         audio.playOrbPick();
       },
-      onMatchSnapStart: function (side, trioOrbs, colorId) {
+      onMatchSnapStart: function () {
         audio.playMatchSnap();
       },
       onMatchCleared: function (side, removedOrbs, colorId) {
@@ -957,7 +1031,6 @@
         var seatPos = new THREE.Vector3();
         world.crystalCoreAnchor.getWorldPosition(seatPos);
 
-        // 結晶座から奥の18枠飾り棚へ石メッシュが飛翔して格納される（蓄積①）
         if (stoneRecord.slotIndex < 18 && shelfStoneMeshes.length < 18) {
           var stoneMesh = world.createPhilosopherStoneMesh(stoneRecord.tier, stoneRecord.color);
           stoneMesh.position.copy(seatPos);
@@ -971,7 +1044,6 @@
           });
         }
 
-        // 同時に光のエッセンスが右脇のタマゴへ注ぎ込まれる（蓄積②）
         var eggTarget = new THREE.Vector3();
         world.eggPivot.getWorldPosition(eggTarget);
         eggTarget.y += 0.65 * eggState.scaleFactor;
@@ -989,9 +1061,6 @@
       },
       onSpillShatter: function (spillSide, spilledOrbs) {
         audio.playSpillShatter();
-        var panGrp = spillSide === 'right' ? world.panRightGroup : world.panLeftGroup;
-        var panPos = new THREE.Vector3();
-        panGrp.getWorldPosition(panPos);
         var dirSign = spillSide === 'right' ? 1.0 : -1.0;
 
         for (var i = 0; i < spilledOrbs.length; i++) {
@@ -1009,7 +1078,6 @@
           }
         }
 
-        // 育てかけの原石核が砕け散る演出
         var seatPos = new THREE.Vector3();
         world.crystalCoreAnchor.getWorldPosition(seatPos);
         spawnBurstParticles(seatPos, core.physics.state.dominantColor || 'yellow', 18, true);
@@ -1019,18 +1087,18 @@
     core.initTrial(20261231);
     updateEggVisuals(core.state.eggState);
 
-    // ===== 透視投影オービット＆アクション連動視差カメラ =====
+    // ===== 上方向の三連迫石アーチ・天井梁・夕空を活かしつつ操作性を100%保つカメラ設定 =====
     var camControl = {
       azimuth: 0.0,
       targetAzimuth: 0.0,
-      elevation: 0.43,
-      targetElevation: 0.43,
-      baseRadius: 9.4,
-      targetRadius: 9.4,
-      lookOffset: new THREE.Vector3(0, 1.18, -0.22)
+      elevation: 0.33,
+      targetElevation: 0.33,
+      baseRadius: 9.5,
+      targetRadius: 9.5,
+      lookOffset: new THREE.Vector3(0, 1.30, -0.25)
     };
 
-    // ===== タップ＆ドラッグ入力処理（文字なし・広い当たり判定） =====
+    // ===== タップ＆ドラッグ入力処理（非文字・広い当たり判定維持） =====
     var raycaster = new THREE.Raycaster();
     var pointerNDC = new THREE.Vector2();
     var dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -1.05);
@@ -1064,10 +1132,16 @@
         meshes.push(orbMeshMap[orbIds[i]].userData.outerMesh);
       }
       var hits = raycaster.intersectObjects(meshes, false);
-      if (hits.length > 0 && hits[0].object.parent) {
-        return hits[0].object.parent.userData.orbId;
+      if (hits.length > 0) {
+        var hitObj = hits[0].object;
+        var rootGrp = hitObj.userData.orbRoot || hitObj.parent;
+        if (rootGrp && rootGrp.userData.orbId) {
+          return rootGrp.userData.orbId;
+        }
+        if (hitObj.userData.orbId) {
+          return hitObj.userData.orbId;
+        }
       }
-      // 緩やかな近接アシスト判定（指が少しずれても最も近い玉を拾う）
       var bestId = null;
       var bestRayDist = 0.44;
       var wp = new THREE.Vector3();
@@ -1115,7 +1189,6 @@
         }
       }
 
-      // 玉以外の領域ドラッグは3D透視投影オービットカメラ回転
       pointerState.mode = 'orbit';
       pointerState.draggedOrbId = null;
       pointerState.orbitStartAz = camControl.targetAzimuth;
@@ -1136,7 +1209,6 @@
         wp.z = Math.max(-0.9, Math.min(2.3, wp.z));
         pointerState.dragWorldPos.copy(wp);
 
-        // 吸着先リングのプレビュー表示
         var zoneInfo = core.evaluateDropZoneFromCoords(wp.x, wp.z, world.getVisualArmSpan(), world.getPanRadius());
         if (zoneInfo.zone === 'left' || zoneInfo.zone === 'right') {
           var panG = zoneInfo.zone === 'left' ? world.panLeftGroup : world.panRightGroup;
@@ -1155,7 +1227,7 @@
         }
       } else if (pointerState.mode === 'orbit') {
         camControl.targetAzimuth = Math.max(-0.82, Math.min(0.82, pointerState.orbitStartAz - dx * 0.0045));
-        camControl.targetElevation = Math.max(0.20, Math.min(0.78, pointerState.orbitStartEl + dy * 0.0036));
+        camControl.targetElevation = Math.max(0.16, Math.min(0.72, pointerState.orbitStartEl + dy * 0.0036));
       }
     }
 
@@ -1189,7 +1261,7 @@
         return;
       }
 
-      // 3. 左端の真鍮砂時計タップ（180度回転して最初から別ルートで遊ぶ）
+      // 3. 左端の真鍮砂時計タップ（180度反転リセット）
       var hgHits = raycaster.intersectObjects(world.hourglassFlipPivot.children, true);
       if (hgHits.length > 0) {
         hourglassTargetRotZ += Math.PI;
@@ -1233,14 +1305,12 @@
 
       if (pointerState.mode === 'orb' && pointerState.draggedOrbId) {
         if (pointerState.movedPixels < 12) {
-          // 短いタップ：玉を浮遊選択（または選択解除）
           if (pointerState.selectedOrbId === pointerState.draggedOrbId) {
             pointerState.selectedOrbId = null;
           } else {
             pointerState.selectedOrbId = pointerState.draggedOrbId;
           }
         } else {
-          // ドラッグ＆ドロップ：離した3D座標で皿・控え台への吸着評価
           core.applyOrbDropInput(
             pointerState.draggedOrbId,
             pointerState.dragWorldPos.x,
@@ -1278,14 +1348,13 @@
     }
     window.addEventListener('resize', onResize);
 
-    // ===== 皿の上での同色磁力クラスタリングと天びん・原石3D更新 =====
+    // ===== 皿の上での同色磁力クラスタリングと色玉の常時非発光／選択・マッチ時コア発光制御 =====
     function updatePanOrbsLayout(panList, panGroup, dt, elapsed) {
       var panWorld = new THREE.Vector3();
       panGroup.getWorldPosition(panWorld);
       var maxR = Math.max(0.18, world.getPanRadius() - 0.25);
       var matchingIds = core.state.pendingMatchClear ? core.state.pendingMatchClear.orbIds : null;
 
-      // 同色玉は互いに引き合い、異色玉は適度に離れる磁力アシストレイアウト
       for (var i = 0; i < panList.length; i++) {
         var oi = panList[i];
         var offI = orbLocalOffsets[oi.id] || (orbLocalOffsets[oi.id] = { x: (i - 1) * 0.14, z: 0.06 * ((i % 2) ? 1 : -1) });
@@ -1303,20 +1372,17 @@
           var nz = dz / dist;
 
           if (oi.color === oj.color) {
-            // 同色はピタッと寄り添う吸着引力（中心距離 0.36m へ収束）
             var targetD = (matchingIds && matchingIds.indexOf(oi.id) !== -1) ? 0.04 : 0.37;
             var pull = (dist - targetD) * (matchingIds ? 18.0 : 7.5);
             fx += nx * pull;
             fz += nz * pull;
           } else if (dist < 0.44) {
-            // 異色は重ならないよう反発
             var push = (0.44 - dist) * 12.0;
             fx -= nx * push;
             fz -= nz * push;
           }
         }
 
-        // 警告域では下がっている皿の縁側へ玉がじわりと滑り寄る危うさ予兆
         if (core.physics.state.inWarningZone) {
           var isHeavySide = (panGroup === world.panRightGroup && core.physics.state.theta > 0) ||
                             (panGroup === world.panLeftGroup && core.physics.state.theta < 0);
@@ -1336,20 +1402,32 @@
 
         var mesh = orbMeshMap[oi.id];
         if (!mesh) continue;
-        if (pointerState.draggedOrbId === oi.id && pointerState.movedPixels >= 12) {
+
+        var isMatching = !!(matchingIds && matchingIds.indexOf(oi.id) !== -1);
+        var isDragged = (pointerState.draggedOrbId === oi.id && pointerState.movedPixels >= 12);
+        var isSelected = (pointerState.selectedOrbId === oi.id);
+
+        // 常時は emissive ゼロ、選択浮遊中または3個消滅直前のみ内部コア発光を立ち上げる
+        if (mesh.userData.setGlowIntensity) {
+          mesh.userData.setGlowIntensity(isMatching ? 1.45 : ((isDragged || isSelected) ? 0.82 : 0.0));
+        }
+
+        if (isDragged) {
           mesh.position.lerp(pointerState.dragWorldPos, 0.42);
           mesh.userData.aoMesh.visible = false;
         } else {
-          var lift = (pointerState.selectedOrbId === oi.id) ? (0.38 + Math.sin(elapsed * 6.0) * 0.06) : 0.0;
-          var bowlDip = -0.05 * (1.0 - (rad / (maxR + 0.1)));
+          var lift = isSelected ? (0.38 + Math.sin(elapsed * 6.0) * 0.06) : 0.0;
+          var bowlDip = -0.045 * (1.0 - (rad / (maxR + 0.1)));
           var targetPos = new THREE.Vector3(
             panWorld.x + offI.x,
-            panWorld.y + 0.21 + bowlDip + lift,
+            panWorld.y + 0.22 + bowlDip + lift,
             panWorld.z + offI.z
           );
           mesh.position.lerp(targetPos, 0.34);
           mesh.userData.aoMesh.visible = lift < 0.05;
-          mesh.userData.coreMesh.rotation.y += dt * 1.4;
+          if ((isSelected || isMatching) && mesh.userData.coreMesh) {
+            mesh.userData.coreMesh.rotation.y += dt * 2.4;
+          }
         }
       }
     }
@@ -1361,15 +1439,25 @@
         var mesh = orbMeshMap[orb.id];
         if (!mesh) continue;
         var sock = world.traySocketPositions[i];
-        if (pointerState.draggedOrbId === orb.id && pointerState.movedPixels >= 12) {
+
+        var isDragged = (pointerState.draggedOrbId === orb.id && pointerState.movedPixels >= 12);
+        var isSelected = (pointerState.selectedOrbId === orb.id);
+        if (mesh.userData.setGlowIntensity) {
+          mesh.userData.setGlowIntensity((isDragged || isSelected) ? 0.82 : 0.0);
+        }
+
+        if (isDragged) {
           mesh.position.lerp(pointerState.dragWorldPos, 0.42);
           mesh.userData.aoMesh.visible = false;
         } else {
-          var lift = (pointerState.selectedOrbId === orb.id) ? (0.36 + Math.sin(elapsed * 6.0) * 0.06) : 0.0;
+          var lift = isSelected ? (0.36 + Math.sin(elapsed * 6.0) * 0.06) : 0.0;
           var tPos = new THREE.Vector3(sock.x, sock.y + lift, sock.z);
           mesh.position.lerp(tPos, 0.28);
+          // 物理的に凹んだスエードソケット内ではソケット自体が陰影を作るため控えめな接触影を表示
           mesh.userData.aoMesh.visible = lift < 0.05;
-          mesh.userData.coreMesh.rotation.y += dt * 1.1;
+          if (isSelected && mesh.userData.coreMesh) {
+            mesh.userData.coreMesh.rotation.y += dt * 2.2;
+          }
         }
       }
     }
@@ -1429,12 +1517,10 @@
       var hangH = world.getHangHeight();
       var fulcrumY = world.fulcrumGroup.position.y;
 
-      // 警告域のきしみ微振動
       var tremor = ps.inWarningZone ? Math.sin(elapsedTotal * 44.0) * 0.011 * ps.warningTremor : 0.0;
       var rotZ = -ps.theta + tremor;
       world.beamPivot.rotation.z = rotZ;
 
-      // 左右の皿を竿の先端回転位置から鉛直下向きに懸垂＋二次振り子揺れ
       var cosT = Math.cos(ps.theta);
       var sinT = Math.sin(ps.theta);
       world.panLeftGroup.position.set(-armSpan * cosT, fulcrumY + armSpan * sinT - hangH, 0);
@@ -1442,10 +1528,9 @@
       world.panLeftGroup.rotation.z = ps.panSwingLeft + tremor * 1.8;
       world.panRightGroup.rotation.z = ps.panSwingRight - tremor * 1.8;
 
-      // 水平一致宝珠の輝き（|theta| <= 0.045 で白く澄んだ輝き）
       var isLevel = Math.abs(ps.theta) <= 0.045;
       world.mats.alignmentJewel.emissive.setHex(isLevel ? 0xfff4d8 : (ps.inWarningZone ? 0x991818 : 0x2b2218));
-      world.mats.alignmentJewel.emissiveIntensity = isLevel ? 1.15 : (ps.inWarningZone ? 0.9 : 0.25);
+      world.mats.alignmentJewel.emissiveIntensity = isLevel ? 1.10 : (ps.inWarningZone ? 0.90 : 0.22);
       world.levelJewelMesh.rotation.y += dt * (isLevel ? 2.4 : 0.7);
 
       if (world.stage3ArmillaryGroup.visible) {
@@ -1453,20 +1538,39 @@
         world.stage3ArmillaryGroup.children[1].rotation.x += dt * 0.32;
       }
 
-      // 玉・原石・水盤・砂時計・タマゴのアニメーション更新
+      // 真鍮燭台の炎点光源ゆらぎ（強度 ±0.07、位置 ±0.006m の複合サインゆらぎ）
+      var candleFlicker = Math.sin(elapsedTotal * 11.7) * 0.042 + Math.sin(elapsedTotal * 23.9 + 1.3) * 0.028;
+      candleLight.intensity = 1.35 + candleFlicker;
+      candleLight.position.set(
+        -4.55 + Math.sin(elapsedTotal * 14.3) * 0.0055,
+        1.02 + Math.cos(elapsedTotal * 18.7) * 0.0048,
+        0.18 + Math.sin(elapsedTotal * 12.9 + 0.7) * 0.0055
+      );
+      if (world.candleFlameGroup) {
+        world.candleFlameGroup.scale.set(1.0 - candleFlicker * 0.55, 1.0 + candleFlicker * 1.35, 1.0 - candleFlicker * 0.55);
+        world.candleFlameGroup.rotation.z = Math.sin(elapsedTotal * 8.6) * 0.065;
+        world.candleFlameGroup.rotation.x = Math.cos(elapsedTotal * 7.1) * 0.045;
+      }
+
+      // 玉・原石・透明水盤法線・砂時計・タマゴ・雲層・吊りランタンの更新
       updatePanOrbsLayout(core.state.leftPanOrbs, world.panLeftGroup, dt, elapsedTotal);
       updatePanOrbsLayout(core.state.rightPanOrbs, world.panRightGroup, dt, elapsedTotal);
       updateTrayOrbsLayout(dt, elapsedTotal);
       updateActiveCrystalVisual(dt, elapsedTotal);
 
-      // 水盤のゆらぎ回転
-      textures.waterBasin.map.offset.x = Math.sin(elapsedTotal * 0.35) * 0.03;
-      textures.waterBasin.bumpMap.offset.y = Math.cos(elapsedTotal * 0.42) * 0.03;
+      if (textures.waterNormalAndBed && textures.waterNormalAndBed.waterNormal) {
+        textures.waterNormalAndBed.waterNormal.offset.x = Math.sin(elapsedTotal * 0.32) * 0.038;
+        textures.waterNormalAndBed.waterNormal.offset.y = Math.cos(elapsedTotal * 0.39) * 0.038;
+      }
+      if (world.cloudDome) {
+        world.cloudDome.rotation.y = -0.35 + elapsedTotal * 0.0025;
+      }
+      if (world.hangingLanternPivot) {
+        world.hangingLanternPivot.rotation.z = Math.sin(elapsedTotal * 0.78) * 0.014;
+      }
 
-      // 砂時計のスムーズ反転
       world.hourglassFlipPivot.rotation.z += (hourglassTargetRotZ - world.hourglassFlipPivot.rotation.z) * Math.min(1.0, dt * 8.0);
 
-      // タマゴの呼吸・オーラ回転・タップ揺れ
       if (eggWobbleAmp > 0.001) {
         eggWobblePhase += dt * 18.0;
         eggWobbleAmp *= Math.pow(0.08, dt);
@@ -1479,11 +1583,10 @@
       if (world.eggPearlHaloGroup.visible) {
         world.eggPearlHaloGroup.rotation.y += dt * 0.85;
       }
-      if (world.eggCrystalCrownGroup.visible) {
-        world.eggCrystalCrownGroup.children[0].position.y = 1.22 + Math.sin(elapsedTotal * 2.5) * 0.025;
+      if (world.eggCrystalCrownGroup.visible && world.eggCrystalCrownGroup.children.length > 0) {
+        world.eggCrystalCrownGroup.children[0].position.y = 1.23 + Math.sin(elapsedTotal * 2.5) * 0.022;
       }
 
-      // 収穫石の棚への飛翔アニメーション
       for (var fi = flyingHarvestStones.length - 1; fi >= 0; fi--) {
         var fs = flyingHarvestStones[fi];
         fs.t = Math.min(1.0, fs.t + dt * 1.55);
@@ -1495,12 +1598,10 @@
           flyingHarvestStones.splice(fi, 1);
         }
       }
-      // 棚に並んだ石のゆったりした煌めき回転
       for (var si = 0; si < shelfStoneMeshes.length; si++) {
         shelfStoneMeshes[si].rotation.y += dt * 0.55;
       }
 
-      // タマゴへのエッセンス雫ストリーム
       for (var ei = essenceStreams.length - 1; ei >= 0; ei--) {
         var es = essenceStreams[ei];
         if (es.delay > 0) {
@@ -1518,7 +1619,6 @@
         es.mesh.position.y += Math.sin(es.t * Math.PI) * es.arcHeight;
       }
 
-      // こぼれ落ちる玉の物理落下
       for (var spi = fallingSpillOrbs.length - 1; spi >= 0; spi--) {
         var sp = fallingSpillOrbs[spi];
         sp.vel.y -= 9.2 * dt;
@@ -1532,7 +1632,6 @@
         }
       }
 
-      // パーティクル更新
       for (var bi = particleBursts.length - 1; bi >= 0; bi--) {
         var pb = particleBursts[bi];
         pb.vel.y -= pb.gravity * dt;
@@ -1546,7 +1645,6 @@
         }
       }
 
-      // 透視投影カメラの遠近・視差動的更新（操作・傾き・アスペクト比連動）
       if (stageTransitionPulse > 0) {
         stageTransitionPulse = Math.max(0, stageTransitionPulse - dt * 0.9);
       }
@@ -1555,13 +1653,12 @@
       var desiredR = camControl.targetRadius * aspectFit * stageZoom - stageTransitionPulse * 0.45;
       camControl.baseRadius += (desiredR - camControl.baseRadius) * Math.min(1.0, dt * 5.0);
 
-      // ドラッグ中や傾きに応じてカメラ方位と注視点が滑らかにシフトし、実際の遠近が変化する
       var dragParallaxAz = (pointerState.mode === 'orb') ? (-pointerState.dragWorldPos.x * 0.038) : (-ps.theta * 0.14);
       camControl.azimuth += ((camControl.targetAzimuth + dragParallaxAz) - camControl.azimuth) * Math.min(1.0, dt * 5.5);
       camControl.elevation += (camControl.targetElevation - camControl.elevation) * Math.min(1.0, dt * 5.5);
 
       var targetLookX = ps.theta * 0.35 + (pointerState.mode === 'orb' ? pointerState.dragWorldPos.x * 0.12 : 0);
-      var targetLookY = 1.18 + core.state.stageIndex * 0.08;
+      var targetLookY = 1.30 + core.state.stageIndex * 0.07;
       camControl.lookOffset.x += (targetLookX - camControl.lookOffset.x) * Math.min(1.0, dt * 4.5);
       camControl.lookOffset.y += (targetLookY - camControl.lookOffset.y) * Math.min(1.0, dt * 4.5);
 
@@ -1577,7 +1674,14 @@
     }
 
     requestAnimationFrame(animate);
-    global.__kenjaRuntime = { core: core, world: world, camera: camera, scene: scene };
+    global.__kenjaRuntime = {
+      core: core,
+      world: world,
+      camera: camera,
+      scene: scene,
+      renderer: renderer,
+      lights: { hemiLight: hemiLight, keyLight: keyLight, candleLight: candleLight, rimLight: rimLight }
+    };
   }
 
   global.__verifyInteractiveStates = verifyInteractiveStates;
@@ -1609,8 +1713,8 @@
    - 到達状態ID:
      STATE_HARVEST_PEBBLE_GENTLE
    - 発生する構造変化:
-     ・表示要素の構成: 結晶座の原石核が外れて奥の18枠棚に「小粒カボション丸石メッシュ（tier=1）」が格納され、
-       右脇のタマゴ周囲に「真珠オーラリング＆8連真珠粒（eggPearlHaloGroup）」が出現（結晶冠は非表示）。
+     ・表示要素の構成: 結晶座の原石核が外れて奥の双翼キュリオ棚下段（粘板岩皿）に「小粒カボション丸石メッシュ（tier=1）」が格納され、
+       右脇タマゴ周囲に「真珠オーラリング＆8連真珠粒（eggPearlHaloGroup）」が出現（結晶冠は非表示）。
      ・物理・論理ステータス: harvestedStones.length = 1 (tier: 1), eggState.morphology = "PEARL_SMOOTH",
        physics.state.hasSeedCore = false。
      ・次に実行可能な操作: ["DRAG_ORB_TO_PAN", "TAP_ORB_SELECT", "ORBIT_CAMERA", "FLIP_HOURGLASS", "TAP_EGG_PEARL_CHIME"]
@@ -1625,8 +1729,8 @@
    - 到達状態ID:
      STATE_HARVEST_CRYSTAL_CROWN
    - 発生する構造変化:
-     ・表示要素の構成: 奥の18枠棚に「5連六角柱の大粒複合結晶メッシュ（tier=3）」が格納され、
-       タマゴ頂部と側面から立体的な「鉱石の結晶冠＆側面結晶稜線（eggCrystalCrownGroup / flankCrystalGroups）」が隆起出現。
+     ・表示要素の構成: 奥の双翼キュリオ棚に「非対称菱面体頂点の大粒複合水晶クラスター（tier=3）」が格納され、
+       タマゴ頂部と側面から立体的な「天然水晶クラスター冠＆側面結晶稜線（eggCrystalCrownGroup / flankCrystalGroups）」が隆起出現。
      ・物理・論理ステータス: harvestedStones.length = 1 (tier: 3), eggState.morphology = "CRYSTAL_CROWNED",
        eggState.crownSpursActive >= 2。
      ・次に実行可能な操作: ["DRAG_ORB_TO_PAN", "TAP_ORB_SELECT", "ORBIT_CAMERA", "FLIP_HOURGLASS", "TAP_EGG_CROWN_HARMONIC"]
