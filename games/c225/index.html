@@ -17,7 +17,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #1c2d4d;
+      background: #0e1924;
       touch-action: none;
     }
     #canvas-container {
@@ -64,62 +64,78 @@
 ■ 蓄積（ステージや再挑戦を跨いで画面内に物理メッシュとして溜まり続ける2種類の要素）
   1. 描き足した線の蓄積（画面右 -X「橋大工の組木工房・あみだ記録架台」）：
      プレイヤーが短い横線（span=1）または長い立体太鼓橋（span>=2）を1本描き足すたび、
-     現在の盤面に残るだけでなく、画面右岸の組木架台（暗い焼杉背板＋角面取り檜縦桟6本）に
-     実物の檜組木横桟メッシュ／朱塗ミニ太鼓橋メッシュとして下段から層状に1本ずつ嵌め込まれて永続蓄積する。
+     現在の盤面に残るだけでなく、画面右岸の組木架台（軒下落ち影のかかる暗い焼杉背板＋風化檜縦桟6本）に
+     実物の明るい檜組木横桟メッシュ／鏡面本朱漆ミニ太鼓橋メッシュとして下段から層状に1本ずつ嵌め込まれて永続蓄積する。
   2. たどり着いた景品（およびハズレ結果）の蓄積（画面左 +X「川辺の景品屋台（お宝飾り東屋）＆拾い物木桶」）：
-     ゴールで獲得した景品（王冠・大宝石・完熟果物・木製コマ）は画面左岸の切妻屋根付き景品屋台へ放物線を描いて飛び移り、
-     3段ひな壇の黒漆飾り皿の上に実物3Dメッシュとして1つずつ展示蓄積される（特等景品は最上段の朱毛氈・金縁衝立特等席へ展示）。
-     ハズレに到達した場合も、その空き缶・石ころ・紙くず玉が屋台手前脇の竹タガ木桶に実物として蓄積する。
+     ゴールで獲得した景品（王冠・多面カット大宝石・完熟リンゴ・木製コマ）は画面左岸の本瓦切妻屋根付き景品屋台へ放物線を描いて飛び移り、
+     3段ひな壇の鏡面黒漆飾り皿の上に実物3Dメッシュとして1つずつ展示蓄積される（特等景品は最上段の朱毛氈・金縁衝立特等席へ展示）。
+     ハズレに到達した場合も、その空き缶・石ころ・和紙くず玉が屋台手前脇の竹タガ木桶に実物として蓄積する。
 
 ================================================================================
-【2. 全マテリアルと使用プロシージャルマップの完全対応表（全45マテリアル・Sobel normalMap 対応）】
-| No | マテリアル名 (MATS key) | 対象オブジェクト / 素材 | 解像度 / 生成関数 | 使用マップ・特徴 |
-|----|-------------------------|-------------------------|-------------------|------------------|
-| 01 | groundGrassCobbleMat    | 左右川岸の立体地形（苔芝・湿土・小道） | 1024×1024 generateRiversideTerrainTexture | map, normalMap, roughnessMap, vertexColors |
-| 02 | riverbedPebbleMat       | 断面水深付きの川底丸石・川砂シルト | 1024×1024 generateRiverbedPebbleTexture | map, normalMap, roughnessMap, vertexColors |
-| 03 | canalStoneWallMat       | 自然石積み護岸(148個)・川底玉石(96個)・橋台石積 | 512×512 generateWetMossStoneTexture | map, normalMap, roughnessMap |
-| 04 | canalWaterMat           | 透明感・水深・空IBL反射・進行波の川水面 | 512×512 generateRiverWaterNormalSet | normalMap, roughnessMap, clearcoat, vertexColors |
-| 05 | waterFoamStreakMat      | 水流ストリーク(36本)・橋脚水紋リング(20個)・水しぶき | 512×512 generateRiverWaterNormalSet | map (foamMask alpha) |
-| 06 | boardDeckWalnutMat      | 橋桁・渡り板・屋台基壇・組木大黒柱・木挽き馬・木桶 | 512×512 generateAgedWalnutTimberTexture | map, normalMap, roughnessMap |
-| 07 | verticalRailHinokiMat   | あみだ縦棒本体（U字溝摺り漆陰影グラデーション） | 512×1024 generateRailJoineryTimberTexture | map, normalMap, roughnessMap |
-| 08 | railGrooveLinerMat      | 縦棒U字溝底の濃色摺り木ライナー・ほぞ穴内部 | 512×512 generateAgedWalnutTimberTexture | map, normalMap, roughnessMap, clearcoat |
-| 09 | charredCedarMat         | 画面右「橋大工の組木架台」の焼杉背板 | 512×512 generateCharredCedarBoardTexture | map, normalMap, roughnessMap |
-| 10 | darkRoofSlateLacquerMat | 景品屋台の切妻屋根・組木工房の片流れ屋根・半鐘櫓屋根 | 512×512 generateAgedWalnutTimberTexture | map, normalMap, roughnessMap, clearcoat |
-| 11 | blackLacquerPlateMat    | 景品屋台ひな壇の黒漆丸飾り皿(14枚)・丸提灯上下枠 | 512×512 generateGlazedLacquerTexture | map, normalMap, roughnessMap, clearcoat |
-| 12 | fixedRungTimberMat      | 初期配置の横木・丸太橋脚・腕木方杖・鞍型台座脚 | 512×512 generateAgedWalnutTimberTexture | map, normalMap, roughnessMap |
-| 13 | playerShortRungMat      | 描き足し短横線・組木縦桟＆蓄積横桟・屋台檜角柱・予備角材 | 512×512 generateHinokiWoodTexture | map, normalMap, roughnessMap, emissiveMap |
-| 14 | playerArchBridgeMat     | 描き足し立体太鼓橋・組木蓄積アーチ・上流遠景朱塗太鼓橋 | 512×512 generateGlazedLacquerTexture | map, normalMap, roughnessMap, clearcoat, emissiveMap |
-| 15 | previewBridgeMat        | ドラッグ中プレビュー橋・配置可能ソケット発光リング | 512×512 generateHinokiWoodTexture | map, normalMap, roughnessMap, emissiveMap |
-| 16 | socketInvalidCopperMat  | 近接重複時の配置不可赤銅ソケットフィードバックリング | 512×512 generateHammeredMetalTexture | map, normalMap, emissive |
-| 17 | routePulseHeroMat       | 主人公の予測道筋リボン | 512×512 generateWovenFabricTexture | map, normalMap, roughnessMap, emissiveMap |
-| 18 | routePulseSpikeMat      | トゲ玉の予測道筋リボン | 512×512 generateWovenFabricTexture | map, normalMap, roughnessMap, emissiveMap |
-| 19 | heroBodyLacquerMat      | 主人公（姫だるま玉）本漆クリアコートボディ・王冠内布 | 512×512 generateGlazedLacquerTexture | map, normalMap, roughnessMap, clearcoat |
-| 20 | heroFaceIvoryMat        | 主人公の白磁顔面・トゲ玉白目・屋台紅白飾り幕白ひだ | 512×512 generateGlazedLacquerTexture | map, normalMap, roughnessMap, clearcoat |
-| 21 | eyePupilObsidianMat     | 主人公およびトゲ玉の黒曜釉瞳 | 512×512 generateGlazedLacquerTexture | map, normalMap, clearcoat |
-| 22 | spikeBodyPlumMat        | コミカルな丸いトゲ玉本体 | 512×512 generateGlazedLacquerTexture | map, normalMap, roughnessMap, clearcoat |
-| 23 | spikeNubCreamMat        | トゲ玉のぷにっと丸い突起 | 512×512 generateGlazedLacquerTexture | map, normalMap, roughnessMap, clearcoat |
-| 24 | pedestalStoneMat        | ゴール石台座＆基礎石柱・石親柱・灯籠礎盤＆宝珠笠屋根 | 512×512 generateWetMossStoneTexture | map, normalMap, roughnessMap |
-| 25 | wetWaterlineStoneMat    | 橋脚沓石・台座柱の水面濡れ暗帯・水車小堰石 | 512×512 generateWetMossStoneTexture | map, normalMap |
-| 26 | pedestalGlowHeroMat     | 主人公到達予定台座リング・音響半鐘光輪 | 512×512 generateHammeredMetalTexture | map, normalMap, roughnessMap, emissiveMap |
-| 27 | pedestalGlowSpikeMat    | トゲ玉到達予定台座リング | 512×512 generateHammeredMetalTexture | map, normalMap, roughnessMap, emissiveMap |
-| 28 | brassGoldMetalMat       | 王冠・縦棒木口真鍮キャップ・鳩目ソケット・半鐘・釣灯籠枠 | 512×512 generateHammeredMetalTexture | map, normalMap, roughnessMap (metalness 0.86) |
-| 29 | rubyGemMat              | 大宝石景品・王冠紅宝玉（透け屈折物理マテリアル） | 512×512 generateGlazedLacquerTexture | map, normalMap, roughnessMap, transmission, clearcoat |
-| 30 | emeraldJadeMat          | 次段階翡翠ロータスベル・翠宝玉・果物葉（透け屈折） | 512×512 generateGlazedLacquerTexture | map, normalMap, roughnessMap, transmission, clearcoat |
-| 31 | fruitCrimsonMat         | 果物景品（完熟リンゴ）艶果皮 | 512×512 generateGlazedLacquerTexture | map, normalMap, roughnessMap, clearcoat |
-| 32 | toyTopWoodMat           | 木製独楽（コマ）おもちゃ景品 | 512×512 generateHinokiWoodTexture | map, normalMap, roughnessMap |
-| 33 | junkTinMetalMat         | ハズレのへこみ空き缶 | 512×512 generateHammeredMetalTexture | map, normalMap, roughnessMap |
-| 34 | junkPebbleStoneMat      | ハズレの河原石ころ | 512×512 generateWetMossStoneTexture | map, normalMap, roughnessMap |
-| 35 | junkWashiPaperMat       | ハズレのくしゃくしゃ和紙くず玉 | 512×512 generateWovenFabricTexture | map, normalMap, roughnessMap |
-| 36 | tapestryClothIndigoMat  | 景品屋台3段ひな壇の濃藍毛氈クロス | 512×512 generateWovenFabricTexture | map, normalMap, roughnessMap |
-| 37 | cushionCoralClothMat    | 特等席朱毛氈・脇クッション座布団・再挑戦太鼓皮・飾り幕赤ひだ | 512×512 generateWovenFabricTexture | map, normalMap, roughnessMap |
-| 38 | treeTrunkBarkMat        | 3樹種（しだれ柳・広葉樹・針葉樹）の専用深裂樹皮 | 512×512 generateBarkAndFoliageTextures | map, normalMap (scale 1.2), roughnessMap |
-| 39 | treeFoliageMossMat      | 3樹種の葉冠・低木68株・水際アシ群160株（専用小葉クラスタ） | 512×512 generateBarkAndFoliageTextures | map, normalMap, roughnessMap |
-| 40 | distantMountainMat      | 中遠景の里山連続地形・遠景2層重畳山脈（空気遠近） | 512×512 generateBarkAndFoliageTextures | map, normalMap, vertexColors |
-| 41 | petalBlossomMat         | 水路浮遊花びら・祝祭吹雪(InstancedMesh) | 512×512 generateGlazedLacquerTexture | map, normalMap |
-| 42 | lanternGlowAmberMat     | 点灯中の段階灯籠・祝祭灯籠・屋台丸提灯・共鳴釣灯籠 | 512×512 generateWovenFabricTexture | map, normalMap, roughnessMap, emissiveMap |
-| 43 | lanternOffPaperMat      | 未点灯の灯籠和紙火袋・未点灯釣灯籠火袋 | 512×512 generateWovenFabricTexture | map, normalMap, roughnessMap |
-| 44 | skyGradientDomeMat      | 藍青〜青磁〜金杏グラデーション＋立体的ちぎれ雲天球 | 1024×512 generateSkyGradientTexture | map |
-| 45 | contactAoShadowMat      | 全接地オブジェクト足元の乗算ブレンド接触影(Multiply AO) | 512×512 generateMultiplyContactAOTexture | map (MultiplyBlending, toneMapped: false) |
+【2. 全マテリアルと使用プロシージャルマップの完全対応表（主役/建築完全分離・樹種別葉叢＆樹皮・本瓦・楮和紙・fog:false AO対応）】
+| No | マテリアル名 (MATS key)   | 対象オブジェクト / 素材 | 解像度 / 生成関数 | 使用マップ・特徴 |
+|----|---------------------------|-------------------------|-------------------|------------------|
+| 01 | groundGrassCobbleMat      | 左右川岸の連続蛇行立体地形（苔芝・湿土・踏み分け小道） | 1024×1024 generateRiversideTerrainTexture | map, normalMap, roughnessMap, vertexColors |
+| 02 | riverbedPebbleMat         | 水深Beer-Lambert吸収＆橋下水影付きの川底丸石・川砂 | 1024×1024 generateRiverbedPebbleTexture | map, normalMap, roughnessMap, vertexColors |
+| 03 | canalStoneWallMat         | 3階層粒度野面積み護岸(大36・中96)・前景岩・橋台石積 | 512×512 generateWetMossStoneTexture | map, normalMap, roughnessMap |
+| 04 | wetWaterlineStoneMat      | 水際小ぐり石(80個)・橋脚沓石・台座濡れ暗帯・小堰石 | 512×512 generateWetMossStoneTexture | map, normalMap (低roughness濡れ黒光り) |
+| 05 | canalWaterMat             | 網目ゼロ異方性2層法線・水深α・橋下空反射抑制の川水面 | 512×512 generateRiverWaterNormalSet | flowNormalA+flowNormalB(onBeforeCompile), roughnessMap, clearcoat |
+| 06 | waterFoamStreakMat        | 流速差湾曲水流リボン(80本)・V字ケルビン航跡(32基)・水飛沫 | 512×512 generateRiverWaterNormalSet | foamWakeMask(フィラメント白泡・ClampToEdge) |
+| 07 | verticalRailHinokiMat     | あみだ縦棒本体（高明度木曽檜柾目＋黒漆溝＋6%象牙肩帯） | 512×1024 generateRailJoineryTimberTexture | map, normalMap, roughnessMap |
+| 08 | railInlayIvoryMat         | 縦棒U字溝両肩ガイド筋＆固定横棒中央道筋の白木象牙インレイ | 512×512 generateIvoryInlayTexture | map, normalMap, clearcoat, 微発光 |
+| 09 | railGrooveLinerMat        | 縦棒U字溝底の黒漆ライナー・控えめな暗色ほぞ刻み | 512×512 generateMirrorUrushiTexture | map, normalMap, clearcoat |
+| 10 | fixedRungHinokiMat        | 盤面の初期配置固定横棒専用（縦棒と一体の明るい白木琥珀色） | 512×512 generateHinokiWoodTexture | map, normalMap, roughnessMap, 微発光 |
+| 11 | blackJoineryCollarMat     | 横棒両端T字接合部の黒漆ほぞカラー | 512×512 generateMirrorUrushiTexture | map, normalMap, clearcoat |
+| 12 | playerShortRungMat        | 描き足し短横線＆組木架台の蓄積短横桟のみ専用（高輝度琥珀金） | 512×512 generateHinokiWoodTexture | map, normalMap, roughnessMap, emissiveMap |
+| 13 | playerArchBridgeMat       | 描き足し立体反り橋＆組木蓄積ミニ太鼓橋のみ専用（鏡面本朱漆） | 512×512 generateMirrorUrushiTexture | map, normalMap, roughnessMap, clearcoat 1.0, emissiveMap |
+| 14 | previewBridgeMat          | ドラッグ中プレビュー橋・配置可能ソケット脈動リング | 512×512 generateHinokiWoodTexture | map, normalMap, roughnessMap, emissiveMap |
+| 15 | socketInvalidCopperMat    | 近接重複時の配置不可赤銅ソケットリング | 512×512 generateHammeredMetalTexture | map, normalMap, emissive |
+| 16 | routePulseHeroMat         | 主人公の一筆書き連続3Dフィレット予測光路チューブ | 256×64 generateRoutePulseTexture | map, emissiveMap (進行方向UVスクロール) |
+| 17 | routePulseSpikeMat        | トゲ玉のオフセット細径紫紺予測ルートチューブ | 256×64 generateRoutePulseTexture | map, emissiveMap |
+| 18 | structuralSubTimberMat    | 沈下させた桟橋下横桁・耳桁・丸太橋脚・屋台背板・里の家壁 | 512×512 generateAgedWalnutTimberTexture | map, normalMap, roughnessMap (暗色 #241a14) |
+| 19 | boardDeckWalnutMat        | 橋詰渡り板・屋台基壇・大黒柱・破風板・木挽き馬・木桶・係留杭 | 512×512 generateAgedWalnutTimberTexture | map, normalMap, roughnessMap |
+| 20 | architecturalHinokiMat    | 屋台角柱・垂木・水車羽根・予備角材・組木縦桟・竹竿・もやい綱 | 512×512 generateHinokiWoodTexture | map, normalMap, roughnessMap (風化檜・無発光) |
+| 21 | weatheredBengaraBridgeMat | 上流遠景の古色ベンガラ太鼓橋・仕事台アーチ見本（空気遠近調和） | 512×512 generateAgedWalnutTimberTexture | map, normalMap, roughnessMap (渋ベンガラ・無発光) |
+| 22 | charredCedarMat           | 組木架台の焼杉背板・あみだ縦棒直下の暗色焼杉縦フレーム台座 | 512×512 generateCharredCedarBoardTexture | map, normalMap, roughnessMap |
+| 23 | kawaraRoofMat             | 屋台・組木工房・水車小屋・半鐘櫓・里の家並みの照り反りいぶし銀本瓦 | 512×512 generateKawaraTileTexture | map, normalMap(丸瓦平瓦16列Sobel 3.6), roughnessMap, clearcoat |
+| 24 | darkRoofSlateLacquerMat   | 屋根補助部材・いぶし瓦濃色アクセント | 512×512 generateKawaraTileTexture | map, normalMap, roughnessMap, clearcoat |
+| 25 | blackLacquerPlateMat      | 景品屋台ひな壇の鏡面黒漆丸飾り皿(14枚)・丸提灯上下黒漆枠 | 512×512 generateMirrorUrushiTexture | map, normalMap, roughnessMap, clearcoat 1.0 |
+| 26 | washiLanternLitMat        | 点灯中の石灯籠・丸提灯・釣灯籠・参道提灯・前景提灯・里の障子窓 | 512×512 generateWashiPaperTexture | map(楮長繊維+簀の目), normalMap, roughnessMap, 火袋炎emissiveMap |
+| 27 | washiLanternOffMat        | 未点灯の石灯籠および六角釣灯籠の生成り楮和紙火袋 | 512×512 generateWashiPaperTexture | map, normalMap, roughnessMap |
+| 28 | heroBodyLacquerMat        | 主人公（姫だるま玉）貫入無し鏡面本漆ボディ・王冠内布 | 512×512 generateMirrorUrushiTexture | map, normalMap, roughnessMap, clearcoat 1.0 |
+| 29 | heroFaceIvoryMat          | 主人公の白磁顔面・トゲ玉白目 | 512×512 generateMirrorUrushiTexture | map, normalMap, clearcoat |
+| 30 | eyePupilObsidianMat       | 主人公およびトゲ玉の黒曜釉瞳 | 512×512 generateMirrorUrushiTexture | map, clearcoat 1.0 |
+| 31 | spikeBodyPlumMat          | コミカルな丸いトゲ玉本体 | 512×512 generateMirrorUrushiTexture | map, normalMap, clearcoat |
+| 32 | spikeNubCreamMat          | トゲ玉のぷにっと丸い突起 | 512×512 generateMirrorUrushiTexture | map, clearcoat |
+| 33 | pedestalStoneMat          | ゴール石台座・蕨手付き段階灯籠(3基)・祝祭灯籠(4基)・自然石親柱 | 512×512 generateWetMossStoneTexture | map, normalMap, roughnessMap |
+| 34 | pedestalGlowHeroMat       | 主人公到達予定台座リング・音響半鐘光輪 | 512×512 generateHammeredMetalTexture | map, normalMap, roughnessMap, emissiveMap |
+| 35 | pedestalGlowSpikeMat      | トゲ玉到達予定台座リング | 512×512 generateHammeredMetalTexture | map, normalMap, roughnessMap, emissiveMap |
+| 36 | brassGoldMetalMat         | 王冠・小型発進ゲート・真鍮渡り樋・目釘ピン・金蒔絵側帯・半鐘 | 512×512 generateHammeredMetalTexture | map, normalMap, roughnessMap (metalness 0.86) |
+| 37 | rubyGemMat                | 多面ブリリアントカット大宝石・王冠紅宝玉（シャープ面反射屈折） | flatShading PhysicalMaterial | flatShading, roughness 0.04, transmission 0.68, ior 1.76 |
+| 38 | emeraldJadeMat            | 次段階翡翠ロータスベル・王冠翠宝玉・発進ゲート宝玉（蝋光沢翡翠） | flatShading PhysicalMaterial | flatShading, roughness 0.18, transmission 0.42, ior 1.61 |
+| 39 | fruitCrimsonMat           | 完熟リンゴ景品（縦かすり縞・果点スペックル・肩黄紅グラデ果皮） | 512×512 generateAppleSkinTexture | map, normalMap, roughnessMap, clearcoat 0.58 |
+| 40 | fruitLeafGreenMat         | 完熟リンゴの艶葉 | 512×512 generateHinokiWoodTexture | map, clearcoat |
+| 41 | toyTopWoodMat             | 木製独楽（コマ）おもちゃ景品 | 512×512 generateHinokiWoodTexture | map, normalMap, roughnessMap |
+| 42 | junkTinMetalMat           | ハズレのへこみ空き缶 | 512×512 generateHammeredMetalTexture | map, normalMap, roughnessMap |
+| 43 | junkPebbleStoneMat        | ハズレの河原石ころ | 512×512 generateWetMossStoneTexture | map, normalMap, roughnessMap |
+| 44 | junkWashiPaperMat         | ハズレのくしゃくしゃ和紙くず玉 | 512×512 generateWashiPaperTexture | map, normalMap, roughnessMap |
+| 45 | tapestryClothIndigoMat    | 景品屋台3段ひな壇の濃藍毛氈クロス | 512×512 generateWovenFabricTexture | map, normalMap, roughnessMap |
+| 46 | cushionCoralClothMat      | 特等席朱毛氈・脇クッション座布団・再挑戦太鼓皮 | 512×512 generateWovenFabricTexture | map, normalMap, roughnessMap |
+| 47 | buntingClothMat           | 景品屋台軒下の6スパン懸垂ドレープ紅白飾り幕 | 512×512 generateWovenFabricTexture | map, normalMap, roughnessMap, vertexColors |
+| 48 | willowCurtainMat          | しだれ柳8本の交差曲面柳簾カード(240房・細枝8本+披針葉256枚) | 512×512 generateWillowCurtainTexture | map, normalMap, roughnessMap, alphaTest 0.40 |
+| 49 | mapleFoliageMat           | 川辺の棚枝モミジ8本の水平葉層パッド(40層・5〜7裂掌状カエデ葉) | 512×512 generateMapleFoliageTexture | map, normalMap, roughnessMap, alphaTest 0.42, vertexColors |
+| 50 | keyakiFoliageMat          | 大ケヤキ14本の枝先葉房(148個)＆低木68株（鋸歯楕円小葉扇状房） | 512×512 generateBroadleafClusterTexture | map, normalMap, roughnessMap, alphaTest 0.42, vertexColors |
+| 51 | coniferNeedleMat          | 里山裾の杉・檜32本の非対称反り垂れ針葉枝棚（放射トゲ針葉束） | 512×512 generateConiferSprayTexture | map, normalMap, roughnessMap, alphaTest 0.42, vertexColors |
+| 52 | reedBladeMat              | 水際アシ・菖蒲160株＆左下前景アシ穂群の平行脈ブレード | 256×512 generateReedBladeTexture | map, normalMap |
+| 53 | cedarBarkMat              | 杉・檜32本の赤褐色縦裂け繊維質樹皮 (#543626) | 512×512 generateCedarAndKeyakiBarkTextures | map, normalMap(scale 1.35), roughnessMap |
+| 54 | keyakiBarkMat             | しだれ柳・棚枝モミジ・大ケヤキの灰褐色横皮目＆根元苔樹皮 | 512×512 generateCedarAndKeyakiBarkTextures | map, normalMap(scale 0.85), roughnessMap |
+| 55 | distantMountainMat        | 里山渓谷山塊＆遠景2層重畳連山（専用マイクロキャノピーFBM） | 512×512 generateMountainCanopyTexture | map, normalMap(repeat 6×3), vertexColors |
+| 56 | petalBlossomMat           | 水路浮遊桜花びら・特等祝祭花吹雪(64枚) | 512×512 generateMirrorUrushiTexture | map |
+| 57 | riverMistMat              | 上流渓谷・山裾にたなびく半透明の夕霧・川霧レイヤー(4層) | 256×128 generateRiverMistTexture | ソフトガウス霧マスク (depthWrite: false) |
+| 58 | skyGradientDomeMat        | 川辺宵藍〜青磁〜夕映え金杏グラデーション＋ちぎれ雲天球 | 1024×512 generateSkyGradientTexture | map (fog: false) |
+| 59 | contactAoShadowMat        | 樹木・丸石・キャラ足元の円形乗算接触影(Multiply Contact AO) | 512×512 generateMultiplyContactAOTexture | MultiplyBlending, toneMapped: false, fog: false |
+| 60 | rectContactAoShadowMat    | 屋台・組木架台・橋詰石舞台・石灯籠礎石の角丸矩形乗算接触影 | 512×512 generateRoundedRectContactAOTexture | 角丸率0.22 SDF, MultiplyBlending, toneMapped: false, fog: false |
+| 61 | eaveShadeAoMat            | 景品屋台内部・組木架台焼杉背板上部の軒下落ち影グラデーション帯 | 256×256 generateLinearEaveShadeAOTexture | MultiplyBlending, toneMapped: false, fog: false |
 
 ================================================================================
 【3. インタラクティブ実装完了条件の検証対応表（window.__verifyInteractiveStates() で自動検証済）】
