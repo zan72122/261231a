@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Choitashi PingPong 3D</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #182840;
+      touch-action: none;
+    }
+    #game-root {
+      width: 100vw;
+      height: 100vh;
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+      touch-action: none;
+      cursor: grab;
+    }
+    #game-root:active {
+      cursor: grabbing;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <div id="game-root"></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="partsTable.js"></script>
+  <script src="textures.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
+<!--
+===============================================================================
+【3D品質仕様 完了条件5：全マテリアルと使用マップ（map／bumpMap／roughnessMap等）対応表】
+-------------------------------------------------------------------------------
+No. | マテリアル名 (key)  | 対象オブジェクト                         | プロシージャル生成関数            | 解像度    | 使用マップ
+----|---------------------|------------------------------------------|-----------------------------------|-----------|--------------------------------------
+01  | gymFloor            | 体育館寄せ木フローリング床面             | generateGymParquetWood()          | 1024x1024 | map, bumpMap, roughnessMap
+02  | arenaWall           | アリーナ外周レンガ・石積み壁             | generateArenaBrickStone()         | 512x512   | map, bumpMap, roughnessMap
+03  | tableTop            | 卓球台面取り天板（塗装シボ＋コート白線） | generateTableCourtCoat()          | 512x512   | map, bumpMap, roughnessMap
+04  | tableApronWood      | 卓球台下部エプロン木枠・相手側3玉トレー  | generateRacketMapleWood(dark)     | 512x512   | map, bumpMap, roughnessMap
+05  | steelFrame          | 台脚曲管・ネット支柱・ローラー枠・カゴ等 | generateBrushedMetal(steel)       | 512x512   | map, bumpMap, roughnessMap
+06  | brassMetal          | コイルバネ・リベット・ソケット枠・床鋲   | generateBrushedMetal(brass)       | 512x512   | map, bumpMap, roughnessMap
+07  | netMesh             | 卓球ネット織りメッシュ生地               | generateWovenFabric(net)          | 512x512   | map, bumpMap, roughnessMap (alpha)
+08  | cornerMatFabric     | 敗北相手ラケット蓄積コーナー織りマット   | generateWovenFabric(mat)          | 512x512   | map, bumpMap, roughnessMap
+09  | racketBladeWood     | ラケットブレード合板・手前トレー・ベンチ | generateRacketMapleWood(maple)    | 512x512   | map, bumpMap, roughnessMap
+10  | racketHandleWood    | ラケットフレアグリップ回転体             | generateRacketMapleWood(walnut)   | 512x512   | map, bumpMap, roughnessMap
+11  | rubberCrimson       | 基本打球面ディンプル赤ラバー             | generateDimpleRubber(crimson)     | 512x512   | map, bumpMap, roughnessMap
+12  | rubberCobalt        | 裏面・ワイド板・台脚ゴムディンプル青     | generateDimpleRubber(cobalt)      | 512x512   | map, bumpMap, roughnessMap
+13  | rubberEmerald       | お椀型湾曲ディッシュ緑ディンプルラバー   | generateDimpleRubber(emerald)     | 512x512   | map, bumpMap, roughnessMap
+14  | rubberTangerine     | 回転スピンローラー橙ディンプルラバー     | generateDimpleRubber(tangerine)   | 512x512   | map, bumpMap, roughnessMap
+15  | partPlasticCobalt   | 第1段階：横広ワイド板成形ABS樹脂         | generateMoldedPlastic(cobalt)     | 512x512   | map, bumpMap, roughnessMap
+16  | partPlasticAmber    | 第1段階：張り出しサイドウイング成形樹脂  | generateMoldedPlastic(amber)      | 512x512   | map, bumpMap, roughnessMap
+17  | partPlasticCyan     | 第3段階：三叉スプリット枠成形ABS樹脂     | generateMoldedPlastic(cyan)       | 512x512   | map, bumpMap, roughnessMap
+18  | partPlasticMagenta  | 第3段階：ターボパッド打撃盤成形ABS樹脂   | generateMoldedPlastic(magenta)    | 512x512   | map, bumpMap, roughnessMap
+19  | pingPongBall        | 公式ピンポン玉・ネット白コード・予備玉群 | generateMoldedPlastic(whiteSeam)  | 512x512   | map, bumpMap, roughnessMap
+20  | goldenBall          | 得点蓄積玉・分裂魔球・ソケットコア球     | generateMoldedPlastic(goldSeam)   | 512x512   | map, bumpMap, roughnessMap
+21  | socketGlowRing      | 合体装着ソケットリング・軌道スピンリング | generateBrushedMetal(brass+emiss) | 512x512   | map, bumpMap, roughnessMap, emissive
+22  | contactAO           | 台脚・ラケット・玉・カゴ・隅マット接触影 | generateContactAOTexture()        | 512x512   | map (radial ambient occlusion alpha)
+23  | skyDome             | 天球グラデーション背景ドーム             | generateSkyGradientTexture()      | 512x512   | map (sky vertical gradient)
+===============================================================================
+
+【インタラクティブ実装の完了条件4：3つの具体的入力値・発火条件式・到達状態ID・発生する構造変化】
+（window.__verifyInteractiveStates() により実行時アサーション検証可能）
+
+1. ケース1（目標不成立状態・自動補正なし）
+   - 具体的入力値：`{ racketX: -1.60, ballX: 0.00, dragVelX: 0.00, swingSpeed: 0.00 }`（有効範囲 [-1.65, +1.65] の左端放置・空振り）
+   - 発火条件式：`Math.abs(ballX - racketX) > synthesizedParams.captureHalfWidth`
+   - 到達状態ID：`STATE_RALLY_MISS_LOST`
+   - 発生する構造変化：
+     (a) 表示要素の構成：自動返球補正を行わずボールが後方床へ落下・消滅し、相手側3玉トレーに実物ピンポン玉3Dメッシュが1球追加される（3球到達時は自分のラケットが傾きリトライ球が出現）。
+     (b) 物理的・論理的ステータス：`opponentPoints` が加算され `activeBalls` がクリア、3球失点時は `PHASE_MATCH_RETRY` へ遷移。
+     (c) 次に実行可能な操作：ラリー返球スイングは無効となり、新サーブ球（または再挑戦球）へのタップ／ドラッグ開始操作のみ受け付ける。
+
+2. ケース2（標準返球・ラリー継続状態）
+   - 具体的入力値：`{ racketX: 0.00, ballX: 0.02, dragVelX: 0.05, swingSpeed: 0.30 }`（範囲中央・穏やかな正面当て）
+   - 発火条件式：`Math.abs(ballX - racketX) <= synthesizedParams.captureHalfWidth && Math.abs(dragVelX) < 0.35 && swingSpeed < 1.75 && !hitLocalPart`
+   - 到達状態ID：`STATE_RETURN_STANDARD_RALLY`
+   - 発生する構造変化：
+     (a) 表示要素の構成：単一ピンポン玉（1球）が必ず相手コート中央安全圏へ放物線返球され、相手ラケット3Dメッシュが到達点へ移動してスイング返球を行う（トレー玉数は変化しない）。
+     (b) 物理的・論理的ステータス：ボールが `owner = 'player'`, `isChainShot = false`, `spawnCount = 1` となり、相手AI守備範囲内で捕球成立して `owner = 'opponent'` の返球軌道へ再遷移。
+     (c) 次に実行可能な操作：`PHASE_RALLY` が維持され、相手から返ってくる次球に対する連続ドラッグ移動・スイング操作がそのまま実行可能。
+
+3. ケース3（目標成立状態・特性連鎖ウィナー＆パーツちょい足し合体遷移）
+   - 具体的入力値：`{ racketX: -0.24, ballX: 0.00, dragVelX: 1.85, swingSpeed: 3.10 }`（装着パーツ部位＋横方向への鋭いドラッグスイング）
+   - 発火条件式：`Math.abs(ballX - racketX) <= synthesizedParams.captureHalfWidth && (Math.abs(dragVelX) >= 0.35 || swingSpeed >= 1.75 || hitLocalPart)`
+   - 到達状態ID：`STATE_CHAIN_WINNER_GRAFT`
+   - 発生する構造変化：
+     (a) 表示要素の構成：ラケット上のローラー回転・コイルバネ伸縮が発火し、実体ピンポン玉メッシュが2〜3球へ分裂（スピンリング軌跡付き大カーブ＆高速加速）して相手守備を突破。手前側トレーに黄金ピンポン玉が追加され、3球到達時は相手ラケットから固有パーツが分離して手前へ浮上・自ラケット周囲に装着ソケットリング群が出現し、敗北相手ラケットは0.58倍に縮小してコート左奥隅の蓄積マットへ移動配置される。
+     (b) 物理的・論理的ステータス：`isChainShot = true` の多段状態伝播（要素A:ラケット接触 → 要素B:分裂カーブ加速球群 → 要素C:相手守備突破＆パーツ剥離・縮小蓄積）が駆動し、3球到達で `PHASE_PART_GRAFT` へ遷移し透視投影カメラがワークベンチ近接視点へドリーインする。
+     (c) 次に実行可能な操作：ラリースイング操作から切り替わり、浮遊する奪取パーツを任意の空きソケットへドラッグ（またはソケットを直接タップ）して自ラケットへ永久合体させる工作操作が実行可能になる。
+===============================================================================
+-->
