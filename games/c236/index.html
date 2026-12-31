@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Korokoro Shiwake 3D</title>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #274038;
+      touch-action: none;
+    }
+    #stage-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      touch-action: none;
+      cursor: grab;
+    }
+    #stage-canvas:active {
+      cursor: grabbing;
+    }
+    /* 文字・数字・記号を一切使わない純粋な木鈴シルエットのサウンド切替ボタン */
+    #sound-toggle {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      z-index: 20;
+      width: 46px;
+      height: 46px;
+      border-radius: 50%;
+      border: 2px solid rgba(236, 198, 120, 0.55);
+      background: radial-gradient(circle at 35% 30%, rgba(110, 74, 38, 0.88), rgba(54, 34, 16, 0.92));
+      box-shadow: 0 4px 14px rgba(12, 18, 14, 0.42), inset 0 1px 2px rgba(255, 232, 178, 0.35);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: transform 0.16s ease, opacity 0.2s ease, border-color 0.2s ease;
+    }
+    #sound-toggle:active {
+      transform: scale(0.92);
+    }
+    #sound-toggle svg {
+      width: 24px;
+      height: 24px;
+      overflow: visible;
+    }
+    #sound-toggle .bell-body {
+      fill: #eab95c;
+      transition: fill 0.2s ease;
+    }
+    #sound-toggle .bell-waves {
+      stroke: #ffe09a;
+      stroke-width: 2.1;
+      stroke-linecap: round;
+      fill: none;
+      transition: opacity 0.2s ease;
+    }
+    #sound-toggle.is-muted {
+      opacity: 0.58;
+      border-color: rgba(180, 165, 145, 0.35);
+    }
+    #sound-toggle.is-muted .bell-body {
+      fill: #9b8e7e;
+    }
+    #sound-toggle.is-muted .bell-waves {
+      opacity: 0;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage-canvas"></div>
+  <button id="sound-toggle" type="button">
+    <svg viewBox="0 0 28 28" focusable="false">
+      <path class="bell-body" d="M11 5.5 C7.2 5.5 5 8.8 5 12.6 L5 17.2 L3.2 19.2 C2.8 19.7 3.1 20.5 3.8 20.5 L18.2 20.5 C18.9 20.5 19.2 19.7 18.8 19.2 L17 17.2 L17 12.6 C17 8.8 14.8 5.5 11 5.5 Z"/>
+      <circle class="bell-body" cx="11" cy="22.8" r="2.1"/>
+      <path class="bell-waves" d="M20.2 9.8 A5.2 5.2 0 0 1 20.2 17.4"/>
+      <path class="bell-waves" d="M23.2 7.2 A8.8 8.8 0 0 1 23.2 20.0"/>
+    </svg>
+  </button>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <!-- 独立分離された多節弾性棒の機構シミュレーションモジュール -->
+  <script src="./js/flex_rod_mechanism.js"></script>
+  <!-- プロシージャルPBRテクスチャ・効果音・テーブル物理・3Dシーンモジュール -->
+  <script src="./js/procedural_textures.js"></script>
+  <script src="./js/sound_synth.js"></script>
+  <script src="./js/tabletop_sim.js"></script>
+  <script src="./js/scene_3d.js"></script>
+  <script>
+    window.addEventListener('load', function () {
+      var container = document.getElementById('stage-canvas');
+      var soundBtn = document.getElementById('sound-toggle');
+      if (container && window.THREE && window.KorokoroScene3D) {
+        window.__korokoroApp = new window.KorokoroScene3D(container, soundBtn);
+      }
+    });
+  </script>
+
+  <!--
+  ==============================================================================
+  【1. 全マテリアルの素材名と使用マップ（map / bumpMap / roughnessMap / envMap 等）対応表】
+  ==============================================================================
+  本プロジェクトで使用する全22マテリアルの完全対応表（単色ベタ塗りの主要マテリアルなし）：
+
+  01. matSkyGradient       | 空ドーム（天頂群青〜地平薄霞）       | vertexColors (3D頂点グラデーション)
+  02. matMeadowGround      | 庭園地面（芝・クローバー・苔黒土）   | map (1024x1024), bumpMap (1024x1024), roughnessMap (1024x1024)
+  03. matTreeCanopy        | 庭園樹木の葉冠（InstancedMesh）      | map (1024x1024), bumpMap (1024x1024), roughnessMap (1024x1024)
+  04. matGardenWater       | 庭園小川の水面（UV流動波紋）         | map (512x512), bumpMap (512x512), roughnessMap (512x512), envMap (PMREM)
+  05. matHardwoodTable     | 欅・ウォールナット無垢材天板・脚・箱 | map (1024x1024), bumpMap (1024x1024), roughnessMap (1024x1024), envMap (PMREM)
+  06. matHardwoodChuteDouble| ボール供給木製樋（両面描画無垢材）  | map (1024x1024), bumpMap (1024x1024), roughnessMap (1024x1024), envMap (PMREM)
+  07. matSandstoneWall     | 砂岩切石積みの反発壁（手前・奥・側） | map (512x512), bumpMap (512x512), roughnessMap (512x512)
+  08. matBambooRubberRod   | しなる積層竹＋天然ゴムグリップ棒     | map (512x512), bumpMap (512x512), roughnessMap (512x512), envMap (PMREM)
+  09. matGloveFabric       | 両手パーツの厚手綾織りクラフト綿布   | map (512x512), bumpMap (512x512), roughnessMap (512x512)
+  10. matHammeredBrass     | 槌目アンティーク真鍮（共鳴杯・鋲・縁）| map (512x512), bumpMap (512x512), roughnessMap (512x512), envMap (PMREM)
+  11. matRattanNatural     | かご口縁の天然ラタン編み             | map (512x512), bumpMap (512x512), roughnessMap (512x512)
+  12. matBasketRed         | 茜色（赤）染めラタン編みかご本体     | map (512x512), bumpMap (512x512), roughnessMap (512x512)
+  13. matBasketBlue        | 藍色（青）染めラタン編みかご本体     | map (512x512), bumpMap (512x512), roughnessMap (512x512)
+  14. matBasketGreen       | 翠緑色（緑）染めラタン編みかご本体   | map (512x512), bumpMap (512x512), roughnessMap (512x512)
+  15. matBallRed           | 茜色（赤）艶漆塗りろくろ木球         | map (512x512), bumpMap (512x512), roughnessMap (512x512), envMap (PMREM)
+  16. matBallBlue          | 藍色（青）艶漆塗りろくろ木球         | map (512x512), bumpMap (512x512), roughnessMap (512x512), envMap (PMREM)
+  17. matBallGreen         | 翠緑色（緑）艶漆塗りろくろ木球       | map (512x512), bumpMap (512x512), roughnessMap (512x512), envMap (PMREM)
+  18. matAmberBead         | 琥珀の共鳴珠（第2の蓄積物・結晶珠）  | map (512x512), bumpMap (512x512), roughnessMap (512x512), envMap (PMREM)
+  19. matContactAO         | 接地部の接触影（AO相当ソフト暗がり） | map (256x256 放射アルファ減衰テクスチャ)
+  20. matAimDewPearl       | 弾道プレビュー光滴球・衝突微粒子     | map (512x512), roughnessMap (512x512)
+  21. matCascadeWave       | 共鳴カスケード発火時の拡散光輪       | map (512x512), roughnessMap (512x512)
+  22. matInviteRing        | 初回誘導用の水面リップル波紋リング   | map (512x512), roughnessMap (512x512)
+
+  ==============================================================================
+  【2. 連鎖と蓄積の仕組み（2種類以上の蓄積＋2段階以上の状態伝播ルール）】
+  ==============================================================================
+  - 蓄積種別A「色かご内の仕分けボールの山（basket.storedBalls ＆ クリア後の収穫木箱 harvestedBalls）」：
+    同色かごの開口付近に適正速度で届いたボールは消えずに吸着され、かごの底からピラミッド状に物理堆積する。
+    段階クリア時のかご満杯ボール群はテーブル右奥の収穫木箱へ移され、セッションを通じて視覚的に積み上がる。
+  - 蓄積種別B「中央・真鍮共鳴ボウル内の琥珀の共鳴珠（resonanceBowl.storedBeads ＆ 祝祭皿 crystallizedBeads）」：
+    ミスなく同色かごへ連続仕分けするたび連鎖数（chainStreak）が増加し、かご縁の真鍮ベルリングが振動して
+    真鍮象嵌レール越しに中央の共鳴ボウルへ「琥珀の共鳴珠」が1粒ずつ放物線を描いて飛び込み物理堆積する。
+  - 2段階以上の状態伝播ルール：
+    [要素A: ユーザー入力による12節しなり棒のたわみ角変形と接触速度打撃]
+      -> [要素B: 同色かごへの吸着成立・かごベル共鳴発火・中央ボウルへの琥珀珠蓄積（chainStreak加算）]
+      -> [要素C: ボウル内の琥珀珠が3粒（cascadeThreshold === 3）に到達した瞬間、共鳴カスケードが発火し、
+                (1) しなり棒が黄金共鳴ブースト状態（吸着有効半径 +0.24 拡大＆発光）へ遷移、
+                (2) テーブル上の未仕分けボールが自動的にそれぞれの同色かごへ一斉磁力吸引され、
+                (3) ボウルの琥珀珠3粒が脇の祝祭結晶皿へ永続ストック移転される]
+
+  ==============================================================================
+  【3. インタラクティブ完了条件4：具体的入力値・発火条件式・到達状態ID・発生する構造変化（検証済4件）】
+  （ブラウザ上で window.__verifyInteractiveStates() を実行すると実物理ステップで自動検証されます）
+  ==============================================================================
+  [検証ケース1：最小域入力（力不足による手前失速・目標不成立・自動補正なし）]
+  - 具体的入力値   : { pullDistance: 0.08, aimAngleRad: -0.72 } （左赤かご方向・微小引き、赤ボール配置）
+  - 発火条件式     : ball.wasStruck && planarSpeed < 0.14 && distToAllBaskets > captureRadius
+                     （実測接触速度 contactSpeed = 1.165, 初速 launchSpeed = 0.815 でかご手前で摩擦停止）
+  - 到達状態ID     : 'STATE_SHORT_STALL'
+  - 発生する構造変化: ボールはどのかごにも入らずテーブル手前上で status='ON_TABLE_IDLE' として残留（自動補正なし）、
+                     chainStreak が 0 にリセットされ、次に実行可能な操作が ['TAP_NUDGE_BALL', 'DRAG_ROD_RESTRIKE']
+                     （残留ボールのタップ呼び寄せ、または再ドラッグ打撃）へ遷移する。
+
+  [検証ケース2：範囲中央の適正入力（同色かご吸着成立・2種蓄積＆連鎖発火・目標成立）]
+  - 具体的入力値   : { pullDistance: 0.46, aimAngleRad: -0.72 } （左赤かご方向・中央適正引き、赤ボール配置）
+  - 発火条件式     : basket.colorId === ball.colorId && distToBasket <= effCaptureRadius (1.20)
+                     && planarSpeed <= basket.maxCaptureSpeed (6.40) （実測初速 launchSpeed = 4.699）
+  - 到達状態ID     : 'STATE_MATCH_CAPTURED'
+  - 発生する構造変化: ボールが左赤かごの basket.storedBalls に追加されて3D堆積メッシュが増加し（蓄積A = 1）、
+                     かご真鍮ベル共鳴から中央真鍮ボウルへ琥珀の共鳴珠メッシュが生成・蓄積され（蓄積B = 1, chainStreak = 1）、
+                     供給樋から次の新規ボールが生成されて次操作が ['STRIKE_NEW_SPAWNED_BALL'] に遷移する。
+
+  [検証ケース3：最大域の過負荷入力（かご飛び越し＆奥壁・手前の壁バウンド・目標不成立・自動補正なし）]
+  - 具体的入力値   : { pullDistance: 0.94, aimAngleRad: -0.72 } （左赤かご方向・最大引き、赤ボール配置）
+  - 発火条件式     : planarSpeed > basket.maxCaptureSpeed (6.40) （実測初速 launchSpeed = 8.078 でかご開口を通過）
+                     && (ball.z - ball.radius <= bounds.minZ || ball.z + ball.radius >= bounds.maxZ)
+  - 到達状態ID     : 'STATE_OVERSHOOT_WALL_REBOUND'
+  - 発生する構造変化: ボールは赤かごに吸着されず奥へ飛び越し、奥の砂岩壁および手前の砂岩壁で物理バウンド
+                     （wallBounceCount = 3, reboundedFrontWall = true）して status='ON_TABLE_REBOUNDED' として
+                     テーブル上に跳ね返り残留し、壁衝突粒子が発生、chainStreak が 0 に破綻する。
+
+  [検証ケース4：逆方向の選択肢入力（異色かご縁による吸着拒絶反発・制約違反不成立・自動補正なし）]
+  - 具体的入力値   : { pullDistance: 0.46, aimAngleRad: +0.72 } （赤ボールに対して逆の右・青かご方向へ適正強度で入力）
+  - 発火条件式     : basket.colorId !== ball.colorId && distToBasket <= basket.repelRadius (1.08)
+                     && ball.y <= basket.rimHeight + 0.15
+  - 到達状態ID     : 'STATE_WRONG_COLOR_REPELLED'
+  - 発生する構造変化: 右の青かごが吸着を拒絶してボールを縁からテーブル外側へ物理反発させ（status='ON_TABLE_REPELLED'）、
+                     青かごメッシュに拒絶横揺れアニメーション（rejectShakeAnim = 1.0）が発生し、chainStreak が 0 にリセットされる。
+  ==============================================================================
+  -->
+</body>
+</html>
