@@ -17,7 +17,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #161019;
+      background: #090c18;
       touch-action: none;
     }
     #game-root {
@@ -50,41 +50,45 @@
 </html>
 <!--
 * 【3D品質仕様 完了条件5】全マテリアルと使用マップ（map / bumpMap / roughnessMap 等）の対応表
- * シーン内の主要物・背景・キャラクター・エフェクトを構成する全33マテリアルの完全一覧：
+ * シーン内の主要物・背景・キャラクター・エフェクトを構成する全37マテリアルの完全一覧（既存33種＋新設4種）：
  *
- *  1. MAT_FLOOR_TERRAZZO      (地面・石材テラゾー床タイル, 1024×1024) : map, bumpMap, roughnessMap
- *  2. MAT_WOOD_WALNUT         (濃色ウォールナット天板・梁・柱・レジ筐体・丸卓, 512×512) : map, bumpMap, roughnessMap
- *  3. MAT_WOOD_BAMBOO         (お椀スライド竹木盆・竹箸, 512×512) : map, bumpMap, roughnessMap
- *  4. MAT_WALL_BRICK          (店舗奥の石・レンガ漆喰壁, 512×512) : map, bumpMap, roughnessMap
- *  5. MAT_FABRIC_APRON        (主人公の臙脂色織布エプロン・客席丸椅子座面, 512×512) : map, bumpMap, roughnessMap
- *  6. MAT_FABRIC_TUNIC        (主人公の紺色織布シャツ・袖, 512×512) : map, bumpMap, roughnessMap
+ *  1. MAT_FLOOR_TERRAZZO      (地面・石材テラゾー床スラブ・巾木・石礎盤, 1024×1024) : map, bumpMap, roughnessMap
+ *  2. MAT_WOOD_WALNUT         (無垢一枚板カウンター天板・笠木・調理棚・レジ筐体・丸卓, 1024×512) : map, bumpMap, roughnessMap
+ *  3. MAT_WOOD_BAMBOO         (縦割り竹かまぼこルーバー・竹盆・竹箸・竹竿・蒸籠・丸椅子脚, 512×512) : map, bumpMap, roughnessMap
+ *  4. MAT_WALL_BRICK          (手塗りコテむら漆喰腰壁・コンロ台壁面, 1024×1024) : map, bumpMap, roughnessMap
+ *  5. MAT_FABRIC_APRON        (主人公の臙脂色織布エプロン・客席丸椅子座面・提灯房飾り, 512×512) : map, bumpMap, roughnessMap
+ *  6. MAT_FABRIC_TUNIC        (主人公の紺色織布シャツ・カフス袖, 512×512) : map, bumpMap, roughnessMap
  *  7. MAT_FABRIC_MAT          (各段階のボウル置き麻織ランチョンマット, 512×512) : map, bumpMap, roughnessMap
- *  8. MAT_FABRIC_LANTERN      (天井吊り提灯の絹布シェード, 512×512) : map, bumpMap, roughnessMap, emissiveMap
- *  9. MAT_METAL_STAINLESS     (冷蔵ショーケース枠・具材バット・秤ピストン支柱, 512×512) : map, bumpMap, roughnessMap
- * 10. MAT_METAL_BRASS         (レジ真鍮計量皿・コイントレイ・拡張トレイ・射出管, 512×512) : map, bumpMap, roughnessMap
+ *  8. MAT_FABRIC_LANTERN      (軒先・夜市路地提灯の竹骨絹和紙シェード, 512×512) : map, bumpMap, roughnessMap, emissiveMap
+ *  9. MAT_METAL_STAINLESS     (冷蔵ショーケース枠・凹型具材バット・蛇腹支柱・防風支柱・大お玉, 512×512) : map, bumpMap, roughnessMap
+ * 10. MAT_METAL_BRASS         (段付きフランジ・真鍮計量皿・コイントレイ・ベルマウスホッパー・湾曲コイン樋・鍋丸環取っ手, 512×512) : map, bumpMap, roughnessMap
  * 11. MAT_METAL_GOLD_COIN     (会計で積み上がる面取り金貨コイン InstancedMesh, 512×512) : map, bumpMap, roughnessMap
- * 12. MAT_METAL_COPPER        (厨房の槌目銅製麻辣湯寸胴鍋, 512×512) : map, bumpMap, roughnessMap
- * 13. MAT_CERAMIC_MAIN_BOWL   (主役の大ぶり釉薬お椀外面, 512×512) : map, bumpMap, roughnessMap
- * 14. MAT_CERAMIC_IVORY       (お椀見込み内面・空ボウルスタック・白磁レンゲ, 512×512) : map, bumpMap, roughnessMap
- * 15. MAT_LIQUID_SPICY_SOUP   (完成麻辣湯および銅鍋の紅油ラー油スープ水面, 512×512) : map, bumpMap, roughnessMap
- * 16. MAT_LIQUID_CHILLED_ICE  (冷蔵ケース敷き氷水面・クラッシュアイス結晶 InstancedMesh, 512×512) : map, bumpMap, roughnessMap
- * 17. MAT_ORGANIC_LEAF        (青菜の翡翠葉脈表面, 512×512) : map, bumpMap, roughnessMap
- * 18. MAT_ORGANIC_STALK       (青菜の白茎・白菜芯・きのこ軸, 512×512) : map, bumpMap, roughnessMap
- * 19. MAT_ORGANIC_CABBAGE     (白菜の縮れ黄緑葉表面, 512×512) : map, bumpMap, roughnessMap
- * 20. MAT_ORGANIC_MUSHROOM    (飾り切り椎茸きのこ傘表面, 512×512) : map, bumpMap, roughnessMap
- * 21. MAT_ORGANIC_LOTUS_TOFU  (穴あきレンコン輪切り・面取り木綿豆腐表面, 512×512) : map, bumpMap, roughnessMap
- * 22. MAT_ORGANIC_NOODLE_GLASS(春雨ループ束表面, 512×512) : map, bumpMap, roughnessMap
- * 23. MAT_ORGANIC_NOODLE_GOLD (中華ちぢれ麺束表面, 512×512) : map, bumpMap, roughnessMap
- * 24. MAT_ORGANIC_MEAT        (霜降り薄切り肉リボン・エビ尾ヒレ表面, 512×512) : map, bumpMap, roughnessMap
- * 25. MAT_ORGANIC_MEATBALL    (手ごね肉団子表面, 512×512) : map, bumpMap, roughnessMap
- * 26. MAT_ORGANIC_SHRIMP      (C字むきエビ胴体表面, 512×512) : map, bumpMap, roughnessMap
- * 27. MAT_ORGANIC_YUBA        (折り湯葉リボン表面, 512×512) : map, bumpMap, roughnessMap
- * 28. MAT_PROTAGONIST_SKIN    (主人公の頭部・手肌表面［暖色⇔青ざめ色調補間］, 512×512) : map, bumpMap, roughnessMap
- * 29. MAT_PROTAGONIST_HAIR    (主人公の髪・眉・瞳・口部, 512×512) : map, bumpMap, roughnessMap
- * 30. MAT_PROTAGONIST_EYE_WHITE(主人公の白目・額と頬の冷や汗水滴粒, 512×512) : map, bumpMap, roughnessMap
- * 31. MAT_SKY_GRADIENT        (夕暮れグラデーション空天球ドーム, 512×512) : map
- * 32. MAT_CONTACT_AO          (全接地物の接触影AOデカール InstancedMesh/動的ボウル影, 512×512) : map (RGBA alpha)
- * 33. MAT_STEAM_PUFF          (熱々麻辣湯および銅鍋の湯気雲 InstancedMesh, 512×512) : map (RGBA alpha)
+ * 12. MAT_METAL_COPPER        (厨房の丸槌目ディンプル＆火炙り煤け銅製寸胴鍋, 512×512) : map, bumpMap, roughnessMap
+ * 13. MAT_CERAMIC_MAIN_BOWL   (主役の深紅辰砂釉〜口縁鉄釉垂れ＆高台露胎お椀外面・薬味甕, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap, roughnessMap
+ * 14. MAT_CERAMIC_IVORY       (お椀見込み白磁内面・空ボウルスタック・白磁レンゲ・客席小鉢, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap, roughnessMap
+ * 15. MAT_LIQUID_SPICY_SOUP   (メニスカス付き牛骨白湯＆紅油ラー油スープ水面, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap, roughnessMap
+ * 16. MAT_LIQUID_CHILLED_ICE  (冷蔵ケース結晶ファセット敷き氷・クラッシュアイス InstancedMesh, 512×512, MeshPhysicalMaterial transmission/clearcoat) : map, bumpMap, roughnessMap
+ * 17. MAT_ORGANIC_LEAF        (青梗菜の主脈付き翡翠濃緑葉・刻み青ネギ輪切り, 512×512) : map, bumpMap, roughnessMap
+ * 18. MAT_ORGANIC_STALK       (青梗菜の瓢箪型スプーン白緑茎・きのこ軸と裏ひだ・白ごま粒, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap, roughnessMap
+ * 19. MAT_ORGANIC_CABBAGE     (白菜の3層フリル縮れ黄緑葉［根元白→葉先黄緑頂点カラー］, 512×512) : map, bumpMap, roughnessMap
+ * 20. MAT_ORGANIC_MUSHROOM    (立体十字飾り切り彫り込み椎茸傘表面, 512×512) : map, bumpMap, roughnessMap
+ * 21. MAT_ORGANIC_LOTUS_TOFU  (9節くびれ＆楕円穴あきレンコン輪切り専用表面, 512×512) : map, bumpMap, roughnessMap
+ * 22. MAT_ORGANIC_NOODLE_GLASS(8の字折り畳み半透明春雨ストランド束, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap, roughnessMap
+ * 23. MAT_ORGANIC_NOODLE_GOLD (12〜15周期3Dちぢれ黄金中華麺玉, 512×512) : map, bumpMap, roughnessMap
+ * 24. MAT_ORGANIC_MEAT        (C字カール霜降り薄切り肉スライス・エビ立体二股尾扇, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap, roughnessMap
+ * 25. MAT_ORGANIC_MEATBALL    (刻み青ネギ入り粗挽き手ごね肉団子, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap, roughnessMap
+ * 26. MAT_ORGANIC_SHRIMP      (6節腹節リング＆背わた溝付きC字むきエビ胴体, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap, roughnessMap
+ * 27. MAT_ORGANIC_YUBA        (3段アコーディオン蛇腹折り湯葉シート＆帯, 512×512) : map, bumpMap, roughnessMap
+ * 28. MAT_PROTAGONIST_SKIN    (主人公の頭部・首・耳・鼻・ミトン手肌［暖色⇔青ざめ色調補間］, 512×512) : map, bumpMap, roughnessMap
+ * 29. MAT_PROTAGONIST_HAIR    (主人公の髪・立体前髪房・眉・瞳・口・提灯黒塗り口金・鋳鉄五徳, 512×512) : map, bumpMap, roughnessMap
+ * 30. MAT_PROTAGONIST_EYE_WHITE(主人公の白目・冷や汗水滴粒, 512×512, MeshPhysicalMaterial clearcoat) : map, bumpMap
+ * 31. MAT_SKY_GRADIENT        (群青夜空〜夜市地平ほの明かりグラデーション天球ドーム, 512×512) : map
+ * 32. MAT_CONTACT_AO          (全接地物・お椀高台・具材層間の接触影AOデカール, 512×512) : map (RGBA alpha)
+ * 33. MAT_STEAM_PUFF          (熱々麻辣湯および槌目銅鍋の湯気雲 InstancedMesh, 512×512) : map (RGBA alpha)
+ * 34. MAT_ORGANIC_TOFU        (布目・気泡孔・淡い焼き目付き木綿豆腐専用表面, 512×512) : map, bumpMap, roughnessMap
+ * 35. MAT_FABRIC_NOREN        (屋台軒先の6連割れ藍染め麻織のれん・向かい屋台庇布, 512×512) : map, bumpMap, roughnessMap
+ * 36. MAT_GLASS_SNEEZEGUARD   (冷蔵ショーケース上部のクリア防風ガラスフード, 512×512, MeshPhysicalMaterial clearcoat) : map, roughnessMap
+ * 37. MAT_LINEAR_AO           (カウンター無垢天板オーバーハング直下の帯状接触影AOストリップ, 256×256) : map (RGBA alpha)
  *
  * =============================================================================
  * 【連鎖と蓄積・2段階以上の状態伝播ルール明示】
