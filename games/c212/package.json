@@ -1,0 +1,7 @@
+{
+  "name": "bolt-forge-3d",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "3D Forge & Helical Threading Bolt Workshop"
+}
