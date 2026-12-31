@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>あみだに せんを かきたす 3D</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #1c2d4d;
+      touch-action: none;
+    }
+    #canvas-container {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="canvas-container"></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="./amidaGraph.js"></script>
+  <script src="./textures.js"></script>
+  <script src="./main.js"></script>
+</body>
+</html>
+<!--
+================================================================================
+【1. 連鎖と蓄積の仕組みの明示】
+■ 連鎖（2系統・2段階以上の状態伝播ルール）
+  ・系統A（描き足し線によるトゲ玉受け流し＆ハズレ台座粉砕・共鳴点灯連鎖）：
+    [要素A: プレイヤー横線追加 (rungs へのエッジ追加・isPlayerDrawn=true)]
+      → [要素B: amidaGraph.js の recalculateAllDestinations によりトゲ玉の進路が即座に再計算され、
+          トゲ玉がその横線を渡ることで spike.divertedByPlayer = true かつハズレ列へ遷移]
+      → [要素C: トゲ玉がハズレ台座に到達すると goalPedestal.status が 'ACTIVE' から 'JUNK_CLEARED_SAFE' へ遷移して
+          ガラクタを弾き飛ばし、同時に左岸のあみだ織物架台の上梁にある共鳴珠 (loomResonanceOrbs) が黄金発光へ遷移する]
+  ・系統B（トゲ玉同士の接近弾き合い＆速度スワップ連鎖）：
+    [要素A: プレイヤー横線追加によるトゲ玉レーン合流]
+      → [要素B: 同一縦線上でトゲ玉A・トゲ玉Bの3D距離判定 < hitRS が発火]
+      → [要素C: 両トゲ玉がぷにっと伸縮バウンス (squashImpulse=1.0) しつつ互いの進行速度をスワップ遷移し、
+          主人公の安全通過タイミングおよび立体交差ウィンドウが変化する]
+
+■ 蓄積（ステージや再挑戦を跨いで画面内に物理メッシュとして溜まり続ける2種類の要素）
+  1. 描き足した線の蓄積（左岸「あみだ織物架台 / Tapestry Loom」）：
+     プレイヤーが短い横線（span=1）または長い立体太鼓橋（span>=2）を1本描き足すたび、
+     現在の盤面に残るだけでなく、左岸の濃藍タペストリー木枠に実物の面取り横木メッシュ／朱塗アーチ橋メッシュとして
+     下段から層状に1本ずつ編み込まれて永続蓄積する。
+  2. たどり着いた景品（およびハズレ結果）の蓄積（右岸「実物コレクション飾り棚＆脇ガラクタ木箱」）：
+     ゴールで獲得した景品（王冠・大宝石・完熟果物・木製コマ）は右岸の4段木製飾り棚へ放物線を描いて飛び移り、
+     実物3Dメッシュとして1つずつ積み上がっていく（特等景品は最上段の珊瑚布段に展示）。
+     ハズレに到達した場合も、その空き缶・石ころ・紙くず玉が飾り棚足元のガラクタ木箱に実物としてちょこんと蓄積する。
+
+================================================================================
+【2. 全マテリアルと使用プロシージャルマップの完全対応表（全36マテリアル）】
+| No | マテリアル名 (MATS key) | 対象オブジェクト / 素材 | 解像度 / 生成関数 | 使用マップ |
+|----|-------------------------|-------------------------|-------------------|------------|
+| 01 | groundGrassCobbleMat    | 庭園の苔芝・湿土・石畳地面 | 1024×1024 generateGroundGrassCobbleTexture | map, bumpMap, roughnessMap |
+| 02 | canalStoneWallMat       | 水路護岸縁石(Instanced)・水路底石 | 512×512 generateCarvedStoneBrickTexture | map, bumpMap, roughnessMap |
+| 03 | canalWaterMat           | 流れる水路の水面（UVスクロール） | 512×512 generateCanalWaterTexture | map, bumpMap, roughnessMap |
+| 04 | boardDeckWalnutMat      | あみだ桟橋木枠・飾り棚・織物架台・太鼓胴 | 512×512 generateWalnutTimberTexture | map, bumpMap, roughnessMap |
+| 05 | verticalRailHinokiMat   | あみだ縦線U字溝レール・織物縦糸棒 | 512×512 generateHinokiBambooTexture | map, bumpMap, roughnessMap |
+| 06 | fixedRungTimberMat      | 初期配置の横木・リンゴの茎・木箱縁 | 512×512 generateWalnutTimberTexture | map, bumpMap, roughnessMap |
+| 07 | playerShortRungMat      | 描き足し短横線・織物架台の蓄積短横木 | 512×512 generateHinokiBambooTexture | map, bumpMap, roughnessMap, emissiveMap |
+| 08 | playerArchBridgeMat     | 描き足し立体太鼓橋・織物架台の蓄積アーチ | 512×512 generateGlazedLacquerTexture | map, bumpMap, roughnessMap, emissiveMap |
+| 09 | previewBridgeMat        | ドラッグ中プレビュー橋（半透明） | 512×512 generateHinokiBambooTexture | map, bumpMap, roughnessMap, emissiveMap |
+| 10 | routePulseHeroMat       | 主人公の予測道筋リボン | 512×512 generateWovenFabricTexture | map, bumpMap, roughnessMap, emissiveMap |
+| 11 | routePulseSpikeMat      | トゲ玉の予測道筋リボン | 512×512 generateWovenFabricTexture | map, bumpMap, roughnessMap, emissiveMap |
+| 12 | heroBodyLacquerMat      | 主人公（姫だるま玉）漆ボディ・王冠内布 | 512×512 generateGlazedLacquerTexture | map, bumpMap, roughnessMap |
+| 13 | heroFaceIvoryMat        | 主人公の白磁顔面・トゲ玉の白目 | 512×512 generateGlazedLacquerTexture | map, bumpMap, roughnessMap |
+| 14 | eyePupilObsidianMat     | 主人公およびトゲ玉の黒曜釉瞳 | 512×512 generateGlazedLacquerTexture | map, bumpMap, roughnessMap |
+| 15 | spikeBodyPlumMat        | コミカルな丸いトゲ玉本体 | 512×512 generateGlazedLacquerTexture | map, bumpMap, roughnessMap |
+| 16 | spikeNubCreamMat        | トゲ玉のぷにっと丸い突起 | 512×512 generateGlazedLacquerTexture | map, bumpMap, roughnessMap |
+| 17 | pedestalStoneMat        | ゴール石台座・灯籠石柱・次段階ベル台座 | 512×512 generateCarvedStoneBrickTexture | map, bumpMap, roughnessMap |
+| 18 | pedestalGlowHeroMat     | 主人公到達予定台座リング・音響ベル光輪 | 512×512 generateHammeredMetalTexture | map, bumpMap, roughnessMap, emissiveMap |
+| 19 | pedestalGlowSpikeMat    | トゲ玉到達予定台座リング | 512×512 generateHammeredMetalTexture | map, bumpMap, roughnessMap, emissiveMap |
+| 20 | brassGoldMetalMat       | 王冠・宝石杯・真鍮鋲(Instanced)・遮断棒・ベル | 512×512 generateHammeredMetalTexture | map, bumpMap, roughnessMap |
+| 21 | rubyGemMat              | 大宝石景品・王冠紅宝玉 | 512×512 generateGlazedLacquerTexture | map, bumpMap, roughnessMap, emissiveMap |
+| 22 | emeraldJadeMat          | 次段階翡翠ロータスベル・翠宝玉・果物の葉 | 512×512 generateGlazedLacquerTexture | map, bumpMap, roughnessMap, emissiveMap |
+| 23 | fruitCrimsonMat         | 果物景品（完熟リンゴ）果皮 | 512×512 generateGlazedLacquerTexture | map, bumpMap, roughnessMap |
+| 24 | toyTopWoodMat           | 木製独楽（コマ）おもちゃ景品 | 512×512 generateHinokiBambooTexture | map, bumpMap, roughnessMap |
+| 25 | junkTinMetalMat         | ハズレのへこみ空き缶 | 512×512 generateHammeredMetalTexture | map, bumpMap, roughnessMap |
+| 26 | junkPebbleStoneMat      | ハズレの河原石ころ | 512×512 generateCarvedStoneBrickTexture | map, bumpMap, roughnessMap |
+| 27 | junkWashiPaperMat       | ハズレのくしゃくしゃ和紙くず玉 | 512×512 generateWovenFabricTexture | map, bumpMap, roughnessMap |
+| 28 | tapestryClothIndigoMat  | 織物架台の濃藍背景布・飾り棚敷布 | 512×512 generateWovenFabricTexture | map, bumpMap, roughnessMap |
+| 29 | cushionCoralClothMat    | 脇クッション皿・再挑戦太鼓皮・最上段敷布 | 512×512 generateWovenFabricTexture | map, bumpMap, roughnessMap |
+| 30 | treeTrunkBarkMat        | 庭園樹木の幹(InstancedMesh) | 512×512 generateWalnutTimberTexture | map, bumpMap, roughnessMap |
+| 31 | treeFoliageMossMat      | 庭園樹木の葉冠(InstancedMesh) | 1024×1024 generateGroundGrassCobbleTexture | map, bumpMap, roughnessMap |
+| 32 | petalBlossomMat         | 水路浮遊花びら・祝祭吹雪(InstancedMesh) | 512×512 generateGlazedLacquerTexture | map, bumpMap, roughnessMap |
+| 33 | lanternGlowAmberMat     | 点灯中の段階灯籠・祝祭灯籠・共鳴金珠 | 512×512 generateWovenFabricTexture | map, bumpMap, roughnessMap, emissiveMap |
+| 34 | lanternOffPaperMat      | 未点灯の灯籠火袋・未点灯共鳴珠 | 512×512 generateWovenFabricTexture | map, bumpMap, roughnessMap |
+| 35 | skyGradientDomeMat      | 夕映え〜群青の空グラデーション天球 | 1024×512 generateSkyGradientTexture | map |
+| 36 | contactAoShadowMat      | 全接地オブジェクト足元の接触影(AO) | 512×512 generateContactAOTexture | map, alphaMap |
+
+================================================================================
+【3. インタラクティブ実装完了条件の検証対応表（window.__verifyInteractiveStates() で自動検証済）】
+対象盤面：第2段階（STAGE_CONFIGS[1]、縦線4本 col=0..3、長さ18.0、トゲ玉2個）
+
+1. 具体的入力値①（最小値／無操作）：playerInputs = []（横線追加0本でスタートゲート開放）
+   ・発火条件式：`dx*dx + dz*dz < hitR*hitR && Math.abs(dy) < 0.52`（主人公が z=3.8 の既存横木で col=2 へ折れ、先行する spike_0 に追突）
+   ・到達状態ID：`STATE_SPIKE_BONK_OUT`（目標不成立状態B・自動補正なし）
+   ・発生する構造変化：主人公が盤面レールから離脱して左脇のクッション受け皿（sideCushionTray）へ放物線落下（`hero.status = 'BONKED_OFF_BOARD'`）。予測ルートリボンが消灯し、新規の橋描き足しと次段階進行がロック（`canDrawBridge = false, canAdvanceStage = false`）。盤面手前に3D赤珊瑚バネ太鼓（`retryDrumGroup`）のみが出現し、再挑戦タップのみ受付。
+
+2. 具体的入力値②（左端区間タップ／短線）：playerInputs = [{ colA: 0, colB: 1, z: 2.6 }]（span = 1）
+   ・発火条件式：`hero.finished === true && goalPed.category === 'junk' && goalPed.status !== 'JUNK_CLEARED_SAFE'`（col=1 → z=2.6 で col=0 → z=9.2 で col=1 → z=14.6 で col=0 石ころハズレ台座へ到達）
+   ・到達状態ID：`STATE_JUNK_STALL`（目標不成立状態A・自動補正なし）
+   ・発生する構造変化：ハズレの石ころメッシュが右岸足元のガラクタ木箱（`accumulatedJunkGroup`）へ移送蓄積され、主人公は台座上で目を回す停止状態（`hero.status = 'STALLED_DIZZY'`）となる。次段階ベルは出ず `retryDrumGroup` のみ出現し、自動リセットや自動進行は行われない。
+
+3. 具体的入力値③（範囲中央タップ／短線回避）：playerInputs = [{ colA: 1, colB: 2, z: 5.2 }]（span = 1）
+   ・発火条件式：`hero.finished === true && goalPed.category === 'prize' && !(goalPed.tier === 'grand' && hero.maxSpanUsed >= 2)`（col=1 → z=3.8 で col=2 → z=5.2 の描き足し短線で col=1 へ折り返してトゲ玉を回避 → col=1 木製コマ景品へ到達）
+   ・到達状態ID：`STATE_PRIZE_SHORT_CLEAR`（目標成立状態A）
+   ・発生する構造変化：獲得した木製コマ景品が右岸コレクション飾り棚の中下段へ放物線移送されて実物展示され、左岸織物架台に短横木が蓄積。手前に3D翡翠ロータスベル（`nextBellGroup`）が出現し、次段階（第3段階）灯籠がアンロック＆次段階遷移操作が解放される。
+
+4. 具体的入力値④（複数縦線またぎ長橋ドラッグ）：playerInputs = [{ colA: 1, colB: 3, z: 2.6 }]（span = 2、立体太鼓橋）
+   ・発火条件式：`hero.finished === true && goalPed.tier === 'grand' && hero.maxSpanUsed >= 2`（col=1 から col=2 上空を立体太鼓橋 y>0.68 で飛び越えて col=3 へ直通し、下を通過するトゲ玉と立体交差して col=3 大宝石特等景品へ到達）
+   ・到達状態ID：`STATE_ARCH_CROWN_JACKPOT`（目標成立状態B）
+   ・発生する構造変化：大宝石景品がコレクション飾り棚の最上段・珊瑚布特等席へ展示され、織物架台に朱塗立体アーチ橋が蓄積。さらに4基の祝祭灯籠（`festivalLanterns`）が一斉に黄金点灯して64枚の花びら吹雪が舞い上がり、`nextBellGroup` による次段階遷移に加えて飾り棚の特等景品タップで祝祭チャイムを鳴らす操作が解放される。
+================================================================================
+-->
