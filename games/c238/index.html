@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Tsurikawa 3D</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #231a16;
+      touch-action: none;
+    }
+    #game-viewport {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      touch-action: none;
+      cursor: grab;
+    }
+    #game-viewport:active {
+      cursor: grabbing;
+    }
+    #mute-toggle {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      width: 46px;
+      height: 46px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 240, 208, 0.45);
+      background: rgba(34, 26, 22, 0.56);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      opacity: 0.88;
+      transition: transform 0.15s ease, opacity 0.2s ease;
+      z-index: 10;
+      touch-action: manipulation;
+    }
+    #mute-toggle:active {
+      transform: scale(0.92);
+    }
+    #mute-toggle svg {
+      width: 24px;
+      height: 24px;
+      fill: none;
+      stroke: #fff3d6;
+      stroke-width: 2.2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    #speaker-cone {
+      fill: #fff3d6;
+      stroke: none;
+    }
+    #speaker-waves {
+      transition: opacity 0.2s ease;
+    }
+  </style>
+</head>
+<body>
+  <div id="game-viewport"></div>
+  <button id="mute-toggle" type="button">
+    <svg viewBox="0 0 24 24">
+      <path id="speaker-cone" d="M4 9.5h3.8L13 5v14l-5.2-4.5H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z"></path>
+      <g id="speaker-waves">
+        <path d="M16.2 8.8a4.8 4.8 0 0 1 0 6.4"></path>
+        <path d="M19.2 6.2a8.5 8.5 0 0 1 0 11.6"></path>
+      </g>
+    </svg>
+  </button>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="js/attention_system.js"></script>
+  <script src="js/procedural_textures.js"></script>
+  <script src="js/audio_synth.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
