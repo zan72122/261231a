@@ -17,7 +17,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #231C19;
+      background: #1C232B;
       touch-action: none;
     }
     #stage-root {
@@ -45,8 +45,8 @@
       width: 46px;
       height: 46px;
       border-radius: 50%;
-      border: 1.5px solid rgba(255, 236, 208, 0.28);
-      background: rgba(38, 29, 24, 0.58);
+      border: 1.5px solid rgba(255, 244, 226, 0.30);
+      background: rgba(28, 35, 43, 0.56);
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
       display: flex;
@@ -59,7 +59,7 @@
       touch-action: manipulation;
     }
     #mute-btn:hover {
-      background: rgba(58, 44, 36, 0.76);
+      background: rgba(42, 52, 62, 0.76);
       transform: scale(1.05);
     }
     #mute-btn:active {
@@ -95,29 +95,37 @@
 </body>
 <!--
 ================================================================================
-【1. 全マテリアルと使用プロシージャルマップの対応表（全19マテリアル漏れなし）】
+【1. 全マテリアルと使用プロシージャルマップの対応表（全マテリアルPBR＋IBL対応）】
 ================================================================================
-| マテリアル名 (name)        | 対象3Dメッシュ（主要・補助すべて）                                     | 解像度     | 使用マップ (map / bumpMap / roughnessMap / alphaMap) |
+| マテリアル名 (name)        | 対象3Dメッシュ（主要・補助すべて）                                     | 解像度     | 使用マップ・シェーダ拡張                             |
 |----------------------------|------------------------------------------------------------------------|------------|------------------------------------------------------|
-| mat_wood_floor             | アトリエ床面（オーク材プランク床）                                     | 1024x1024  | map, bumpMap, roughnessMap                           |
-| mat_woven_rug              | 作業スタンド下の厚手リブ織りラグ                                       | 512x512    | map, bumpMap, roughnessMap                           |
-| mat_brick_wall             | アトリエ背面テラコッタレンガ壁・窓下壁                                 | 512x512    | map, bumpMap, roughnessMap                           |
-| mat_wood_furniture         | 木製ハンガー、作業スタンド台座、作業台天板、アーチ窓枠、壁棚、結び目台 | 512x512    | map, bumpMap, roughnessMap                           |
-| mat_brushed_brass          | ハトメ金具、アグレット先端、ハンガーフック、ラック横棒・9連リング、ペグ| 512x512    | map, bumpMap, roughnessMap                           |
-| mat_dark_iron              | ハンガーラック支柱・脚部、作業テーブル脚                               | 512x512    | map, bumpMap, roughnessMap                           |
-| mat_hoodie_fleece          | パーカー胴体、両袖、カンガルーポケット、Verletフード外布、縁通し道     | 512x512    | map, bumpMap, roughnessMap                           |
-| mat_hoodie_lining          | Verlet立体フード内側裏地メッシュ                                       | 512x512    | map, bumpMap, roughnessMap                           |
-| mat_hoodie_rib             | パーカー裾リブ、両袖口カフスリブ、第2段階「押さえ手」手首リブ          | 512x512    | map, bumpMap, roughnessMap                           |
-| mat_braided_cord           | Verlet24粒子編み紐チューブ（左右）、立体結び目、結び目チャーム紐       | 512x512    | map, bumpMap, roughnessMap (+ sweet-spot emissive)   |
-| mat_helper_glove           | 第2段階「押さえ手」ニットミトン掌・親指メッシュ                        | 512x512    | map, bumpMap, roughnessMap                           |
-| mat_spool_thread           | InstancedMesh 糸巻きボビン群（24個）                                   | 512x512    | map, bumpMap, roughnessMap (+ instanceColor)         |
-| mat_tailor_button          | InstancedMesh 木製・貝調ボタン群（32個）                               | 512x512    | map, bumpMap, roughnessMap (+ instanceColor)         |
-| mat_ceramic_pot            | 観葉植物の釉薬陶器プランター鉢                                         | 512x512    | map, bumpMap, roughnessMap                           |
-| mat_foliage_leaf           | InstancedMesh 観葉植物の葉群（38枚）および窓外の遠景丘陵               | 512x512    | map, bumpMap, roughnessMap (+ instanceColor)         |
-| mat_sky_dome               | アーチ窓外の空グラデーション＆遠景山並みスカイドーム                   | 1024x512   | map                                                  |
-| mat_contact_ao             | スタンド・ラック脚・作業台・鉢・ハトメ穴周辺の接地接触影（AOデカール） | 512x512    | map, alphaMap                                        |
-| mat_feedback_glow_gold     | 結び目そろい発光ハローリング、フード発光、祝福きらめき粒子             | 512x512    | map, alphaMap                                        |
-| mat_feedback_glow_copper   | 逆転食い込み時の銅色波紋リング、第2段階ハトメ押さえ誘導リング          | 512x512    | map, alphaMap                                        |
+| mat_wood_floor             | スモークドオーク6段スタッガープランク床面                              | 1024x1024  | map, bumpMap, normalMap, roughnessMap + PMREM IBL    |
+| mat_woven_rug              | インディゴ×生成り太番手ヘリンボーン平織りラグ（外周織りボーダー付き） | 1024x1024  | map, bumpMap, normalMap, roughnessMap + Cloth Sheen  |
+| mat_brick_wall             | 大判左官漆喰＆一部風化アンティークレンガ一体壁（2.4m実寸UV＋頂点減光） | 1024x1024  | map, bumpMap, normalMap, roughnessMap + vertexColors |
+| mat_wainscot_wood          | スレートセージ塗装の木製腰壁（巾木・15連立体框パネル・チェアレール）   | 512x512    | map, bumpMap, normalMap, roughnessMap + PMREM IBL    |
+| mat_wood_furniture         | 直線木目4枚矧ぎテーラー作業台・旋削脚・窓枠・天井梁・ハンガー・木皿    | 1024x1024  | map, bumpMap, normalMap, roughnessMap + PMREM IBL    |
+| mat_brushed_brass          | 旋削ハトメフランジ・2溝アグレット・ラック横棒＆9連リング・真鍮ノブ/金具| 512x512    | map, bumpMap, normalMap, roughnessMap (IBL 1.20)     |
+| mat_dark_iron              | ラック鍛鉄支柱＆脚・棚L字アイアンブラケット・洋裁鋏ループハンドル      | 512x512    | map, bumpMap, normalMap, roughnessMap (IBL 0.85)     |
+| mat_shear_steel            | 洋裁鋏（テーラーズシアーズ）鋼刃2枚・待ち針シャフト                    | 512x512    | map, normalMap, roughnessMap (metal 0.88, IBL 1.25)  |
+| mat_hoodie_fleece          | 杢裏毛パーカー胴体（ネックウェル付）・肘皺袖・シーム・31x43補間フード  | 1024x1024  | map, bumpMap, normalMap, roughnessMap + Cloth Sheen  |
+| mat_hoodie_lining          | 31x43高密度フード内側18x18立体サーマルワッフル裏地（奥行き頂点AO付き） | 512x512    | map, bumpMap, normalMap, roughnessMap + Cloth Sheen  |
+| mat_hoodie_rib             | 立体畝裾リブ・中空折り返し袖口カフス・Vガゼット・ポケットウェルト縁    | 512x512    | map, bumpMap, normalMap, roughnessMap + Cloth Sheen  |
+| mat_braided_cord           | 8打ち綾織り丸紐（32x16分割）・3D一重結び目・房先・チャーム紐           | 512x512    | map, bumpMap, normalMap, roughnessMap (+ emissive)   |
+| mat_helper_glove           | 第2段階「押さえ手」ニットミトン掌・親指メッシュ                        | 512x512    | map, normalMap, roughnessMap + Cloth Sheen           |
+| mat_spool_thread           | InstancedMesh 個体別巻き量（0.72〜1.08）色糸シリンダー（24個専用）     | 512x512    | map, normalMap, roughnessMap (+ instanceColor)       |
+| mat_tailor_button          | InstancedMesh 木皿内4つ穴立体ボタン群（貝調/ホーン26個専用）           | 256x256    | map, normalMap, roughnessMap (+ instanceColor/AO)    |
+| mat_ceramic_pot            | 観葉植物の肉厚釉薬陶器プランター鉢＆受け皿                             | 512x512    | map, bumpMap, normalMap, roughnessMap (IBL 1.05)     |
+| mat_terracotta_pot         | 窓台左端の素焼きミニプランター鉢                                       | 256x256    | map, normalMap, roughnessMap                         |
+| mat_potting_soil           | ピートモス・赤玉土・パーライト培養土ドーム（根元頂点AO付き）           | 512x512    | map, normalMap, roughnessMap + vertexColors          |
+| mat_tree_bark              | フィカス木質3主幹・6側枝・30葉柄および屋外樹木幹                       | 256x512    | map, normalMap, roughnessMap                         |
+| mat_foliage_leaf           | InstancedMesh 3D肉厚V字反りフィカス葉30枚（専用・逆光透過SSSシェーダ） | 512x512    | map, bumpMap, normalMap, roughnessMap, translucency  |
+| mat_cutting_mat            | 作業台上の無文字深緑カッティングマット（枠線＋極細ガイド線のみ）       | 512x512    | map, normalMap, roughnessMap                         |
+| mat_navy_linen             | 9連ペア結び目ディスプレイ台の濃紺リネンクロス背板                      | 256x256    | map, normalMap, roughnessMap                         |
+| mat_pincushion_cloth       | 木皿台座ピンクッションの6条縫い絞り茜色布ドーム                        | 256x256    | map, normalMap, roughnessMap + Cloth Sheen           |
+| mat_window_glass           | 観音開き木製窓障子＆アーチ欄間の空色フレネル半透明ガラス               | 128x128    | map (transparent, envMapIntensity 1.35)              |
+| mat_outdoor_* / mat_sky_*  | 窓外4層風景（自然石庭塀・芝斜面・漆喰瓦コテージ・樹木・3層霞丘陵・青空）| 1024x512他 | 専用プロシージャルPBR + fog:false 空気遠近カラー     |
+| mat_contact_ao / corner_ao | 家具脚・鉢・ラグ・机上全小道具・壁床入隅・ハトメ周辺の接地AOデカール   | 512x512    | map, alphaMap (toneMapped: false)                    |
+| mat_feedback_glow_*        | 結び目整列ハローリング・きらめき粒子・食い込み銅色波紋リング           | 512x512    | map, alphaMap (AdditiveBlending)                     |
 
 ================================================================================
 【2. 連鎖（2段階以上の状態伝播）と2種類の蓄積の仕組み】
@@ -128,9 +136,9 @@
   3. 第3段階：フードも縮んだパーカー（3着）— フードが強くギャザー収縮（bunchLevel >= 0.86）しており、そのまま強く引くとひだの引っ掛かりが弾けて逆転食い込みを起こす。フード布をドラッグで撫でて広げてから紐を引く。
 - 状態伝播ルール（要素A → 要素B → 要素C）：
   - 要素A（VerletDrawstring：24粒子・距離拘束8回×2サブステップ＝16回反復）：片側の紐端ドラッグにより全長保存拘束を介して反対側の紐端が引き込まれ、左右垂れ長さ差 absDiff・滑り速度 slipSpeed・張力 cordTension が変化する。
-  - 要素B（VerletHoodCloth：11×15＝165粒子・距離拘束6回反復）：要素Aの非対称度・張力・引っ掛かり解放を参照して条件発火し、過負荷時は HOOD_CRUMPLED（しわ強収縮）へ、整列成立時は triggerTautBloom() により HOOD_EXPANDED_TAUT（ぴんと広がる立体ドーム）へ状態遷移する。また要素Bの前縁粒子列（row=0）が要素Aの3D通し道曲線を動的に更新する。
+  - 要素B（VerletHoodCloth：11×15＝165粒子・距離拘束6回反復 → 31×43双三次Catmull-Rom補間描画）：要素Aの非対称度・張力・引っ掛かり解放を参照して条件発火し、過負荷時は HOOD_CRUMPLED（しわ強収縮）へ、整列成立時は triggerTautBloom() により HOOD_EXPANDED_TAUT（ぴんと広がる立体ドーム）へ状態遷移する。また要素Bの前縁粒子列（row=0）が要素Aの3D通し道曲線を動的に更新する。
   - 要素C（蓄積ハンガーラック & 結び目ディスプレイ台）：指離し時に要素Aの長さ差（可動差の14%以内）と要素Bの展開状態（bunchLevel <= 0.45）を参照して条件発火し、成立時に：
-    - 蓄積①「そろって並んだ紐の結び目」：作業台上の結び目ディスプレイ台の9連真鍮ペグに、当該パーカー色のペア結び目チャームが1組ずつ追加蓄積される（ラック上の実物パーカーの揃った結び目も同時に並ぶ）。
+    - 蓄積①「そろって並んだ紐の結び目」：作業台上の濃紺リネン張り結び目ディスプレイ台の9連真鍮ペグに、当該パーカー色のペア結び目チャームが1組ずつ追加蓄積される（ラック上の実物パーカーの揃った結び目も同時に並ぶ）。
     - 蓄積②「くしゃくしゃ→ぴんと広がるフードの形」：ぴんと張った立体フードを持つ完了パーカー実体メッシュが奥の3ベイ・ハンガーラック（3段階×3フック＝9スロット）へ移動して1着ずつ蓄積される。
 
 ================================================================================
