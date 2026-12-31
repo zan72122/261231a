@@ -51,25 +51,30 @@
 </body>
 <!--
 ================================================================================
-【完了条件①：全主要マテリアルとプロシージャルPBRマップ構成（window.MATERIAL_MAP_REGISTRY 登録済）】
-- 色玉5色の3物理素材分化:
-  * mat_orb_ruby_blown_glass      : orbSets.red (512x512)    map, normalMap, roughnessMap + clearcoat IBL + 内部フィラメント/気泡
-  * mat_orb_polished_lapis_stone  : orbSets.blue (512x512)   3D球面ラピス map, normalMap, roughnessMap, metalnessMap(パイライト金粉)
-  * mat_orb_burnished_antique_gold: orbSets.yellow (512x512) 鍛金槌目 map, normalMap, roughnessMap + 赤道沈み彫り溝
-  * mat_orb_translucent_emerald_jade: orbSets.green (512x512) 半透光翡翠 map, normalMap, roughnessMap + 内部濃翠核
-  * mat_orb_amethyst_crystal_glass: orbSets.purple (512x512) ファントム層理 map, normalMap, roughnessMap + 六角結晶核/古銀環
-- 錬金作業机4ゾーンと多段階工芸金属・建築空間:
-  * mat_workbench_aged_oak_planks : agedOakPlanks (1024x1024) 幅広板目4枚・ダボ跡・油染み map, normalMap, roughnessMap
-  * mat_crimson_brocade_runner    : crimsonWovenRunner (1024x1024 repeat 1,1) 金襴外周枠＋深紅綾織 map, normalMap, roughnessMap, metalnessMap
-  * mat_honed_dark_slate          : honedDarkSlate (512x512) 水磨き黒粘板岩 map, normalMap, roughnessMap
-  * mat_ebonized_oak_wood / mat_tray_dark_suede_lining : ebonizedOakSuede (512x512) 黒檀木枠＋実凹6穴スエード内張り
-  * mat_serpentine_marble_altar   : serpentineMarble (512x512) 蛇紋岩大理石 map, normalMap, roughnessMap
-  * mat_aged_copper_tray          : agedCopperTray (512x512) 鍛金古銅・緑青 map, normalMap, roughnessMap
-  * mat_patinated_cast_bronze / mat_burnished_lathe_brass / mat_forged_black_iron : 3段階工芸金属セット
-  * mat_philosopher_egg_shell     : calcifiedEggShell (1024x1024) 気孔ピット normalMap + 金鉱脈 metalnessMap
-  * mat_basin_refractive_water / mat_basin_submerged_stone_bed : 透明屈折水面波紋 normalMap + 沈水石床コースティクス
-  * mat_loggia_weathered_limestone: weatheredLimestone (1024x1024) 切石積み・苔湿気グラデーション map, normalMap, roughnessMap
-  * mat_twilight_cloud_veil       : twilightCloudVeil (1024x512) 琥珀夕照雲底＋群青紫雲頂レイヤー
+【完了条件①：全主要マテリアルとプロシージャルPBRマップ構成（window.MATERIAL_MAP_REGISTRY 登録済 / v3）】
+- 色玉5色の3物理素材分化＋球面キャップ接地AO/コースティクス:
+  * mat_orb_ruby_blown_glass        : orbSets.red (512x512)    map, normalMap, roughnessMap + clearcoat IBL + 内部フィラメント/気泡
+  * mat_orb_polished_lapis_stone    : orbSets.blue (512x512)   3D球面ラピス map, normalMap, roughnessMap, metalnessMap(パイライト金粉)
+  * mat_orb_burnished_antique_gold  : orbSets.yellow (512x512) 鍛金槌目 map, normalMap, roughnessMap + 赤道沈み彫り溝
+  * mat_orb_translucent_emerald_jade: orbSets.green (512x512)  半透光翡翠 map, normalMap, roughnessMap + 内部濃翠核
+  * mat_orb_amethyst_crystal_glass  : orbSets.purple (512x512) ファントム層理 map, normalMap, roughnessMap + 六角結晶核/古銀環
+- 錬金作業机・双翼キュリオ棚・書籍/陶器工芸品・建築空間・立体山岳遠景:
+  * mat_workbench_aged_oak_planks / mat_workbench_breadboard_oak : agedOakPlanks (2048x2048) 不均等5枚板・虎斑・導管・生き節4箇所・実V溝・蜜蝋摩耗艶・留め框直交木目
+  * mat_crimson_brocade_runner      : crimsonWovenRunner (1024x1024 repeat 1,1) 金襴外周枠＋深紅綾織 map, normalMap, roughnessMap, metalnessMap
+  * mat_tufted_damask_velvet_alcove : tuftedDamaskVelvet (512x512 repeat 3,3) ダイヤモンド・タフティング＋ダマスク唐草織り map, normalMap, roughnessMap
+  * mat_tooled_leather_*            : tooledLeather (512x512) シボ革＋二重金箔押し飾り枠 metalnessMap＋ロゼット空押し刻印（深紅・濃緑・焦茶・群青4色）
+  * mat_illuminated_celestial_vellum: illuminatedPage (512x512) 非文字100%の純粋幾何学天体軌道・六芒星・月輪太陽図版羊皮紙 map, normalMap, roughnessMap
+  * mat_tin_glazed_majolica_ceramic : majolicaGlaze (512x512) 乳白錫釉の貫入＋コバルト青＆黄土色の植物唐草絵付け map, normalMap, roughnessMap + clearcoat
+  * mat_honed_dark_slate            : honedDarkSlate (512x512) 水磨き黒粘板岩 map, normalMap, roughnessMap
+  * mat_ebonized_oak_wood / mat_tray_dark_suede_lining : ebonizedOakSuede (512x512) 黒檀木枠＋深さ0.050m実凹6穴スエード球面座
+  * mat_serpentine_marble_altar     : serpentineMarble (512x512) 蛇紋岩大理石（祭壇・乳鉢・中段石座） map, normalMap, roughnessMap
+  * mat_aged_copper_tray            : agedCopperTray (512x512) 鍛金古銅・緑青（銅トレイ・アランビック釜・銅レトルト） map, normalMap, roughnessMap
+  * mat_patinated_cast_bronze / mat_burnished_lathe_brass / mat_forged_black_iron (+ InstancedMesh専用分離マテリアル群)
+  * mat_philosopher_egg_shell       : calcifiedEggShell (1024x1024) 気孔ピット normalMap + 金鉱脈 metalnessMap
+  * mat_basin_refractive_water / mat_valley_winding_river_water / mat_basin_submerged_stone_bed : 透明屈折水面＆夕映え蛇行川面 normalMap + 沈水石床
+  * mat_loggia_weathered_limestone  : weatheredLimestone (1024x1024) ロッジア切石・三連迫石アーチ・五連水道橋・天文見張り塔
+  * mat_distant_3d_mountain_rock    : mountainRock (512x512) 3層3D立体山岳メッシュ岩肌・森林ブレンド PBR + 西向き夕照/東向き宵影 vertexColors
+  * mat_twilight_cloud_veil / mat_twilight_high_cirrus / mat_valley_mist_layer_* : 二層夕雲（積雲＋高層巻雲）＆3層立体谷霧ドリフト
 
 【完了条件②：3件の具体的入力値・発火条件式・到達状態ID・構造変化（window.__verifyInteractiveStates() 検証済）】
 - ケース1: { firstDropX: -1.54, secondDropX: +1.54, dropZ: 0.12, tiltHoldSeconds: 1.40 }
