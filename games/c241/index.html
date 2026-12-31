@@ -17,7 +17,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #1C232B;
+      background: #161C22;
       touch-action: none;
     }
     #stage-root {
@@ -46,7 +46,7 @@
       height: 46px;
       border-radius: 50%;
       border: 1.5px solid rgba(255, 244, 226, 0.30);
-      background: rgba(28, 35, 43, 0.56);
+      background: rgba(22, 28, 34, 0.58);
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
       display: flex;
@@ -59,7 +59,7 @@
       touch-action: manipulation;
     }
     #mute-btn:hover {
-      background: rgba(42, 52, 62, 0.76);
+      background: rgba(38, 48, 58, 0.78);
       transform: scale(1.05);
     }
     #mute-btn:active {
@@ -95,79 +95,73 @@
 </body>
 <!--
 ================================================================================
-【1. 全マテリアルと使用プロシージャルマップの対応表（全マテリアルPBR＋IBL対応）】
+【1. 全マテリアルと使用プロシージャルマップの対応表（v3 全素材反射プロファイル分離済）】
 ================================================================================
-| マテリアル名 (name)        | 対象3Dメッシュ（主要・補助すべて）                                     | 解像度     | 使用マップ・シェーダ拡張                             |
-|----------------------------|------------------------------------------------------------------------|------------|------------------------------------------------------|
-| mat_wood_floor             | スモークドオーク6段スタッガープランク床面                              | 1024x1024  | map, bumpMap, normalMap, roughnessMap + PMREM IBL    |
-| mat_woven_rug              | インディゴ×生成り太番手ヘリンボーン平織りラグ（外周織りボーダー付き） | 1024x1024  | map, bumpMap, normalMap, roughnessMap + Cloth Sheen  |
-| mat_brick_wall             | 大判左官漆喰＆一部風化アンティークレンガ一体壁（2.4m実寸UV＋頂点減光） | 1024x1024  | map, bumpMap, normalMap, roughnessMap + vertexColors |
-| mat_wainscot_wood          | スレートセージ塗装の木製腰壁（巾木・15連立体框パネル・チェアレール）   | 512x512    | map, bumpMap, normalMap, roughnessMap + PMREM IBL    |
-| mat_wood_furniture         | 直線木目4枚矧ぎテーラー作業台・旋削脚・窓枠・天井梁・ハンガー・木皿    | 1024x1024  | map, bumpMap, normalMap, roughnessMap + PMREM IBL    |
-| mat_brushed_brass          | 旋削ハトメフランジ・2溝アグレット・ラック横棒＆9連リング・真鍮ノブ/金具| 512x512    | map, bumpMap, normalMap, roughnessMap (IBL 1.20)     |
-| mat_dark_iron              | ラック鍛鉄支柱＆脚・棚L字アイアンブラケット・洋裁鋏ループハンドル      | 512x512    | map, bumpMap, normalMap, roughnessMap (IBL 0.85)     |
-| mat_shear_steel            | 洋裁鋏（テーラーズシアーズ）鋼刃2枚・待ち針シャフト                    | 512x512    | map, normalMap, roughnessMap (metal 0.88, IBL 1.25)  |
-| mat_hoodie_fleece          | 杢裏毛パーカー胴体（ネックウェル付）・肘皺袖・シーム・31x43補間フード  | 1024x1024  | map, bumpMap, normalMap, roughnessMap + Cloth Sheen  |
-| mat_hoodie_lining          | 31x43高密度フード内側18x18立体サーマルワッフル裏地（奥行き頂点AO付き） | 512x512    | map, bumpMap, normalMap, roughnessMap + Cloth Sheen  |
-| mat_hoodie_rib             | 立体畝裾リブ・中空折り返し袖口カフス・Vガゼット・ポケットウェルト縁    | 512x512    | map, bumpMap, normalMap, roughnessMap + Cloth Sheen  |
-| mat_braided_cord           | 8打ち綾織り丸紐（32x16分割）・3D一重結び目・房先・チャーム紐           | 512x512    | map, bumpMap, normalMap, roughnessMap (+ emissive)   |
-| mat_helper_glove           | 第2段階「押さえ手」ニットミトン掌・親指メッシュ                        | 512x512    | map, normalMap, roughnessMap + Cloth Sheen           |
-| mat_spool_thread           | InstancedMesh 個体別巻き量（0.72〜1.08）色糸シリンダー（24個専用）     | 512x512    | map, normalMap, roughnessMap (+ instanceColor)       |
-| mat_tailor_button          | InstancedMesh 木皿内4つ穴立体ボタン群（貝調/ホーン26個専用）           | 256x256    | map, normalMap, roughnessMap (+ instanceColor/AO)    |
-| mat_ceramic_pot            | 観葉植物の肉厚釉薬陶器プランター鉢＆受け皿                             | 512x512    | map, bumpMap, normalMap, roughnessMap (IBL 1.05)     |
-| mat_terracotta_pot         | 窓台左端の素焼きミニプランター鉢                                       | 256x256    | map, normalMap, roughnessMap                         |
-| mat_potting_soil           | ピートモス・赤玉土・パーライト培養土ドーム（根元頂点AO付き）           | 512x512    | map, normalMap, roughnessMap + vertexColors          |
-| mat_tree_bark              | フィカス木質3主幹・6側枝・30葉柄および屋外樹木幹                       | 256x512    | map, normalMap, roughnessMap                         |
-| mat_foliage_leaf           | InstancedMesh 3D肉厚V字反りフィカス葉30枚（専用・逆光透過SSSシェーダ） | 512x512    | map, bumpMap, normalMap, roughnessMap, translucency  |
-| mat_cutting_mat            | 作業台上の無文字深緑カッティングマット（枠線＋極細ガイド線のみ）       | 512x512    | map, normalMap, roughnessMap                         |
-| mat_navy_linen             | 9連ペア結び目ディスプレイ台の濃紺リネンクロス背板                      | 256x256    | map, normalMap, roughnessMap                         |
-| mat_pincushion_cloth       | 木皿台座ピンクッションの6条縫い絞り茜色布ドーム                        | 256x256    | map, normalMap, roughnessMap + Cloth Sheen           |
-| mat_window_glass           | 観音開き木製窓障子＆アーチ欄間の空色フレネル半透明ガラス               | 128x128    | map (transparent, envMapIntensity 1.35)              |
-| mat_outdoor_* / mat_sky_*  | 窓外4層風景（自然石庭塀・芝斜面・漆喰瓦コテージ・樹木・3層霞丘陵・青空）| 1024x512他 | 専用プロシージャルPBR + fog:false 空気遠近カラー     |
-| mat_contact_ao / corner_ao | 家具脚・鉢・ラグ・机上全小道具・壁床入隅・ハトメ周辺の接地AOデカール   | 512x512    | map, alphaMap (toneMapped: false)                    |
-| mat_feedback_glow_*        | 結び目整列ハローリング・きらめき粒子・食い込み銅色波紋リング           | 512x512    | map, alphaMap (AdditiveBlending)                     |
+| マテリアル名 (name)        | 対象3Dメッシュ（主要・補助すべて）                                     | 解像度     | rough / metal / IBL  | 使用マップ・シェーダ拡張                             |
+|----------------------------|------------------------------------------------------------------------|------------|----------------------|------------------------------------------------------|
+| mat_window_glass           | 観音開き木製窓障子＆アーチ欄間の空色フレネル半透明ガラス               | 128x128    | 0.06 / 0.15 / 1.55   | roughnessMap (opacity 0.15, Fresnel IBL)             |
+| mat_shear_steel            | 洋裁鋏（テーラーズシアーズ）研磨鋼刃2枚・旋削待ち針シャフト            | 512x512    | 0.13 / 0.94 / 1.55   | map, normalMap, roughnessMap (異方性ヘアライン)      |
+| mat_ceramic_pot            | 観葉植物の青緑釉薬陶器プランター鉢＆受け皿（貫入微細凹凸付）           | 512x512    | 0.14 / 0.06 / 1.32   | map, bumpMap, normalMap, roughnessMap                |
+| mat_brushed_brass          | 小型密着ハトメ・アグレット・スタンド受け環・サドルリング・真鍮金具群   | 512x512    | 0.23 / 0.90 / 1.35   | map, bumpMap, normalMap, roughnessMap                |
+| mat_tailor_button          | InstancedMesh 木皿内4つ穴シェル／ホーン専用真珠層光沢ボタン群（26個）  | 256x256    | 0.28 / 0.05 / 0.72   | 専用真珠層map, bumpMap, normalMap, roughnessMap      |
+| mat_wood_furniture         | 蜜蝋ワックス磨きウォールナット作業台・ろくろH貫・成形ハンガー・窓枠・梁| 1024x1024  | 0.42 / 0.03 / 0.74   | map, bumpMap, normalMap, roughnessMap (山艶/道管対比)|
+| mat_wainscot_wood          | 半艶オイルペイント塗装木製腰壁（空間減光vertexColors対応）             | 512x512    | 0.48 / 0.03 / 0.58   | map, bumpMap, normalMap, roughnessMap + vertexColors |
+| mat_wood_floor             | スモークドオーク床面（窓逆光反射＆マット目地溝＋机下/隅空間減光）      | 1024x1024  | 0.52 / 0.03 / 0.62   | map, bumpMap, normalMap, roughnessMap + vertexColors |
+| mat_dark_iron              | 鍛鉄ハンマートーン支柱・T字継手・脚円盤パッド・棚ブラケット・鋏ループ  | 512x512    | 0.56 / 0.74 / 0.88   | map, bumpMap, normalMap, roughnessMap                |
+| mat_rattan_basket          | 左前景テーラー反物バスケット（編み柳凹凸＋内部暗部AO=0.18）            | 256x256    | 0.72 / 0.02 / 0.36   | map, bumpMap, normalMap, roughnessMap + vertexColors |
+| mat_kraft_pattern          | 左壁ハンガーレールの無文字立体カール裁断型紙3枚（Vノッチ・縫い代破線） | 512x512    | 0.84 / 0.01 / 0.22   | map, bumpMap, normalMap, roughnessMap                |
+| mat_limestone_trim         | アーチ窓周囲の17個楔形ヴォソワール石枠（大キーストーン付）＆8個隅石    | 256x256    | 0.86 / 0.01 / 0.24   | map, bumpMap, normalMap, roughnessMap                |
+| mat_terracotta_pot         | 窓台左端の素焼き鉢・窓外コテージ窓辺プランターボックス                 | 256x256    | 0.88 / 0.01 / 0.18   | map, normalMap, roughnessMap                         |
+| mat_braided_cord           | 8打ち綾織り丸紐・3D一重結び目・ヒッチループ付きチャーム紐              | 512x512    | 0.88 / 0.01 / 0.16   | map, bump, normal(1.35), rough + 指向性Sheen & 透け  |
+| mat_hoodie_rib             | 二重折り返し26畝2x2リブカフス（AO=0.12袖穴）・裾リブ・Vガゼット        | 512x512    | 0.92 / 0.00 / 0.14   | map, bump, normal(1.30), rough + 指向性Sheen & 透け  |
+| mat_hoodie_fleece          | 37x55カウルフード＆平折りケーシング縁・64x36斜め肘皺袖・非対称胴体     | 1024x1024  | 0.94 / 0.00 / 0.14   | map, bump, normal(1.20), rough + 指向性Sheen & 透け  |
+| mat_hoodie_lining          | 37x55フード内側サーマルワッフル裏地（最奥AO=0.24）                     | 512x512    | 0.95 / 0.00 / 0.12   | map, bump, normal(1.35), rough + 指向性Sheen & 透け  |
+| mat_brick_wall             | コテ仕上げベネチアン石灰漆喰一体壁＆実体天井スラブ（空間減光0.28〜1.03)| 1024x1024  | 0.98 / 0.01 / 0.24   | map, bump, normal, rough(山0.73/凹0.96)+vertexColors |
+| mat_foliage_leaf           | InstancedMesh 3Dフィカス葉30枚（主脈遮蔽0.14/葉肉透過0.94逆光SSS）     | 512x512    | 0.34 / 0.02 / 0.64   | map, bump, normal, rough, translucencyMap            |
+| mat_enamel_shade / inner   | 左壁グースネックブラケットランプの深緑ホーロー傘＆暖色発光内面         | 512x512    | 0.16 / 0.08 / 1.28   | map, normalMap, roughnessMap (+ emissive inner)      |
+| mat_contact_ao / corner_ao | 全設置物・吊りパーカー直下・棚ボビン16個・入隅・天井際のAOデカール群   | 512x512    | Basic (toneMapped:false)| map, alphaMap                                     |
 
 ================================================================================
 【2. 連鎖（2段階以上の状態伝播）と2種類の蓄積の仕組み】
 ================================================================================
-- 段階構成（核の指示文の物量を厳守）：全3段階 × 各3着 ＝ 計9着
+- 段階構成（全3段階 × 各3着 ＝ 計9着）：
   1. 第1段階：片手のパーカー（3着）— 素直な滑りで引く長さと止めるタイミングを掴む。
-  2. 第2段階：両手が要る大きなパーカー（3着）— 長尺・高慣性の紐。ハトメ付近をタップして3D「押さえ手」を添えると摩擦制動が効いて滑りすぎを防げる。
+  2. 第2段階：両手が要る大きなパーカー（3着）— 長尺・高慣性の紐。ハトメ付近をタップして立体ニットミトン「押さえ手」を添えると摩擦制動が効いて滑りすぎを防げる。
   3. 第3段階：フードも縮んだパーカー（3着）— フードが強くギャザー収縮（bunchLevel >= 0.86）しており、そのまま強く引くとひだの引っ掛かりが弾けて逆転食い込みを起こす。フード布をドラッグで撫でて広げてから紐を引く。
 - 状態伝播ルール（要素A → 要素B → 要素C）：
   - 要素A（VerletDrawstring：24粒子・距離拘束8回×2サブステップ＝16回反復）：片側の紐端ドラッグにより全長保存拘束を介して反対側の紐端が引き込まれ、左右垂れ長さ差 absDiff・滑り速度 slipSpeed・張力 cordTension が変化する。
-  - 要素B（VerletHoodCloth：11×15＝165粒子・距離拘束6回反復 → 31×43双三次Catmull-Rom補間描画）：要素Aの非対称度・張力・引っ掛かり解放を参照して条件発火し、過負荷時は HOOD_CRUMPLED（しわ強収縮）へ、整列成立時は triggerTautBloom() により HOOD_EXPANDED_TAUT（ぴんと広がる立体ドーム）へ状態遷移する。また要素Bの前縁粒子列（row=0）が要素Aの3D通し道曲線を動的に更新する。
+  - 要素B（VerletHoodCloth：13×19＝247粒子・距離拘束7回反復 → 37×55双三次Catmull-Rom補間カウル曲面＋平折り布ケーシング縁）：要素Aの非対称度・張力・引っ掛かり解放を参照して条件発火し、過負荷時は HOOD_CRUMPLED（しわ強収縮）へ、整列成立時は triggerTautBloom() により HOOD_EXPANDED_TAUT（ぴんと広がる立体フード）へ状態遷移する。また要素Bの前縁粒子列（row=0）が要素Aの3D通し道曲線を動的に更新する。
   - 要素C（蓄積ハンガーラック & 結び目ディスプレイ台）：指離し時に要素Aの長さ差（可動差の14%以内）と要素Bの展開状態（bunchLevel <= 0.45）を参照して条件発火し、成立時に：
-    - 蓄積①「そろって並んだ紐の結び目」：作業台上の濃紺リネン張り結び目ディスプレイ台の9連真鍮ペグに、当該パーカー色のペア結び目チャームが1組ずつ追加蓄積される（ラック上の実物パーカーの揃った結び目も同時に並ぶ）。
-    - 蓄積②「くしゃくしゃ→ぴんと広がるフードの形」：ぴんと張った立体フードを持つ完了パーカー実体メッシュが奥の3ベイ・ハンガーラック（3段階×3フック＝9スロット）へ移動して1着ずつ蓄積される。
+    - 蓄積①：作業台上の濃紺リネン張りディスプレイ台の9連旋削真鍮ペグに、ヒッチループ＆布キーパー付きペア結び目チャームが1組ずつ追加蓄積される。
+    - 蓄積②：ぴんと張ったフードを持つ完了パーカー実体メッシュが奥の3ベイ・ハンガーラック（9連真鍮サドルリング下端 y=1.650m にフック鞍部が空中浮遊ゼロで物理懸架、段階・スロット別個体差付き）へ1着ずつ蓄積される。
 
 ================================================================================
 【3. インタラクティブ実装完了条件：3つの具体的入力値による排他的到達状態の検証表】
 （実行時にも window.__verifyInteractiveStates() により自動アサーション検証済み）
 ================================================================================
-初期条件：第1段階パーカー（左垂れ短 L≈0.155 / 右垂れ長 R≈0.630、有効ドラッグ引き量範囲 [0.00, 0.65]）に対し左結び目を下方向へドラッグして離す操作：
+初期条件：第1段階パーカー（基準紐全長 1.48、左垂れ短 L≈0.120 / 右垂れ長 R≈0.576、有効ドラッグ引き量範囲 [0.00, 0.65]）に対し左結び目を下方向へドラッグして離す操作：
 
 1. 【小入力値（引き不足）】
    - 具体的入力値：pullDistance = 0.06 (pulledSide = "left", releaseSpeed = 0.18)
-   - 発火条件式  ：absDiff > tolerance && oppositeHangLen > jamThreshold  (0.377 > 0.110 && 0.581 > 0.075)
+   - 発火条件式  ：absDiff > tolerance && oppositeHangLen > jamThreshold  (0.342 > 0.100 && 0.527 > 0.068)
    - 到達状態ID  ：STATE_UNDERPULLED_ASYMMETRIC
    - 発生する構造変化：
-     ・物理/論理ステータス：自動補正を行わず引いた位置（L=0.204, R=0.581）で静止、フード布は HOOD_RELAXED を維持。
+     ・物理/論理ステータス：自動補正を行わず引いた位置（L=0.185, R=0.527）で静止、フード布は HOOD_RELAXED を維持。
      ・表示要素の構成：発光ハローリング非表示、食い込み波紋リング非表示、ラック蓄積数変化なし（+0）。
      ・次に実行可能な操作：左右両方の紐ドラッグが継続可能（leftCord: true, rightCord: true）。
 
 2. 【中入力値（適正引き量：目標成立状態）】
    - 具体的入力値：pullDistance = 0.25 (pulledSide = "left", releaseSpeed = 0.18)
-   - 発火条件式  ：absDiff <= tolerance && releaseSpeed <= maxSettleSpeed && bunchLevel <= 0.45  (0.009 <= 0.102)
+   - 発火条件式  ：absDiff <= tolerance && releaseSpeed <= maxSettleSpeed && bunchLevel <= 0.45  (0.049 <= 0.093)
    - 到達状態ID  ：STATE_ALIGNED_LOCKED
    - 発生する構造変化：
-     ・物理/論理ステータス：整列完了ロック状態へ遷移し、Verletフード布が HOOD_EXPANDED_TAUT へ膨張展開（くしゃくしゃ→ぴんと広がる）。
+     ・物理/論理ステータス：整列完了ロック状態へ遷移し、Verletフード布が HOOD_EXPANDED_TAUT へ展開。
      ・表示要素の構成：左右結び目に金色の大発光ハローときらめき粒子が出現し、3Dハンガーラックへ完了パーカー（+1着）および作業台ディスプレイへ揃った結び目チャーム（+1組）が追加蓄積される。
      ・次に実行可能な操作：当該完了パーカーの左右紐ドラッグは完了ロック（leftCord: false, rightCord: false）され、新たに登場する次のパーカーへの操作へ移行。
 
 3. 【大入力値（過剰引き量：自動補正なしの目標不成立・逆転食い込み破綻状態）】
    - 具体的入力値：pullDistance = 0.56 (pulledSide = "left", releaseSpeed = 0.18)
-   - 発火条件式  ：oppositeHangLen <= jamThreshold  (0.033 <= 0.079)
+   - 発火条件式  ：oppositeHangLen <= jamThreshold  (0.033 <= 0.082)
    - 到達状態ID  ：STATE_OVERPULLED_REVERSED_JAM
    - 発生する構造変化：
      ・物理/論理ステータス：自動補正を一切行わず、反対側（右）の結び目がハトメ穴際（R=0.033）に吸い込まれて食い込みロックされ、Verletフード布が HOOD_CRUMPLED（しわ強収縮）へ破綻変形する。
