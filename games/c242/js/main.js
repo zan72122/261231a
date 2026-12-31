@@ -1,11 +1,12 @@
 /**
  * main.js
- * 「えんぴつと けしごむの まるばつ たたかい」Three.js 真の3Dメインエンジン
+ * 「えんぴつと けしごむの まるばつ たたかい」Three.js (r128) 真の3Dメインエンジン
  *
  * - 状態遷移はすべて独立モジュール EnpitsuStateTable (state_table.js) のデータ表参照で駆動
- * - 透視投影カメラ (PerspectiveCamera) がドラッグ筆記位置・道具持ち替え・机ドラッグ軌道に応じて実際に遠近変化
+ * - PMREMGenerator によるプロシージャル室内外 IBL 環境マップ反射 + 放課後の低い西日斜光(仰角28°) + 線形空気遠近フォグ
+ * - 透視投影カメラ (PerspectiveCamera) がドラッグ筆記位置・道具持ち替え・机ドラッグ軌道に応じて遠近変化
  * - タップとドラッグのみの完全非言語操作（文字・数字・記号・看板ゼロ）
- * - 溜まるもの2種類以上：①机上と紙面に積み上がる3D消しカスの山、②左ページに積層保存される生き残り「〇3連」立体断片
+ * - 溜まるもの2種類：①机上と紙面に積み上がる3形状色差付き3D消しカスの山、②左ページに積層保存される生き残り「〇3連」立体断片
  */
 (function () {
   'use strict';
@@ -23,6 +24,7 @@
   window.__verifyInteractiveStates = function () {
     var fsmVerification = ST.verifyInteractiveStates();
     return {
+      ok: !!(fsmVerification && fsmVerification.ok),
       fsmVerification: fsmVerification,
       liveGameReady: !!gameApp,
       activeStageId: gameApp ? gameApp.board.config.stageId : null,
@@ -34,6 +36,74 @@
 
   var gameApp = null;
 
+  /**
+   * プロシージャル室内外 IBL 環境マップ (PMREMGenerator) を構築し scene.environment に設定
+   */
+  function buildClassroomIBL(renderer, scene) {
+    if (typeof THREE.PMREMGenerator !== 'function') return null;
+    var envScene = new THREE.Scene();
+
+    // ① 上空の青空半球ドーム
+    var skyHemisphere = new THREE.Mesh(
+      new THREE.SphereGeometry(32, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.56),
+      new THREE.MeshBasicMaterial({ color: 0x5B8EC8, side: THREE.BackSide })
+    );
+    envScene.add(skyHemisphere);
+
+    // ④ 室内側・床側の暗い木質バウンスドーム（下半球＋室内背面）
+    var floorHemisphere = new THREE.Mesh(
+      new THREE.SphereGeometry(31.5, 24, 12, 0, Math.PI * 2, Math.PI * 0.52, Math.PI * 0.48),
+      new THREE.MeshBasicMaterial({ color: 0x22140B, side: THREE.BackSide })
+    );
+    envScene.add(floorHemisphere);
+
+    var indoorBackWall = new THREE.Mesh(
+      new THREE.PlaneGeometry(42, 22),
+      new THREE.MeshBasicMaterial({ color: 0x332115, side: THREE.DoubleSide })
+    );
+    indoorBackWall.position.set(0, 3.0, 14.0);
+    indoorBackWall.lookAt(0, 1.0, 0);
+    envScene.add(indoorBackWall);
+
+    // ③ 屋外下方の緑地反射面
+    var turfBounce = new THREE.Mesh(
+      new THREE.PlaneGeometry(38, 22),
+      new THREE.MeshBasicMaterial({ color: 0x355428, side: THREE.DoubleSide })
+    );
+    turfBounce.rotation.x = -Math.PI * 0.5;
+    turfBounce.position.set(-2.0, -4.5, -14.0);
+    envScene.add(turfBounce);
+
+    // ② 窓開口の明るい空面パネル ＆ 窓方向 (-8.6, 6.2, -7.8) の高輝度暖色西日パネル
+    var windowSkyColor = new THREE.Color(0x9EC6EE).multiplyScalar(1.35);
+    var windowAperture = new THREE.Mesh(
+      new THREE.PlaneGeometry(20, 8.5),
+      new THREE.MeshBasicMaterial({ color: windowSkyColor, side: THREE.DoubleSide })
+    );
+    windowAperture.position.set(0, 3.2, -13.0);
+    windowAperture.lookAt(0, 0.5, 0);
+    envScene.add(windowAperture);
+
+    var sunPanelColor = new THREE.Color(0xFFF0D2).multiplyScalar(3.2);
+    var sunPanel = new THREE.Mesh(
+      new THREE.PlaneGeometry(6.8, 5.2),
+      new THREE.MeshBasicMaterial({ color: sunPanelColor, side: THREE.DoubleSide })
+    );
+    sunPanel.position.set(-12.9, 9.3, -11.7);
+    sunPanel.lookAt(0, 0, 0);
+    envScene.add(sunPanel);
+
+    var pmremGenerator = new THREE.PMREMGenerator(renderer);
+    if (pmremGenerator.compileEquirectangularShader) {
+      pmremGenerator.compileEquirectangularShader();
+    }
+    var envRT = pmremGenerator.fromScene(envScene, 0.035);
+    scene.environment = envRT.texture;
+    renderer.setRenderTarget(null);
+    pmremGenerator.dispose();
+    return envRT;
+  }
+
   function initGame() {
     var container = document.getElementById('app');
     var canvas = document.getElementById('scene');
@@ -41,7 +111,7 @@
 
     var audio = AU.createAudioEngine();
 
-    // 1. Three.js レンダラ・シーン・フォグ・透視投影カメラ初期化
+    // 1. Three.js レンダラ・シーン・線形空気遠近フォグ・透視投影カメラ初期化
     var renderer = new THREE.WebGLRenderer({
       canvas: canvas,
       antialias: true,
@@ -57,50 +127,54 @@
       renderer.outputEncoding = THREE.sRGBEncoding;
     }
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.98;
+    renderer.toneMappingExposure = 0.90;
 
     var scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0xBD9975, 0.023);
+    // カメラ距離 19.0 以内の机・ノート・文房具・窓枠は濁りゼロ、窓外樹木〜遠景丘陵に空気遠近を付与
+    scene.fog = new THREE.Fog(0xCBBFA8, 19.0, 68.0);
+
+    // シーン構築・マテリアル適用前に IBL 環境マップを生成
+    var envRT = buildClassroomIBL(renderer, scene);
 
     var aspect0 = (container.clientWidth || window.innerWidth) / Math.max(1, (container.clientHeight || window.innerHeight));
     var camera = new THREE.PerspectiveCamera(42, aspect0, 0.1, 130);
 
-    // 2. 光源設計（放課後の教室の斜光 ＋ 空/床バウンス光 ＋ 補助光、白飛ばしなし）
-    var hemiLight = new THREE.HemisphereLight(0x8BB6E8, 0x5B381E, 0.54);
+    // 2. 放課後の斜光ライティングと密着シャドウ設定（明暗幅の大幅拡大・深暗部の確保）
+    var hemiLight = new THREE.HemisphereLight(0x7BA4D6, 0x21130A, 0.26);
     scene.add(hemiLight);
 
-    var sunLight = new THREE.DirectionalLight(0xFFEBD2, 1.32);
-    sunLight.position.set(-5.8, 9.4, -5.6);
+    var sunLight = new THREE.DirectionalLight(0xFFE3B8, 1.58);
+    sunLight.position.set(-8.6, 6.2, -7.8);
     sunLight.castShadow = true;
     sunLight.shadow.mapSize.width = 2048;
     sunLight.shadow.mapSize.height = 2048;
-    sunLight.shadow.camera.near = 1.5;
-    sunLight.shadow.camera.far = 26.0;
-    sunLight.shadow.camera.left = -6.8;
-    sunLight.shadow.camera.right = 6.8;
-    sunLight.shadow.camera.top = 5.8;
-    sunLight.shadow.camera.bottom = -5.8;
-    sunLight.shadow.bias = -0.0005;
+    sunLight.shadow.camera.near = 2.0;
+    sunLight.shadow.camera.far = 25.0;
+    sunLight.shadow.camera.left = -7.2;
+    sunLight.shadow.camera.right = 7.2;
+    sunLight.shadow.camera.top = 5.2;
+    sunLight.shadow.camera.bottom = -5.2;
+    sunLight.shadow.bias = -0.00018;
     if ('normalBias' in sunLight.shadow) {
-      sunLight.shadow.normalBias = 0.018;
+      sunLight.shadow.normalBias = 0.004;
     }
     scene.add(sunLight);
 
-    var fillLight = new THREE.DirectionalLight(0x89A8D6, 0.28);
-    fillLight.position.set(6.2, 4.6, 5.4);
+    var fillLight = new THREE.DirectionalLight(0x6A86B4, 0.10);
+    fillLight.position.set(6.5, 3.8, 5.8);
     scene.add(fillLight);
 
-    // 3. プロシージャルPBRマテリアル生成 ＆ 3D世界構築
+    // 3. プロシージャルPBRマテリアル生成 ＆ 4層3D世界構築
     var matSet = TX.createAllMaterialSets(THREE);
     var mats = matSet.materials;
     var world = SB.buildClassroomWorld(THREE, scene, matSet);
 
-    // 4. 動的透視投影カメラ制御パラメータ（操作によって遠近が実際に変化）
+    // 4. 動的透視投影カメラ制御パラメータ
     var camState = {
-      orbitAzimuth: 0.05,      // 水平回転角 (机ドラッグで変化)
-      orbitElevation: 0.68,    // 仰角 (窓外のグラデーション空・遠景フォグと机上を同時に収める立体パース角)
+      orbitAzimuth: 0.05,
+      orbitElevation: 0.68,
       baseDist: 7.85,
-      leanZoom: 0.0,           // 筆記・消去こすり中の寄り（遠近強調）
+      leanZoom: 0.0,
       focusX: 0.32,
       focusZ: -0.08,
       targetFocusX: 0.32,
@@ -134,7 +208,6 @@
     var endStrikeGroup = new THREE.Group();
     boardLayerGroup.add(endStrikeGroup);
 
-    // ページめくり演出用の3D回転シート
     var flipAnimState = {
       active: false,
       progress: 0,
@@ -187,7 +260,6 @@
       if (!mesh || !mesh.geometry || !mesh.geometry.index) return;
       var total = mesh.geometry.index.count;
       var clamped = Math.max(0, Math.min(1, ratio));
-      // 3の倍数（三角形単位）に揃える
       var triCount = Math.floor((total / 3) * clamped) * 3;
       mesh.geometry.setDrawRange(0, triCount);
       mesh.visible = triCount > 0;
@@ -206,10 +278,8 @@
       var half = GRID_BOUNDS.totalSpan * 0.5;
       var step = GRID_BOUNDS.totalSpan / gs;
 
-      // 手描き黒鉛の縦横グリッド線（湾曲ページに沿う TubeGeometry）
       for (var i = 1; i < gs; i++) {
         var offset = -half + i * step;
-        // 縦線
         var vPts = [];
         var vx = GRID_BOUNDS.centerX + offset;
         for (var s = 0; s <= 12; s++) {
@@ -225,7 +295,6 @@
         vMesh.castShadow = false;
         boardLayerGroup.add(vMesh);
 
-        // 横線
         var hPts = [];
         var hz = GRID_BOUNDS.centerZ + offset;
         for (var hs = 0; hs <= 12; hs++) {
@@ -241,7 +310,6 @@
         boardLayerGroup.add(hMesh);
       }
 
-      // 各マスの〇・×・黒塗り・破綻・空振り傷メッシュを事前生成
       for (var r = 0; r < gs; r++) {
         var rowVis = [];
         for (var c = 0; c < gs; c++) {
@@ -273,7 +341,6 @@
           blkMesh.visible = false;
           cellGroup.add(blkMesh);
 
-          // 摩耗警告の紙凹みリング
           var strainRing = new THREE.Mesh(
             new THREE.RingGeometry(center.step * 0.12, center.step * 0.36, 20),
             mats.contactAORound
@@ -283,12 +350,10 @@
           strainRing.visible = false;
           cellGroup.add(strainRing);
 
-          // 紙破綻クレーター (STATE_FAIL_OVERLOAD_TEAR)
           var tornGroup = SB.createTornPaperRuptureGroup(THREE, mats, center.step * 0.34);
           tornGroup.visible = false;
           cellGroup.add(tornGroup);
 
-          // 消しカス被覆時の空振り引っ掻き線グループ (STATE_FAIL_CRUMB_SLIP_MISS)
           var slipGroup = new THREE.Group();
           cellGroup.add(slipGroup);
 
@@ -328,10 +393,8 @@
         stripGroup.position.set(sx, sy, sz);
         stripGroup.rotation.y = ((idx * 37) % 9 - 4) * 0.018;
 
-        // 断片の接地接触影AO
-        SB.addContactAO(THREE, stripGroup, mats.contactAORect, 2.25, 0.66, -0.006, 0.68);
+        SB.addContactAO(THREE, stripGroup, mats.contactAORect, 2.25, 0.66, -0.006, 0.74);
 
-        // 面取りされたクリーム紙の保存ストリップ
         var paperStrip = new THREE.Mesh(
           SB.createBeveledSlabGeometry(THREE, 2.08, 0.54, 0.032, 0.06, 0.009, 4, 0.8, 0.3),
           mats.notebookPaper
@@ -340,7 +403,6 @@
         paperStrip.receiveShadow = true;
         stripGroup.add(paperStrip);
 
-        // 生き残った3つの大きな手描き「〇」
         for (var k = 0; k < 3; k++) {
           var ox = -0.62 + k * 0.62;
           var oRing = new THREE.Mesh(
@@ -351,7 +413,6 @@
           stripGroup.add(oRing);
         }
 
-        // 3つの〇を貫く勝利の太黒鉛ライン
         var barCurve = new THREE.CatmullRomCurve3([
           new THREE.Vector3(-0.88, 0.036, 0.02),
           new THREE.Vector3(0.0, 0.040, -0.015),
@@ -369,20 +430,34 @@
     }
 
     /**
-     * 蓄積1：盤面上の消しカス被覆 ＋ 机上の「消しカスの山」を InstancedMesh (最大650個) に同期
+     * 蓄積1：盤面上の消しカス被覆 ＋ 机上の「消しカスの山」を3形状の InstancedMesh (合計最大650個) に振り分け同期
      */
     var crumbDummy = new THREE.Object3D();
     function syncCrumbInstancedMesh() {
-      var inst = world.crumbInst;
-      var max = world.maxCrumbs;
-      var ptr = 0;
+      var insts = world.crumbInsts || [world.crumbInst];
+      var caps = world.crumbCaps || [world.maxCrumbs];
+      var ptrs = [0, 0, 0];
+      var totalPlaced = 0;
+      var maxTotal = world.maxCrumbs;
 
-      // (A) 机上の「消しカスの山」 (ノート右脇 x≈4.15, z≈0.95 に円錐状に高く積み上がる)
+      function pushCrumbMatrix(seedKey, mat) {
+        if (totalPlaced >= maxTotal) return;
+        var pref = seedKey % insts.length;
+        for (var attempt = 0; attempt < insts.length; attempt++) {
+          var b = (pref + attempt) % insts.length;
+          if (ptrs[b] < caps[b]) {
+            insts[b].setMatrixAt(ptrs[b]++, mat);
+            totalPlaced++;
+            return;
+          }
+        }
+      }
+
+      // (A) 机上の「消しカスの山」 (ノート右脇 x=4.18, z=0.92 に円錐状に積み上がる)
       var moundVisualCount = Math.min(410, board.deskCrumbMoundCount * 3);
       var moundCenterX = 4.18;
       var moundCenterZ = 0.92;
-      for (var m = 0; m < moundVisualCount && ptr < max; m++) {
-        // 黄金角スパイラル＋層積みで自然な3Dの山を形成
+      for (var m = 0; m < moundVisualCount && totalPlaced < maxTotal; m++) {
         var layer = Math.floor(m / 26);
         var inLayer = m % 26;
         var maxRadius = Math.min(0.92, 0.20 + Math.sqrt(moundVisualCount) * 0.036);
@@ -392,24 +467,26 @@
         var cx = moundCenterX + Math.cos(ang) * rad;
         var cz = moundCenterZ + Math.sin(ang) * rad * 1.18;
         var peakFactor = Math.max(0, 1.0 - normR);
-        var cy = 0.015 + layer * 0.028 + peakFactor * Math.min(0.46, moundVisualCount * 0.0014);
+        var cy = 0.014 + layer * 0.028 + peakFactor * Math.min(0.46, moundVisualCount * 0.0014);
 
         crumbDummy.position.set(cx, cy, cz);
         crumbDummy.rotation.set((m * 1.7) % 3.14, ang, (m * 0.9) % 3.14);
-        var sc = 0.85 + (m % 5) * 0.16;
+        var sc = 0.85 + (m % 5) * 0.15;
         crumbDummy.scale.set(sc, sc, sc);
         crumbDummy.updateMatrix();
-        inst.setMatrixAt(ptr++, crumbDummy.matrix);
+        pushCrumbMatrix(m * 5 + layer, crumbDummy.matrix);
       }
 
-      // 消しカスの山の接地AO影サイズも山の成長に合わせて拡大
       if (moundVisualCount > 0) {
-        var aoScale = Math.min(5.4, 1.2 + Math.sqrt(moundVisualCount) * 0.22);
+        var aoScale = Math.min(5.4, 1.25 + Math.sqrt(moundVisualCount) * 0.22);
+        world.moundAOMesh.position.set(moundCenterX, 0.0045, moundCenterZ);
         world.moundAOMesh.scale.set(aoScale, 1, aoScale * 1.18);
-        world.moundAOMesh.material.opacity = Math.min(0.84, 0.28 + moundVisualCount * 0.003);
+        world.moundAOMesh.material.opacity = Math.min(0.88, 0.34 + moundVisualCount * 0.003);
+      } else {
+        world.moundAOMesh.material.opacity = 0.0;
       }
 
-      // (B) 現役盤面マス上の消しカス（マス目を覆い隠す）
+      // (B) 現役盤面マス上の消しカス
       var gs = board.gridSize;
       for (var r = 0; r < gs; r++) {
         for (var c = 0; c < gs; c++) {
@@ -417,29 +494,28 @@
           if (cell.crumbCover <= 0.01) continue;
           var cv = cellVisuals[r][c];
           var cellCrumbs = Math.min(20, Math.ceil(cell.crumbCover * 15));
-          for (var k = 0; k < cellCrumbs && ptr < max; k++) {
+          for (var k = 0; k < cellCrumbs && totalPlaced < maxTotal; k++) {
             var cAng = k * 2.399 + r * 3.1 + c * 1.7;
             var cRad = Math.sqrt((k + 0.4) / Math.max(1, cellCrumbs)) * cv.center.step * 0.36;
             var px = cv.center.x + Math.cos(cAng) * cRad;
             var pz = cv.center.z + Math.sin(cAng) * cRad;
-            var py = SB.getRightPageSurfaceY(px, pz) + 0.022 + (k % 4) * 0.014 * Math.min(1.2, cell.crumbCover);
+            var py = SB.getRightPageSurfaceY(px, pz) + 0.020 + (k % 4) * 0.013 * Math.min(1.2, cell.crumbCover);
             crumbDummy.position.set(px, py, pz);
             crumbDummy.rotation.set(k * 0.7, cAng * 1.3, k * 0.4);
-            var cSc = 0.92 + (k % 3) * 0.22;
-            crumbDummy.scale.set(cSc, cSc * 1.15, cSc);
+            var cSc = 0.92 + (k % 3) * 0.20;
+            crumbDummy.scale.set(cSc, cSc * 1.12, cSc);
             crumbDummy.updateMatrix();
-            inst.setMatrixAt(ptr++, crumbDummy.matrix);
+            pushCrumbMatrix(r * 13 + c * 7 + k, crumbDummy.matrix);
           }
         }
       }
 
-      inst.count = ptr;
-      inst.instanceMatrix.needsUpdate = true;
+      for (var bi = 0; bi < insts.length; bi++) {
+        insts[bi].count = ptrs[bi];
+        insts[bi].instanceMatrix.needsUpdate = true;
+      }
     }
 
-    /**
-     * 勝利3連ラインまたは相手3連打ち消しラインの生成
-     */
     function buildEndLineStrikeMesh(lineCells, isPlayerWin) {
       clearGroupChildren(endStrikeGroup);
       if (!lineCells || lineCells.length < 2) return;
@@ -472,7 +548,6 @@
       endStrikeGroup.add(bar1);
 
       if (!isPlayerWin) {
-        // 相手3連成立時は平行二重打ち消し線を追加して視覚的に明確に区別
         var nx = -uz * 0.085;
         var nz = ux * 0.085;
         var curve2 = new THREE.CatmullRomCurve3([
@@ -488,9 +563,6 @@
       }
     }
 
-    /**
-     * FSMの盤面・各セル状態を3Dメッシュ構成へ完全同期
-     */
     function syncAllVisualsFromState() {
       var gs = board.gridSize;
       for (var r = 0; r < gs; r++) {
@@ -498,7 +570,6 @@
           var cell = board.cells[r][c];
           var vis = cellVisuals[r][c];
 
-          // 1. 自分の〇
           if (cell.ownMark === 'O_LOCKED' || cell.ownMark === 'O_DRAFT') {
             var oRatio = cell.ownMark === 'O_LOCKED' ? 1.0 : Math.max(0.08, cell.oProgress);
             setTubeProgress(vis.oMesh, oRatio);
@@ -508,7 +579,6 @@
             vis.oMesh.visible = false;
           }
 
-          // 2. 相手の×（2画ストローク）
           if (cell.foeMark === 'X_LOCKED' || cell.foeMark === 'X_DRAFT') {
             var xp = cell.foeMark === 'X_LOCKED' ? 1.0 : Math.max(0.08, cell.xProgress);
             var s1 = Math.min(1.0, xp * 2.0);
@@ -523,7 +593,6 @@
             vis.xMesh2.visible = false;
           }
 
-          // 3. 鉛筆黒塗り壁 (BLACKOUT または塗り潰し途中)
           var isBlackoutUnderlying = (cell.surface === 'BLACKOUT') ||
             (cell.surface === 'CRUMB_COVERED' && cell.underlyingSurface === 'BLACKOUT');
           if (isBlackoutUnderlying || cell.blackoutProgress > 0.02) {
@@ -535,11 +604,9 @@
             vis.blkMesh.visible = false;
           }
 
-          // 4. 過剰こすり摩耗警告と紙面破綻クレーター (STATE_FAIL_OVERLOAD_TEAR)
           vis.strainRing.visible = (cell.surface === 'BLACKOUT' && cell.paperWear > 0.30);
           vis.tornGroup.visible = (cell.surface === 'TORN');
 
-          // 5. 消しカス被覆時の空振り滑り傷メッシュ追加 (STATE_FAIL_CRUMB_SLIP_MISS)
           while (vis.renderedSlipCount < cell.slipScratchCount) {
             var sIdx = vis.renderedSlipCount;
             var ang = sIdx * 1.9 + r + c;
@@ -559,7 +626,6 @@
         }
       }
 
-      // 終了フェーズの3D演出（勝敗・破綻で異なるメッシュ構成とめくり角タブ）
       if (board.phase === 'STATE_GOAL_TRIPLE_O') {
         buildEndLineStrikeMesh(board.winningLine, true);
         world.pageTabGroup.visible = true;
@@ -584,7 +650,7 @@
       syncCrumbInstancedMesh();
     }
 
-    // 6. プレイヤー筆記具＆相手AI筆記具の3D姿勢アニメーション状態
+    // 6. プレイヤー筆記具＆相手AI筆記具の3D姿勢・接地AO同期
     var toolPose = {
       activeX: GRID_BOUNDS.centerX + 0.65,
       activeZ: 0.75,
@@ -615,7 +681,7 @@
 
     var pointerSession = {
       down: false,
-      mode: 'NONE', // 'NOTEBOOK_STROKE' | 'ORBIT_CAMERA' | 'TOOL_OR_TAB'
+      mode: 'NONE',
       startClientX: 0,
       startClientY: 0,
       lastClientX: 0,
@@ -652,7 +718,6 @@
       toolPose.targetZ = wz;
       toolPose.isPressing = true;
 
-      // 筆記座標に応じて透視投影カメラが実際に寄り＆視差移動（遠近変化）
       camState.targetFocusX = 0.45 + (wx - GRID_BOUNDS.centerX) * 0.34;
       camState.targetFocusZ = 0.08 + wz * 0.28;
       camState.targetLeanZoom = 0.92;
@@ -712,7 +777,6 @@
       pointerSession.lastClientY = ev.clientY;
       pointerSession.movedPixels = 0;
 
-      // 1. めくり角タブ判定（段階突破または破綻時）
       if (world.pageTabGroup.visible) {
         var tabHits = raycaster.intersectObjects([world.tabHitMesh, world.pageCurlMesh], true);
         if (tabHits.length > 0) {
@@ -722,7 +786,6 @@
         }
       }
 
-      // 2. 机の上に置かれている筆記具（鉛筆／消しゴム）タップでの持ち替え判定
       var restingTarget = board.selectedTool === 'pencil' ? world.eraserPickHit : world.pencilPickHit;
       var pickHits = raycaster.intersectObject(restingTarget, true);
       if (pickHits.length > 0) {
@@ -732,7 +795,6 @@
         return;
       }
 
-      // 3. 右ページ盤面上のドラッグ筆記／消去判定
       var pageHits = raycaster.intersectObject(world.rightPageMesh, false);
       if (pageHits.length > 0 && board.phase === 'PHASE_ACTIVE_PLAY') {
         var pt = pageHits[0].point;
@@ -740,12 +802,10 @@
         pointerSession.lastWorldX = pt.x;
         pointerSession.lastWorldZ = pt.z;
         pointerSession.tappedCell = worldToGridCell(pt.x, pt.z, board.gridSize);
-        // タップ着地時の初期接地ストローク
         applyPlayerWorldStroke(pt.x, pt.z, 0.14, 0, 0);
         return;
       }
 
-      // 4. 机・背景領域のドラッグは3D透視カメラの視点回転（遠近確認）
       pointerSession.mode = 'ORBIT_CAMERA';
     }
 
@@ -778,7 +838,6 @@
             pointerSession.lastWorldX = hitPt.x;
             pointerSession.lastWorldZ = hitPt.z;
             toolPose.rubPhase += worldDist * 14.0;
-            // こすりストローク距離をそのままFSM入力変数へ渡す
             var scaledDrag = Math.min(0.42, worldDist * 1.38);
             var inv = 1.0 / worldDist;
             applyPlayerWorldStroke(hitPt.x, hitPt.z, scaledDrag, wdx * inv, wdz * inv);
@@ -806,10 +865,9 @@
     window.addEventListener('pointerup', onPointerUp, { passive: false });
     window.addEventListener('pointercancel', onPointerUp, { passive: false });
 
-    // 8. 相手AIリアルタイム更新（順番制なし・制限時間なし）
+    // 8. 相手AIリアルタイム更新
     function updateRivalAI(dt) {
       if (!rivalState.hasStarted || board.phase !== 'PHASE_ACTIVE_PLAY' || flipAnimState.active) {
-        // 待機中はノート上端外に控える
         rivalState.posX += (GRID_BOUNDS.centerX - 0.3 - rivalState.posX) * Math.min(1, dt * 5.0);
         rivalState.posZ += (-2.62 - rivalState.posZ) * Math.min(1, dt * 5.0);
         return;
@@ -844,7 +902,6 @@
         return;
       }
 
-      // 標的マス上でこすり動作を実行
       rivalState.rubTime += dt;
       var rate = intent.tool === 'eraser' ? board.config.aiEraseRate : board.config.aiDrawRate;
       var prevPhase = board.phase;
@@ -874,7 +931,6 @@
         audio.playMarkLock(false);
       }
 
-      // 目的達成またはプレイヤーに妨害されたら次の手を再選択
       var finishedWrite = (intent.tool === 'pencil' && (cellAfter.foeMark === 'X_LOCKED' || cellAfter.surface !== 'CLEAN'));
       var finishedErase = (intent.tool === 'eraser' && cellAfter.ownMark === 'NONE' && cellAfter.surface === 'CLEAN');
       if (!aiRes.accepted || finishedWrite || finishedErase || rivalState.rubTime > 1.85) {
@@ -884,9 +940,23 @@
       }
     }
 
-    // 9. 筆記具メッシュ・接触影AO・水面波紋・カメラのフレーム更新
+    // 9. 筆記具メッシュ・密着接地AO・カーテン微風揺れ・水面波紋・カメラのフレーム更新
     var clock = new THREE.Clock();
     var animFrameId = null;
+    var _aoTip = new THREE.Vector3();
+    var _aoTail = new THREE.Vector3();
+
+    function syncPencilCapsuleAO(pencilObj, capsuleAOMesh) {
+      if (!capsuleAOMesh) return;
+      pencilObj.group.updateMatrixWorld(true);
+      _aoTip.set(0, 0, 0).applyMatrix4(pencilObj.tiltGroup.matrixWorld);
+      _aoTail.set(0, pencilObj.totalLength || 3.0, 0).applyMatrix4(pencilObj.tiltGroup.matrixWorld);
+      var mx = (_aoTip.x + _aoTail.x) * 0.5;
+      var mz = (_aoTip.z + _aoTail.z) * 0.5;
+      var yaw = Math.atan2(_aoTail.x - _aoTip.x, _aoTail.z - _aoTip.z);
+      capsuleAOMesh.position.set(mx, 0.004, mz);
+      capsuleAOMesh.rotation.y = yaw;
+    }
 
     function updateToolTransforms(dt, elapsed) {
       var lerpK = Math.min(1.0, dt * 16.0);
@@ -898,70 +968,95 @@
       }
 
       var surfY = SB.getRightPageSurfaceY(toolPose.activeX, toolPose.activeZ);
-      var hoverLift = toolPose.isPressing ? 0.025 : (0.34 + Math.sin(elapsed * 2.6) * 0.035);
+      var hoverLift = toolPose.isPressing ? 0.024 : (0.34 + Math.sin(elapsed * 2.6) * 0.035);
       if (toolPose.recoilTimer > 0) {
         hoverLift += Math.sin((toolPose.recoilTimer / 0.24) * Math.PI) * 0.36;
       }
       var rubWobble = toolPose.isPressing ? Math.sin(toolPose.rubPhase) * 0.045 : 0;
 
-      // 机の右側に置かれる待機中ツールの位置（常に画面内かつタップしやすい位置）
       var restX = 4.22;
       var restZ = -1.15;
 
       if (board.selectedTool === 'pencil') {
         world.playerPencil.group.position.set(toolPose.activeX + rubWobble, surfY + hoverLift, toolPose.activeZ);
         world.playerPencil.tiltGroup.rotation.set(0.34 + rubWobble * 0.6, 0.15, -0.44);
-        world.playerToolAO.position.set(toolPose.activeX + 0.08, surfY + 0.007, toolPose.activeZ + 0.06);
+        world.playerToolAO.position.set(toolPose.activeX + 0.07, surfY + 0.006, toolPose.activeZ + 0.05);
         var pScale = Math.max(0.45, 1.15 - hoverLift * 1.1);
         world.playerToolAO.scale.set(pScale, 1, pScale);
 
-        // 消しゴムは机上に水平接地
-        world.playerEraser.group.position.set(restX, 0.008, restZ);
-        world.playerEraser.tiltGroup.rotation.set(0, -0.24, 0);
-        world.restingToolAO.position.set(restX, 0.005, restZ + 0.08);
-        world.restingToolAO.rotation.y = -0.24;
+        // 消しゴムは机上に水平密着待機：実中心直下 y=0.004 に 0.78×1.24 の矩形AOを一致
+        var eYaw = Math.PI - 0.36;
+        world.playerEraser.group.position.set(restX, 0.005, restZ);
+        world.playerEraser.tiltGroup.rotation.set(0, eYaw, 0);
+        world.restingToolAO.visible = true;
+        if (world.restingPencilAO) world.restingPencilAO.visible = false;
+        world.restingToolAO.position.set(
+          restX + Math.sin(eYaw) * 0.04,
+          0.004,
+          restZ + Math.cos(eYaw) * 0.04
+        );
+        world.restingToolAO.rotation.y = eYaw;
       } else {
         world.playerEraser.group.position.set(toolPose.activeX + rubWobble, surfY + hoverLift * 0.85, toolPose.activeZ);
         world.playerEraser.tiltGroup.rotation.set(0.42, -0.18 + rubWobble * 0.5, -0.22);
-        world.playerToolAO.position.set(toolPose.activeX + 0.05, surfY + 0.007, toolPose.activeZ + 0.05);
+        world.playerToolAO.position.set(toolPose.activeX + 0.05, surfY + 0.006, toolPose.activeZ + 0.05);
         var eScale = Math.max(0.65, 1.45 - hoverLift * 1.1);
         world.playerToolAO.scale.set(eScale, 1, eScale);
 
-        // 鉛筆は机上に寝かせて接地
-        world.playerPencil.group.position.set(restX + 0.15, 0.145, restZ + 0.85);
-        world.playerPencil.tiltGroup.rotation.set(Math.PI * 0.5, 0.0, 0.12);
-        world.restingToolAO.position.set(restX + 0.05, 0.005, restZ - 0.35);
-        world.restingToolAO.rotation.y = 0.12;
+        // 鉛筆は机上に寝かせて密着待機：軸中心(1.50オフセット)の真下に capsule AO (0.38×3.25) を完全同期
+        world.playerPencil.group.position.set(restX + 0.15, 0.125, restZ + 0.85);
+        world.playerPencil.tiltGroup.rotation.set(-Math.PI * 0.5, 0.0, 0.12);
+        world.restingToolAO.visible = false;
+        if (world.restingPencilAO) {
+          world.restingPencilAO.visible = true;
+          syncPencilCapsuleAO(world.playerPencil, world.restingPencilAO);
+        }
       }
 
-      // 相手AIの筆記具（鉛筆／消しゴムを現在の行動に合わせて持ち替え）
+      // 相手AIの筆記具と待機ツール接地AO同期
       var foeUsingEraser = rivalState.intent && rivalState.intent.tool === 'eraser';
       var foeSurfY = SB.getRightPageSurfaceY(rivalState.posX, rivalState.posZ);
       var foeRubJit = (rivalState.intent && board.phase === 'PHASE_ACTIVE_PLAY')
         ? Math.sin(elapsed * 20.0) * 0.065
         : 0;
-      var foeHover = (rivalState.intent && board.phase === 'PHASE_ACTIVE_PLAY') ? 0.03 : 0.30;
+      var foeHover = (rivalState.intent && board.phase === 'PHASE_ACTIVE_PLAY') ? 0.028 : 0.30;
 
       if (!foeUsingEraser) {
         world.foePencil.group.position.set(rivalState.posX + foeRubJit, foeSurfY + foeHover, rivalState.posZ);
         world.foePencil.tiltGroup.rotation.set(-0.36, -0.2, 0.42);
-        world.foeEraser.group.position.set(1.25, 0.008, -2.85);
-        world.foeEraser.tiltGroup.rotation.set(0, 0.35, 0);
+
+        var feYaw = 0.35;
+        world.foeEraser.group.position.set(1.25, 0.005, -2.85);
+        world.foeEraser.tiltGroup.rotation.set(0, feYaw, 0);
+        if (world.foeRestingToolAO) {
+          world.foeRestingToolAO.visible = true;
+          world.foeRestingToolAO.position.set(
+            1.25 + Math.sin(feYaw) * 0.04,
+            0.004,
+            -2.85 + Math.cos(feYaw) * 0.04
+          );
+          world.foeRestingToolAO.rotation.y = feYaw;
+        }
+        if (world.foeRestingPencilAO) world.foeRestingPencilAO.visible = false;
       } else {
         world.foeEraser.group.position.set(rivalState.posX + foeRubJit, foeSurfY + foeHover, rivalState.posZ);
         world.foeEraser.tiltGroup.rotation.set(-0.38, 0.25, 0.22);
-        world.foePencil.group.position.set(0.45, 0.145, -2.95);
-        world.foePencil.tiltGroup.rotation.set(Math.PI * 0.5, 0, 1.45);
-      }
-      world.foeToolAO.position.set(rivalState.posX, foeSurfY + 0.007, rivalState.posZ);
 
-      // めくり角タブの呼吸アニメーション（文字なしで「ここをめくれる」と視覚誘導）
+        world.foePencil.group.position.set(0.45, 0.125, -2.95);
+        world.foePencil.tiltGroup.rotation.set(Math.PI * 0.5, 0, 1.45);
+        if (world.foeRestingToolAO) world.foeRestingToolAO.visible = false;
+        if (world.foeRestingPencilAO) {
+          world.foeRestingPencilAO.visible = true;
+          syncPencilCapsuleAO(world.foePencil, world.foeRestingPencilAO);
+        }
+      }
+      world.foeToolAO.position.set(rivalState.posX, foeSurfY + 0.006, rivalState.posZ);
+
       if (world.pageTabGroup.visible) {
         var flutter = 1.0 + Math.sin(elapsed * 4.5) * 0.10;
         world.pageTabGroup.scale.set(1.0, flutter, 1.0);
       }
 
-      // ページめくりシートの3D回転アニメーション
       if (flipAnimState.active) {
         flipAnimState.progress += dt * 2.6;
         if (flipAnimState.progress >= 1.0) {
@@ -972,10 +1067,18 @@
         }
       }
 
-      // 筆洗カップ水面のプロシージャル波紋オフセット更新
+      // 窓脇カーテンの控えめな微風揺れ
+      if (world.curtainMesh) {
+        var breeze = Math.sin(elapsed * 1.1) * 0.025 + Math.sin(elapsed * 2.25 + 0.9) * 0.008;
+        world.curtainMesh.rotation.z = 0.010 + breeze * 0.55;
+        world.curtainMesh.rotation.x = breeze * 0.35;
+        world.curtainMesh.scale.z = 1.0 + breeze * 1.6;
+      }
+
+      // ガラス筆洗コップ水面の波紋オフセット更新
       if (matSet.waterMaps && matSet.waterMaps.bumpMap) {
-        matSet.waterMaps.bumpMap.offset.x = Math.sin(elapsed * 0.7) * 0.04;
-        matSet.waterMaps.bumpMap.offset.y = Math.cos(elapsed * 0.55) * 0.04;
+        matSet.waterMaps.bumpMap.offset.x = Math.sin(elapsed * 0.7) * 0.035;
+        matSet.waterMaps.bumpMap.offset.y = Math.cos(elapsed * 0.55) * 0.035;
       }
     }
 
@@ -1028,10 +1131,14 @@
       scene: scene,
       camera: camera,
       renderer: renderer,
+      world: world,
+      camState: camState,
       applyPlayerWorldStroke: applyPlayerWorldStroke,
       triggerSheetFlip: triggerSheetFlip,
+      syncAllVisualsFromState: syncAllVisualsFromState,
       dispose: function () {
         if (animFrameId) cancelAnimationFrame(animFrameId);
+        if (envRT) envRT.dispose();
       }
     };
   }
@@ -1045,46 +1152,26 @@
 
 /*
 ================================================================================
-【3D品質仕様 完了条件5：全マテリアルの素材名と使用マップ対応表】
-（シーン内の全23マテリアルを網羅・単色ベタ塗り主要マテリアルなし）
+【3Dビジュアル全面刷新 マテリアル一覧（室内外異種流用ゼロ・全PBRテクスチャ駆動）】
 
-| No | マテリアルキー       | 素材名・用途                                     | 解像度      | 使用マップ                                    |
-|----|----------------------|--------------------------------------------------|-------------|-----------------------------------------------|
-|  1 | floorStone           | 石・テラゾータイル（教室の床・筆洗陶器・中庭丸石）| 1024×1024   | map, bumpMap, roughnessMap                    |
-|  2 | deskWood             | ウォールナット木目（机天板・旋盤脚・窓台・樹幹） | 1024×1024   | map, bumpMap, roughnessMap                    |
-|  3 | cedarCone            | 杉削り木肌（鉛筆先端円錐木部・予備色鉛筆軸）     | 512×512     | map, bumpMap, roughnessMap                    |
-|  4 | playerPencilBody     | 深緑塗装木軸（自分の六角鉛筆本体）               | 512×512     | map, bumpMap, roughnessMap                    |
-|  5 | foePencilBody        | 茜色塗装木軸（相手の六角鉛筆本体）               | 512×512     | map, bumpMap, roughnessMap                    |
-|  6 | notebookPaper        | 綿パルプ紙繊維・罫線（ノート左右頁・保存〇列断片）| 1024×1024   | map, bumpMap, roughnessMap                    |
-|  7 | brickWall            | レンガ・モルタル壁（教室の窓下腰壁）             | 512×512     | map, bumpMap, roughnessMap                    |
-|  8 | courtyardGrass       | 草・土・樹葉（中庭の地面および樹冠群）           | 512×512     | map, bumpMap, roughnessMap                    |
-|  9 | notebookCoverCloth   | 深青緑織り布クロス（スパイラルノート表紙）       | 512×512     | map, bumpMap, roughnessMap                    |
-| 10 | penPouchCloth        | 藍染め織り布（机上の布製ペンケース）             | 512×512     | map, bumpMap, roughnessMap                    |
-| 11 | playerEraserSleeve   | 青織り紙布クロス（自分の消しゴムスリーブ）       | 512×512     | map, bumpMap, roughnessMap                    |
-| 12 | foeEraserSleeve      | 臙脂織り紙布クロス（相手の消しゴムスリーブ）     | 512×512     | map, bumpMap, roughnessMap                    |
-| 13 | spiralSilverMetal    | 銀ヘアライン金属（ノート綴じ螺旋リング・窓縦桟） | 512×512     | map, bumpMap, roughnessMap, metalnessMap      |
-| 14 | ferruleBrassMetal    | 真鍮ヘアライン金属（鉛筆尾端の波打ち口金金具）   | 512×512     | map, bumpMap, roughnessMap, metalnessMap      |
-| 15 | rinseWater           | 筆洗器の水面（波紋・鏡面反射アニメーション水面） | 512×512     | map, bumpMap, roughnessMap                    |
-| 16 | eraserRubber         | 多孔質加硫ゴム（消しゴム本体・鉛筆尾端ゴム）     | 512×512     | map, bumpMap, roughnessMap                    |
-| 17 | eraserCrumbRubber    | 黒鉛混じり多孔質ゴム（盤面被覆＆消しカスの山）   | 512×512     | map, bumpMap, roughnessMap                    |
-| 18 | playerGraphite       | 結晶黒鉛（自分の鉛筆芯・手描き〇・グリッド罫線） | 512×512     | map, bumpMap, roughnessMap, metalnessMap      |
-| 19 | foeGraphite          | 赤黒鉛（相手の鉛筆芯・手描き×・敗北二重線）     | 512×512     | map, bumpMap, roughnessMap, metalnessMap      |
-| 20 | blackoutGraphite     | 高密度擦り込み黒鉛（鉛筆塗り潰し壁・破綻芯跡）   | 512×512     | map, bumpMap, roughnessMap, metalnessMap      |
-| 21 | skyDome              | 放課後〜夕暮れの空グラデーション（天球ドーム）   | 512×512     | map                                           |
-| 22 | contactAORound       | 円形ソフト減衰アンビエントオクルージョン接触影   | 512×512     | map (alpha falloff)                           |
-| 23 | contactAORect        | 矩形ソフト減衰アンビエントオクルージョン接触影   | 512×512     | map (alpha falloff)                           |
-（※透明レイキャスト判定用の不可視ヒットボリューム MeshBasicMaterial(opacity:0) のみ描画非表示）
-
-================================================================================
-【連鎖と蓄積の仕組み（明示）】
-1. 蓄積（2種類）：
-   - 蓄積A「消しカスの山」：消しゴムで×や黒塗りを消すたびに物理3D消しカスが排出され、掃き出し操作やシート更新を経てノート右脇の机上に立体的な山（InstancedMesh 最大650個）として永続的に高く積み上がる。
-   - 蓄積B「消されずに残った〇の3連の列」：段階突破のたびに、3つ並んだ立体手描き〇と一筆貫通線が刻まれたクリーム紙断片がノート左ページ上に永続的に積層保存される。
-2. 連鎖（2段階以上の状態伝播ルール 2系統）：
-   - 連鎖系統1（消去→隣マス被覆発火→鉛筆空振り／山積み）：
-     要素A（対象マスの消しゴム消去）が消しカスを排出 → 要素B（隣接マスの被覆変数 crumbCover）が閾値 0.55 以上に達して surface='CRUMB_COVERED' へ条件発火 → 要素C（そのマスへの鉛筆入力）が STATE_FAIL_CRUMB_SLIP_MISS（空振り引っ掻き傷＋弾かれ反動）へ遷移し、消しゴム掃き出しを実行すると要素C2（机上の消しカスの山）の高さが増加する。
-   - 連鎖系統2（〇定着→3連ライン検出発火→保存ストリップ積層＆次段階シート展開）：
-     要素A（個別マスの oProgress >= 1.0 による O_LOCKED 遷移） → 要素B（盤面3連ライン検出器 detectAlignedTriple）が発火して相手AI停止＆貫通太線メッシュを生成 → 要素C（左ページの保存〇列アーカイブ積層＋右下めくり角タブ隆起→次段階盤面 3×3 → 4×4高速 → 4×4消しカス過密 への展開）を駆動する。
+1. floorStone            : 室内床専用テラゾー石タイル (1024×1024, map/bumpMap/roughnessMap)
+2. deskWoodPlanks[0..2]  : 学校机無垢板3種・カセドラル年輪＋導管孔＋小節 (1024×1024, 半艶ニス roughness:0.44)
+3. notebookPaper         : 上質アイボリー紙面・繊維±19・20本青灰罫線＋赤茶二重線 (1024×1024, roughness:0.92)
+4. notebookPageEdge      : 紙束側面積層72層断面ストライプ (512×512, roughness:0.94)
+5. playerPencilBody      : エメラルド濃緑多層ラッカー塗装＋金箔アイボリー帯＋白下塗り層 (512×512, roughness:0.19)
+6. playerCrownIvory      : 自機鉛筆尾端の封蝋ディップ塗装アイボリー冠 (512×512)
+7. foePencilBody         : 茜バーミリオン多層ラッカー塗装＋黒銀装飾帯＋白下塗り層 (512×512, roughness:0.19)
+8. cedarCone             : インセンスシダー削り杉木肌＋刃擦過筋 (512×512, roughness:0.86)
+9. playerGraphite / foeGraphite / blackoutGraphite : 半金属サテン黒鉛芯・筆跡 (512×512, roughness:0.22~0.28, metalness:0.46~0.58)
+10. eraserRubber / eraserCrumbRubber / pinkCapRubber : サブサーフェス透過emissiveMap付き消しゴム＆尾端ゴム (512×512)
+11. playerEraserSleeve / foeEraserSleeve : 文字なし3色平行ストライプ意匠コート厚紙スリーブ (512×512, roughness:0.42)
+12. rinseGlassCup / rinseWater / windowGlass : 肉厚透明ガラス筆洗・青緑水彩水面・拭き筋入り学校窓ガラス (512×512)
+13. ceramicPot           : カルシウム風化ムラ付き素焼きテラコッタ植木鉢 (512×512)
+14. rulerWood            : 文字なし目盛り刻み線入り木製ミニ定規 (512×128)
+15. brickWall / plasterWall / curtainFabric / penPouchCloth / pouchLiningCloth : 室内建築・カーテン・中空ポーチ内外布 (512×512)
+16. courtyardGrass / walkwayBrick / treeBark / foliageLeaf / gardenRock : 屋外専用中庭5素材 (各512×512)
+17. skyDome              : 立体層積雲(#FFE6C2/#5E6882)と西日ハローのある放課後の空 (1024×512)
+18. contactAORound / contactAORect / contactAOCapsule : 輪郭密着2段減衰接触影AO (round/rect/capsule)
 
 ================================================================================
 【インタラクティブ実装の完了条件4：3つの具体的入力値・発火条件式・到達状態ID・構造変化の対応関係】
