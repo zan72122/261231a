@@ -2,10 +2,10 @@
  * main.js
  * 『つり革で けんすい』（tsurikawa_kensui_3d） Three.js (r128) リアルタイム3D本体
  * - 遊びの核（注意伝播モデル AttentionSystemModule による視線・注意蓄積・近隣伝播）と操作体系・状態機械を完全維持
- * - PMREM環境マップ（IBL）＋建築遮光シャドウ＋素材別 MeshPhysicalMaterial / Sobel normalMap 応答
- * - 解剖学的造形＆完全個別デザインの乗客6名・巡回車掌1名・主人公
- * - 画面中央を遮らない極細輪郭チャンスハイライト＋8方位リスクアーク＋3Dピッチ連動視線フラスタム
- * - 車窓外の掘り込み河道・2層波水面・トラス架線柱・非球体3樹種多房樹木・対岸集落・鉄橋・2層遠山パララックス
+ * - PMREM環境マップ（IBL）＋車窓外の架線柱・左岸近景樹木による「動く木漏れ日・遮光シャドウ」＋車内マテリアル fog:false 分離
+ * - 長尺塩ビ床シートのクリアコート応答・起毛モケットのフレネルベルベット艶・セルロイド樹脂輪・異方性毛束・多層虹彩瞳
+ * - 2段首リグのクォータニオン視線同期・立位乗客の実在背景つり革リングIKグリップ・呼吸＆車体揺れ0.16秒遅延の慣性身体追従
+ * - 左右個別靴底接地AOパッド追従＋座面・背もたれ・荷物棚接触AOによる徹底した接地感
  */
 (function () {
   'use strict';
@@ -25,20 +25,60 @@
   }
 
   // ============================================================================
-  // 全マテリアル一括生成（素材ごとの光の返り方：金属環境反射・クリアコート木枠/樹脂/革・マット起毛布地・反射ガラス・水面を徹底分離）
+  // 全マテリアル一括生成（素材別物理応答・専用PBRテクスチャ・車内 fog:false 分離）
   // ============================================================================
   function createMaterialRegistry(THREE, TEX) {
     var V2 = THREE.Vector2;
+
+    // 起毛モケット座席：斜め視線フレネル起毛リム艶 (1 - N·V)^3 * 0.14 を付与した MeshPhysicalMaterial
+    var seatMoquetteMat = new THREE.MeshPhysicalMaterial({
+      map: TEX.seatMoquetteCrimson.map,
+      normalMap: TEX.seatMoquetteCrimson.normalMap,
+      normalScale: new V2(1.35, 1.35),
+      roughnessMap: TEX.seatMoquetteCrimson.roughnessMap,
+      roughness: 0.90,
+      metalness: 0.0,
+      clearcoat: 0.08,
+      clearcoatRoughness: 0.78,
+      envMapIntensity: 0.34,
+      fog: false
+    });
+    seatMoquetteMat.onBeforeCompile = function (shader) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <tonemapping_fragment>',
+        'float moqNdotV = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);\n' +
+        'float moqRim = pow(1.0 - moqNdotV, 3.0) * 0.14;\n' +
+        'gl_FragColor.rgb += vec3(0.86, 0.24, 0.32) * moqRim;\n' +
+        '#include <tonemapping_fragment>'
+      );
+    };
+
+    var irisMat = new THREE.MeshPhysicalMaterial({
+      map: TEX.eyeIrisDetail.map,
+      normalMap: TEX.eyeIrisDetail.normalMap,
+      normalScale: new V2(0.22, 0.22),
+      roughnessMap: TEX.eyeIrisDetail.roughnessMap,
+      roughness: 0.18,
+      metalness: 0.02,
+      clearcoat: 0.96,
+      clearcoatRoughness: 0.05,
+      envMapIntensity: 1.35,
+      fog: false
+    });
+
     return {
-      // --- 車内建築・構造マテリアル ---
-      floorLinoleum: new THREE.MeshStandardMaterial({
+      // --- 車内建築・構造マテリアル（すべて fog: false で遠景フォグによる黒浮きを完全遮断） ---
+      floorLinoleum: new THREE.MeshPhysicalMaterial({
         map: TEX.floorLinoleum.map,
         normalMap: TEX.floorLinoleum.normalMap,
-        normalScale: new V2(1.20, 1.20),
+        normalScale: new V2(0.24, 0.24),
         roughnessMap: TEX.floorLinoleum.roughnessMap,
-        roughness: 0.92,
-        metalness: 0.04,
-        envMapIntensity: 0.95
+        roughness: 0.64,
+        metalness: 0.02,
+        clearcoat: 0.16,
+        clearcoatRoughness: 0.46,
+        envMapIntensity: 0.68,
+        fog: false
       }),
       woodWalnutTrimH: new THREE.MeshPhysicalMaterial({
         map: TEX.woodWalnutTrimH.map,
@@ -49,7 +89,8 @@
         metalness: 0.04,
         clearcoat: 0.68,
         clearcoatRoughness: 0.20,
-        envMapIntensity: 0.85
+        envMapIntensity: 0.85,
+        fog: false
       }),
       woodWalnutTrimV: new THREE.MeshPhysicalMaterial({
         map: TEX.woodWalnutTrimV.map,
@@ -60,7 +101,8 @@
         metalness: 0.04,
         clearcoat: 0.68,
         clearcoatRoughness: 0.20,
-        envMapIntensity: 0.85
+        envMapIntensity: 0.85,
+        fog: false
       }),
       woodWalnut: new THREE.MeshPhysicalMaterial({
         map: TEX.woodWalnut.map,
@@ -71,16 +113,18 @@
         metalness: 0.04,
         clearcoat: 0.68,
         clearcoatRoughness: 0.20,
-        envMapIntensity: 0.85
+        envMapIntensity: 0.85,
+        fog: false
       }),
       wallWainscotPanel: new THREE.MeshStandardMaterial({
         map: TEX.wallWainscotPanel.map,
         normalMap: TEX.wallWainscotPanel.normalMap,
-        normalScale: new V2(0.55, 0.55),
+        normalScale: new V2(0.48, 0.48),
         roughnessMap: TEX.wallWainscotPanel.roughnessMap,
         roughness: 0.74,
         metalness: 0.06,
-        envMapIntensity: 0.52
+        envMapIntensity: 0.52,
+        fog: false
       }),
       ceilingEnamel: new THREE.MeshStandardMaterial({
         map: TEX.ceilingEnamel.map,
@@ -90,23 +134,26 @@
         roughness: 0.66,
         metalness: 0.05,
         envMapIntensity: 0.48,
-        shadowSide: THREE.DoubleSide
+        shadowSide: THREE.DoubleSide,
+        fog: false
       }),
       ceilingLampAcrylic: new THREE.MeshStandardMaterial({
         color: 0xfff5e4,
         emissive: 0xffead0,
-        emissiveIntensity: 0.80,
+        emissiveIntensity: 0.82,
         roughness: 0.32,
-        metalness: 0.02
+        metalness: 0.02,
+        fog: false
       }),
       metalPerforatedDark: new THREE.MeshStandardMaterial({
         map: TEX.metalPerforatedDark.map,
         normalMap: TEX.metalPerforatedDark.normalMap,
         normalScale: new V2(1.25, 1.25),
         roughnessMap: TEX.metalPerforatedDark.roughnessMap,
-        roughness: 0.78,
-        metalness: 0.46,
-        envMapIntensity: 0.32
+        roughness: 0.80,
+        metalness: 0.44,
+        envMapIntensity: 0.28,
+        fog: false
       }),
       metalStainless: new THREE.MeshStandardMaterial({
         map: TEX.metalStainless.map,
@@ -115,7 +162,8 @@
         roughnessMap: TEX.metalStainless.roughnessMap,
         roughness: 0.22,
         metalness: 0.90,
-        envMapIntensity: 1.30
+        envMapIntensity: 1.30,
+        fog: false
       }),
       metalBrass: new THREE.MeshStandardMaterial({
         map: TEX.metalBrass.map,
@@ -124,7 +172,8 @@
         roughnessMap: TEX.metalBrass.roughnessMap,
         roughness: 0.26,
         metalness: 0.88,
-        envMapIntensity: 1.25
+        envMapIntensity: 1.25,
+        fog: false
       }),
       castAluminum: new THREE.MeshStandardMaterial({
         map: TEX.metalStainless.map,
@@ -133,27 +182,38 @@
         color: 0xc2cad4,
         roughness: 0.36,
         metalness: 0.78,
-        envMapIntensity: 1.10
+        envMapIntensity: 1.10,
+        fog: false
       }),
       castIronDark: new THREE.MeshStandardMaterial({
-        color: 0x1b1f24,
+        color: 0x16191e,
         normalMap: TEX.metalStainless.normalMap,
         normalScale: new V2(0.40, 0.40),
-        roughness: 0.72,
+        roughness: 0.74,
         metalness: 0.45,
-        envMapIntensity: 0.42
+        envMapIntensity: 0.38,
+        fog: false
       }),
       rubberGasket: new THREE.MeshStandardMaterial({
-        color: 0x1b1d20,
+        color: 0x141518,
         roughness: 0.92,
         metalness: 0.02,
-        envMapIntensity: 0.20
+        envMapIntensity: 0.16,
+        fog: false
       }),
       rubberDark: new THREE.MeshStandardMaterial({
-        color: 0x1c1a19,
+        color: 0x181616,
         roughness: 0.86,
         metalness: 0.03,
-        envMapIntensity: 0.25
+        envMapIntensity: 0.22,
+        fog: false
+      }),
+      cuffInnerDark: new THREE.MeshStandardMaterial({
+        color: 0x161418,
+        roughness: 0.96,
+        metalness: 0.0,
+        envMapIntensity: 0.10,
+        fog: false
       }),
       rollBlindFabric: new THREE.MeshStandardMaterial({
         map: TEX.fabricCrispCotton.map,
@@ -164,56 +224,52 @@
         emissiveIntensity: 0.16,
         roughness: 0.88,
         metalness: 0.0,
-        envMapIntensity: 0.28
+        envMapIntensity: 0.28,
+        fog: false
       }),
-      seatMoquetteCrimson: new THREE.MeshStandardMaterial({
-        map: TEX.seatMoquetteCrimson.map,
-        normalMap: TEX.seatMoquetteCrimson.normalMap,
-        normalScale: new V2(1.40, 1.40),
-        roughnessMap: TEX.seatMoquetteCrimson.roughnessMap,
-        roughness: 0.92,
-        metalness: 0.0,
-        envMapIntensity: 0.30
-      }),
+      seatMoquetteCrimson: seatMoquetteMat,
       windowGlass: new THREE.MeshPhysicalMaterial({
-        color: 0xe6f4ff,
+        color: 0xf2f8ff,
         transparent: true,
-        opacity: 0.16,
-        roughness: 0.05,
-        metalness: 0.10,
+        opacity: 0.085,
+        roughness: 0.04,
+        metalness: 0.08,
         clearcoat: 1.0,
         clearcoatRoughness: 0.04,
-        reflectivity: 0.92,
-        envMapIntensity: 1.45,
-        depthWrite: false
+        reflectivity: 0.88,
+        envMapIntensity: 1.15,
+        depthWrite: false,
+        fog: false
       }),
 
-      // --- つり革・革製品・靴マテリアル ---
+      // --- つり革（専用セルロイド樹脂テクスチャ）・革製品・靴マテリアル ---
       strapRingIvory: new THREE.MeshPhysicalMaterial({
-        map: TEX.fabricCrispCotton.map,
-        roughnessMap: TEX.metalStainless.roughnessMap,
+        map: TEX.celluloidStrapRing.map,
+        normalMap: TEX.celluloidStrapRing.normalMap,
+        normalScale: new V2(0.16, 0.16),
+        roughnessMap: TEX.celluloidStrapRing.roughnessMap,
         color: 0xf0e3c8,
-        normalMap: TEX.wallWainscotPanel.normalMap,
-        normalScale: new V2(0.10, 0.10),
-        roughness: 0.24,
+        roughness: 0.22,
         metalness: 0.02,
-        clearcoat: 0.82,
-        clearcoatRoughness: 0.14,
-        envMapIntensity: 0.95
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.12,
+        envMapIntensity: 0.98,
+        fog: false
       }),
       heroStrapRing: new THREE.MeshPhysicalMaterial({
-        map: TEX.fabricCrispCotton.map,
-        roughnessMap: TEX.metalStainless.roughnessMap,
+        map: TEX.celluloidStrapRing.map,
+        normalMap: TEX.celluloidStrapRing.normalMap,
+        normalScale: new V2(0.16, 0.16),
+        roughnessMap: TEX.celluloidStrapRing.roughnessMap,
         color: 0xf7ebd2,
         emissive: 0xd4881c,
         emissiveIntensity: 0.04,
-        normalMap: TEX.wallWainscotPanel.normalMap,
-        normalScale: new V2(0.10, 0.10),
-        roughness: 0.24,
+        roughness: 0.22,
         metalness: 0.02,
-        clearcoat: 0.82,
-        clearcoatRoughness: 0.14,
-        envMapIntensity: 1.05
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.12,
+        envMapIntensity: 1.08,
+        fog: false
       }),
       leatherStrap: new THREE.MeshPhysicalMaterial({
         map: TEX.leatherStrap.map,
@@ -224,7 +280,8 @@
         metalness: 0.03,
         clearcoat: 0.22,
         clearcoatRoughness: 0.36,
-        envMapIntensity: 0.65
+        envMapIntensity: 0.65,
+        fog: false
       }),
       leatherDarkShoe: new THREE.MeshPhysicalMaterial({
         map: TEX.leatherStrap.map,
@@ -236,22 +293,24 @@
         metalness: 0.04,
         clearcoat: 0.45,
         clearcoatRoughness: 0.22,
-        envMapIntensity: 0.80
+        envMapIntensity: 0.80,
+        fog: false
       }),
       leatherBlackShoe: new THREE.MeshPhysicalMaterial({
         map: TEX.leatherStrap.map,
         roughnessMap: TEX.leatherStrap.roughnessMap,
         normalMap: TEX.leatherStrap.normalMap,
         normalScale: new V2(0.55, 0.55),
-        color: 0x282a30,
+        color: 0x26282e,
         roughness: 0.32,
         metalness: 0.05,
         clearcoat: 0.50,
         clearcoatRoughness: 0.20,
-        envMapIntensity: 0.85
+        envMapIntensity: 0.85,
+        fog: false
       }),
 
-      // --- 人物衣服（4種の異なる布地織り目 × マット非金属応答） ---
+      // --- 人物衣服（4種の布地織り目 × fog: false） ---
       protagonistShirt: new THREE.MeshStandardMaterial({
         map: TEX.fabricCrispCotton.map,
         normalMap: TEX.fabricCrispCotton.normalMap,
@@ -260,7 +319,8 @@
         color: 0xf6f2e8,
         roughness: 0.86,
         metalness: 0.0,
-        envMapIntensity: 0.32
+        envMapIntensity: 0.32,
+        fog: false
       }),
       protagonistVest: new THREE.MeshStandardMaterial({
         map: TEX.fabricCableKnit.map,
@@ -270,7 +330,8 @@
         color: 0x2b4570,
         roughness: 0.90,
         metalness: 0.0,
-        envMapIntensity: 0.30
+        envMapIntensity: 0.30,
+        fog: false
       }),
       protagonistTrousers: new THREE.MeshStandardMaterial({
         map: TEX.fabricDenimTwill.map,
@@ -280,7 +341,8 @@
         color: 0x2b3546,
         roughness: 0.88,
         metalness: 0.0,
-        envMapIntensity: 0.30
+        envMapIntensity: 0.30,
+        fog: false
       }),
       coatTealCotton: new THREE.MeshStandardMaterial({
         map: TEX.fabricCrispCotton.map,
@@ -290,7 +352,8 @@
         color: 0x2d7378,
         roughness: 0.87,
         metalness: 0.0,
-        envMapIntensity: 0.32
+        envMapIntensity: 0.32,
+        fog: false
       }),
       slacksCharcoalTwill: new THREE.MeshStandardMaterial({
         map: TEX.fabricDenimTwill.map,
@@ -300,7 +363,8 @@
         color: 0x333840,
         roughness: 0.88,
         metalness: 0.0,
-        envMapIntensity: 0.30
+        envMapIntensity: 0.30,
+        fog: false
       }),
       tweedCapBrown: new THREE.MeshStandardMaterial({
         map: TEX.fabricHerringbone.map,
@@ -310,7 +374,8 @@
         color: 0x725943,
         roughness: 0.92,
         metalness: 0.0,
-        envMapIntensity: 0.28
+        envMapIntensity: 0.28,
+        fog: false
       }),
       cardiganOchreKnit: new THREE.MeshStandardMaterial({
         map: TEX.fabricCableKnit.map,
@@ -320,7 +385,8 @@
         color: 0xc58136,
         roughness: 0.93,
         metalness: 0.0,
-        envMapIntensity: 0.30
+        envMapIntensity: 0.30,
+        fog: false
       }),
       corduroyBrownTwill: new THREE.MeshStandardMaterial({
         map: TEX.fabricDenimTwill.map,
@@ -330,7 +396,8 @@
         color: 0x5c3e28,
         roughness: 0.91,
         metalness: 0.0,
-        envMapIntensity: 0.28
+        envMapIntensity: 0.28,
+        fog: false
       }),
       blazerPlumCotton: new THREE.MeshStandardMaterial({
         map: TEX.fabricCrispCotton.map,
@@ -340,7 +407,8 @@
         color: 0x7d3f60,
         roughness: 0.87,
         metalness: 0.0,
-        envMapIntensity: 0.32
+        envMapIntensity: 0.32,
+        fog: false
       }),
       skirtNavyPleated: new THREE.MeshStandardMaterial({
         map: TEX.fabricDenimTwill.map,
@@ -350,13 +418,15 @@
         color: 0x232e47,
         roughness: 0.89,
         metalness: 0.0,
-        envMapIntensity: 0.30
+        envMapIntensity: 0.30,
+        fog: false
       }),
       tightsDark: new THREE.MeshStandardMaterial({
-        color: 0x252228,
+        color: 0x221f26,
         roughness: 0.78,
         metalness: 0.0,
-        envMapIntensity: 0.28
+        envMapIntensity: 0.26,
+        fog: false
       }),
       parkaOliveCotton: new THREE.MeshStandardMaterial({
         map: TEX.fabricCrispCotton.map,
@@ -366,7 +436,8 @@
         color: 0x567042,
         roughness: 0.88,
         metalness: 0.0,
-        envMapIntensity: 0.32
+        envMapIntensity: 0.32,
+        fog: false
       }),
       denimIndigoTwill: new THREE.MeshStandardMaterial({
         map: TEX.fabricDenimTwill.map,
@@ -376,7 +447,8 @@
         color: 0x2b4366,
         roughness: 0.90,
         metalness: 0.0,
-        envMapIntensity: 0.30
+        envMapIntensity: 0.30,
+        fog: false
       }),
       sneakerUpperNavy: new THREE.MeshStandardMaterial({
         map: TEX.fabricDenimTwill.map,
@@ -385,13 +457,15 @@
         color: 0x2c3b54,
         roughness: 0.86,
         metalness: 0.0,
-        envMapIntensity: 0.30
+        envMapIntensity: 0.30,
+        fog: false
       }),
       sneakerSoleWhite: new THREE.MeshStandardMaterial({
         color: 0xece8de,
         roughness: 0.72,
         metalness: 0.02,
-        envMapIntensity: 0.35
+        envMapIntensity: 0.35,
+        fog: false
       }),
       backpackCanvas: new THREE.MeshStandardMaterial({
         map: TEX.fabricHerringbone.map,
@@ -401,7 +475,8 @@
         color: 0x998467,
         roughness: 0.91,
         metalness: 0.0,
-        envMapIntensity: 0.30
+        envMapIntensity: 0.30,
+        fog: false
       }),
       coatForestHerringbone: new THREE.MeshStandardMaterial({
         map: TEX.fabricHerringbone.map,
@@ -411,7 +486,8 @@
         color: 0x315744,
         roughness: 0.91,
         metalness: 0.0,
-        envMapIntensity: 0.30
+        envMapIntensity: 0.30,
+        fog: false
       }),
       mufflerMustardKnit: new THREE.MeshStandardMaterial({
         map: TEX.fabricCableKnit.map,
@@ -421,7 +497,8 @@
         color: 0xd4a23a,
         roughness: 0.93,
         metalness: 0.0,
-        envMapIntensity: 0.30
+        envMapIntensity: 0.30,
+        fog: false
       }),
       skirtBrownLong: new THREE.MeshStandardMaterial({
         map: TEX.fabricCrispCotton.map,
@@ -430,7 +507,8 @@
         color: 0x4b362b,
         roughness: 0.90,
         metalness: 0.0,
-        envMapIntensity: 0.28
+        envMapIntensity: 0.28,
+        fog: false
       }),
       suitCharcoalHerringbone: new THREE.MeshStandardMaterial({
         map: TEX.fabricHerringbone.map,
@@ -440,7 +518,8 @@
         color: 0x3a3f48,
         roughness: 0.88,
         metalness: 0.0,
-        envMapIntensity: 0.32
+        envMapIntensity: 0.32,
+        fog: false
       }),
       tieBurgundy: new THREE.MeshStandardMaterial({
         map: TEX.fabricCrispCotton.map,
@@ -449,7 +528,8 @@
         color: 0x8e2432,
         roughness: 0.72,
         metalness: 0.02,
-        envMapIntensity: 0.40
+        envMapIntensity: 0.40,
+        fog: false
       }),
       conductorUniform: new THREE.MeshStandardMaterial({
         map: TEX.fabricNavyUniform.map,
@@ -459,7 +539,8 @@
         color: 0x849cd0,
         roughness: 0.86,
         metalness: 0.0,
-        envMapIntensity: 0.34
+        envMapIntensity: 0.34,
+        fog: false
       }),
       gloveWhiteCloth: new THREE.MeshStandardMaterial({
         map: TEX.fabricCrispCotton.map,
@@ -468,119 +549,137 @@
         color: 0xf2f0ea,
         roughness: 0.84,
         metalness: 0.0,
-        envMapIntensity: 0.35
+        envMapIntensity: 0.35,
+        fog: false
       }),
       bookPageCream: new THREE.MeshStandardMaterial({
         color: 0xf3ead8,
         roughness: 0.88,
-        metalness: 0.0
+        metalness: 0.0,
+        fog: false
       }),
 
-      // --- 肌3種・髪3種・クリアコート瞳・眼鏡レンズ ---
+      // --- 肌3種（部位別血色・ラフネス差）・専用異方性毛束3種・多層虹彩瞳 ---
       skinFair: new THREE.MeshStandardMaterial({
         map: TEX.skinFair.map,
         normalMap: TEX.skinFair.normalMap,
-        normalScale: new V2(0.28, 0.28),
+        normalScale: new V2(0.24, 0.24),
         roughnessMap: TEX.skinFair.roughnessMap,
-        roughness: 0.62,
+        roughness: 0.88,
         metalness: 0.01,
-        envMapIntensity: 0.42
+        envMapIntensity: 0.44,
+        fog: false
       }),
       skinWarm: new THREE.MeshStandardMaterial({
         map: TEX.skinWarm.map,
         normalMap: TEX.skinWarm.normalMap,
-        normalScale: new V2(0.28, 0.28),
+        normalScale: new V2(0.24, 0.24),
         roughnessMap: TEX.skinWarm.roughnessMap,
-        roughness: 0.62,
+        roughness: 0.88,
         metalness: 0.01,
-        envMapIntensity: 0.42
+        envMapIntensity: 0.44,
+        fog: false
       }),
       skinTan: new THREE.MeshStandardMaterial({
         map: TEX.skinTan.map,
         normalMap: TEX.skinTan.normalMap,
-        normalScale: new V2(0.28, 0.28),
+        normalScale: new V2(0.24, 0.24),
         roughnessMap: TEX.skinTan.roughnessMap,
-        roughness: 0.62,
+        roughness: 0.88,
         metalness: 0.01,
-        envMapIntensity: 0.42
+        envMapIntensity: 0.44,
+        fog: false
       }),
       hairDark: new THREE.MeshStandardMaterial({
-        normalMap: TEX.woodWalnut.normalMap,
-        normalScale: new V2(0.45, 0.45),
-        color: 0x241d1b,
-        roughness: 0.68,
-        metalness: 0.04,
-        envMapIntensity: 0.45
+        map: TEX.hairStrandFlow.map,
+        normalMap: TEX.hairStrandFlow.normalMap,
+        normalScale: new V2(0.55, 0.55),
+        roughnessMap: TEX.hairStrandFlow.roughnessMap,
+        color: 0x2a211e,
+        roughness: 0.56,
+        metalness: 0.03,
+        envMapIntensity: 0.48,
+        fog: false
       }),
       hairChestnut: new THREE.MeshStandardMaterial({
-        normalMap: TEX.woodWalnut.normalMap,
-        normalScale: new V2(0.45, 0.45),
-        color: 0x5c3622,
-        roughness: 0.66,
-        metalness: 0.04,
-        envMapIntensity: 0.45
+        map: TEX.hairStrandFlow.map,
+        normalMap: TEX.hairStrandFlow.normalMap,
+        normalScale: new V2(0.55, 0.55),
+        roughnessMap: TEX.hairStrandFlow.roughnessMap,
+        color: 0x663c26,
+        roughness: 0.56,
+        metalness: 0.03,
+        envMapIntensity: 0.48,
+        fog: false
       }),
       hairSilver: new THREE.MeshStandardMaterial({
-        normalMap: TEX.woodWalnut.normalMap,
-        normalScale: new V2(0.45, 0.45),
-        color: 0x9ba2aa,
-        roughness: 0.64,
-        metalness: 0.05,
-        envMapIntensity: 0.50
+        map: TEX.hairStrandFlow.map,
+        normalMap: TEX.hairStrandFlow.normalMap,
+        normalScale: new V2(0.55, 0.55),
+        roughnessMap: TEX.hairStrandFlow.roughnessMap,
+        color: 0xa6aeb8,
+        roughness: 0.56,
+        metalness: 0.04,
+        envMapIntensity: 0.52,
+        fog: false
       }),
       eyeSclera: new THREE.MeshPhysicalMaterial({
-        map: TEX.fabricCrispCotton.map,
-        normalMap: TEX.skinFair.normalMap,
-        normalScale: new V2(0.02, 0.02),
-        roughnessMap: TEX.metalStainless.roughnessMap,
-        color: 0xfcfaf5,
-        roughness: 0.22,
+        color: 0xfbf9f4,
+        roughness: 0.18,
         metalness: 0.0,
         clearcoat: 0.90,
-        clearcoatRoughness: 0.08,
-        envMapIntensity: 0.95
+        clearcoatRoughness: 0.07,
+        envMapIntensity: 0.95,
+        fog: false
       }),
-      eyePupil: new THREE.MeshPhysicalMaterial({
-        map: TEX.fabricCrispCotton.map,
-        normalMap: TEX.skinFair.normalMap,
-        normalScale: new V2(0.02, 0.02),
-        roughnessMap: TEX.metalStainless.roughnessMap,
-        color: 0x1a1618,
-        roughness: 0.16,
-        metalness: 0.02,
-        clearcoat: 0.90,
-        clearcoatRoughness: 0.08,
-        envMapIntensity: 1.15
+      eyeIris: irisMat,
+      eyePupil: irisMat,
+      corneaLens: new THREE.MeshPhysicalMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.12,
+        roughness: 0.03,
+        metalness: 0.04,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.03,
+        reflectivity: 0.94,
+        envMapIntensity: 1.55,
+        depthWrite: false,
+        fog: false
       }),
       eyeCatchlight: new THREE.MeshBasicMaterial({
-        color: 0xffffff
+        color: 0xffffff,
+        fog: false
       }),
       mouthInner: new THREE.MeshStandardMaterial({
         color: 0x3b2224,
         roughness: 0.72,
-        metalness: 0.0
+        metalness: 0.0,
+        fog: false
       }),
       cheekBlush: new THREE.MeshStandardMaterial({
         color: 0xe8646c,
         emissive: 0x802028,
         emissiveIntensity: 0.20,
         roughness: 0.65,
-        metalness: 0.0
+        metalness: 0.0,
+        fog: false
       }),
       eyeglassLens: new THREE.MeshPhysicalMaterial({
         color: 0xf0f8ff,
         transparent: true,
-        opacity: 0.24,
+        opacity: 0.22,
         roughness: 0.04,
         metalness: 0.10,
         clearcoat: 1.0,
         clearcoatRoughness: 0.04,
         envMapIntensity: 1.65,
         reflectivity: 0.92,
-        depthWrite: false
+        depthWrite: false,
+        fog: false
       }),
 
-      // --- 駅の旗ペナント布6色 ---
+      // --- 駅の旗ペナント布6色（車内・路線図にも共用、fog: false） ---
       flagClothSun: new THREE.MeshStandardMaterial({
         map: TEX.fabricClothLight.map,
         normalMap: TEX.fabricClothLight.normalMap,
@@ -590,7 +689,8 @@
         roughness: 0.88,
         metalness: 0.0,
         envMapIntensity: 0.32,
-        side: THREE.DoubleSide
+        side: THREE.DoubleSide,
+        fog: false
       }),
       flagClothMountain: new THREE.MeshStandardMaterial({
         map: TEX.fabricClothLight.map,
@@ -601,7 +701,8 @@
         roughness: 0.88,
         metalness: 0.0,
         envMapIntensity: 0.32,
-        side: THREE.DoubleSide
+        side: THREE.DoubleSide,
+        fog: false
       }),
       flagClothOcean: new THREE.MeshStandardMaterial({
         map: TEX.fabricClothLight.map,
@@ -612,7 +713,8 @@
         roughness: 0.88,
         metalness: 0.0,
         envMapIntensity: 0.32,
-        side: THREE.DoubleSide
+        side: THREE.DoubleSide,
+        fog: false
       }),
       flagClothSakura: new THREE.MeshStandardMaterial({
         map: TEX.fabricClothLight.map,
@@ -623,7 +725,8 @@
         roughness: 0.88,
         metalness: 0.0,
         envMapIntensity: 0.32,
-        side: THREE.DoubleSide
+        side: THREE.DoubleSide,
+        fog: false
       }),
       flagClothGinkgo: new THREE.MeshStandardMaterial({
         map: TEX.fabricClothLight.map,
@@ -634,7 +737,8 @@
         roughness: 0.88,
         metalness: 0.0,
         envMapIntensity: 0.32,
-        side: THREE.DoubleSide
+        side: THREE.DoubleSide,
+        fog: false
       }),
       flagClothStar: new THREE.MeshStandardMaterial({
         map: TEX.fabricClothLight.map,
@@ -645,10 +749,11 @@
         roughness: 0.88,
         metalness: 0.0,
         envMapIntensity: 0.32,
-        side: THREE.DoubleSide
+        side: THREE.DoubleSide,
+        fog: false
       }),
 
-      // --- 車窓外地形・水面・鉄道構造物 ---
+      // --- 車窓外地形・水面・鉄道構造物・沿線建築（夕霞空気遠近 fog: true） ---
       exteriorTerrain: new THREE.MeshStandardMaterial({
         map: TEX.grassEarth.map,
         normalMap: TEX.grassEarth.normalMap,
@@ -690,7 +795,7 @@
         map: TEX.metalStainless.map,
         normalMap: TEX.metalStainless.normalMap,
         normalScale: new V2(0.30, 0.30),
-        color: 0x6c7680,
+        color: 0x626c76,
         roughness: 0.44,
         metalness: 0.68,
         envMapIntensity: 0.95
@@ -698,16 +803,52 @@
       waterRiver: new THREE.MeshPhysicalMaterial({
         map: TEX.waterRiver.map,
         normalMap: TEX.waterWaveSecondary.normalMap,
-        normalScale: new V2(1.15, 1.15),
+        normalScale: new V2(1.18, 1.18),
         roughnessMap: TEX.waterRiver.roughnessMap,
-        clearcoat: 0.95,
-        clearcoatRoughness: 0.06,
-        roughness: 0.08,
+        clearcoat: 0.96,
+        clearcoatRoughness: 0.05,
+        roughness: 0.07,
         metalness: 0.14,
-        envMapIntensity: 1.50
+        envMapIntensity: 1.55
+      }),
+      houseWallTimberPlaster: new THREE.MeshStandardMaterial({
+        map: TEX.houseWallTimberPlaster.map,
+        normalMap: TEX.houseWallTimberPlaster.normalMap,
+        normalScale: new V2(1.05, 1.05),
+        roughnessMap: TEX.houseWallTimberPlaster.roughnessMap,
+        roughness: 0.90,
+        metalness: 0.01,
+        envMapIntensity: 0.36
+      }),
+      roofKawaraTile: new THREE.MeshStandardMaterial({
+        map: TEX.roofKawaraTile.map,
+        normalMap: TEX.roofKawaraTile.normalMap,
+        normalScale: new V2(1.30, 1.30),
+        roughnessMap: TEX.roofKawaraTile.roughnessMap,
+        roughness: 0.48,
+        metalness: 0.12,
+        envMapIntensity: 0.72
+      }),
+      countryRoadAsphalt: new THREE.MeshStandardMaterial({
+        map: TEX.countryRoadAsphalt.map,
+        normalMap: TEX.countryRoadAsphalt.normalMap,
+        normalScale: new V2(0.85, 0.85),
+        roughnessMap: TEX.countryRoadAsphalt.roughnessMap,
+        roughness: 0.88,
+        metalness: 0.02,
+        envMapIntensity: 0.32
+      }),
+      corrugatedRustRoof: new THREE.MeshStandardMaterial({
+        map: TEX.corrugatedRustRoof.map,
+        normalMap: TEX.corrugatedRustRoof.normalMap,
+        normalScale: new V2(1.20, 1.20),
+        roughnessMap: TEX.corrugatedRustRoof.roughnessMap,
+        roughness: 0.68,
+        metalness: 0.34,
+        envMapIntensity: 0.56
       }),
 
-      // --- 天球・AO・控えめな非遮蔽視線＆エフェクト ---
+      // --- 天球・接地AO（toneMapped:false, depthWrite:false, fog:false）・視線＆エフェクト ---
       skyDome: new THREE.MeshBasicMaterial({
         map: TEX.skyGradient,
         side: THREE.BackSide,
@@ -716,35 +857,64 @@
       contactAO: new THREE.MeshBasicMaterial({
         map: TEX.contactAO,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.86,
         toneMapped: false,
-        depthWrite: false
+        depthWrite: false,
+        fog: false
+      }),
+      seatContactAO: new THREE.MeshBasicMaterial({
+        map: TEX.contactAO,
+        transparent: true,
+        opacity: 0.82,
+        toneMapped: false,
+        depthWrite: false,
+        fog: false
+      }),
+      footAmbientAO: new THREE.MeshBasicMaterial({
+        map: TEX.contactAO,
+        transparent: true,
+        opacity: 0.36,
+        toneMapped: false,
+        depthWrite: false,
+        fog: false
+      }),
+      shoeSoleAO: new THREE.MeshBasicMaterial({
+        map: TEX.shoeSoleAO || TEX.contactAO,
+        transparent: true,
+        opacity: 0.86,
+        toneMapped: false,
+        depthWrite: false,
+        fog: false
       }),
       linearAO: new THREE.MeshBasicMaterial({
         map: TEX.linearAO,
         transparent: true,
         opacity: 0.95,
         toneMapped: false,
-        depthWrite: false
+        depthWrite: false,
+        fog: false
       }),
       safeContourGlow: new THREE.MeshBasicMaterial({
         color: 0xf2b43b,
         transparent: true,
         opacity: 0.18,
-        depthWrite: false
+        depthWrite: false,
+        fog: false
       }),
       comboGoldRing: new THREE.MeshBasicMaterial({
         color: 0xf5ca56,
         transparent: true,
         opacity: 0.52,
-        depthWrite: false
+        depthWrite: false,
+        fog: false
       }),
       effectRipple: new THREE.MeshBasicMaterial({
         color: 0xe8dfd0,
         transparent: true,
         opacity: 0.0,
         side: THREE.DoubleSide,
-        depthWrite: false
+        depthWrite: false,
+        fog: false
       }),
       gazeConeSafe: new THREE.MeshBasicMaterial({
         map: TEX.gazeBeam,
@@ -752,7 +922,8 @@
         transparent: true,
         opacity: 0.10,
         side: THREE.DoubleSide,
-        depthWrite: false
+        depthWrite: false,
+        fog: false
       }),
       gazeConeWarn: new THREE.MeshBasicMaterial({
         map: TEX.gazeBeam,
@@ -760,13 +931,15 @@
         transparent: true,
         opacity: 0.28,
         side: THREE.DoubleSide,
-        depthWrite: false
+        depthWrite: false,
+        fog: false
       }),
       propagationPulseTube: new THREE.MeshBasicMaterial({
         color: 0xf27830,
         transparent: true,
         opacity: 0.42,
-        depthWrite: false
+        depthWrite: false,
+        fog: false
       })
     };
   }
@@ -789,9 +962,6 @@
     return new THREE.TubeGeometry(curve, 44, tubeRadius || 0.0155, 18, true);
   }
 
-  /**
-   * 方位角 centerAzimuth（atan2(dx, dz) と完全一致する XZ平面上の円弧セグメントジオメトリ）
-   */
   function createHorizontalSectorArcGeometry(THREE, innerR, outerR, centerAzimuth, halfSpanRad, segs) {
     var n = segs || 10;
     var verts = [];
@@ -813,6 +983,19 @@
     geo.setIndex(indices);
     geo.computeVertexNormals();
     return geo;
+  }
+
+  /**
+   * 親階層に非等方スケールがある場合でも純粋回転基底を抽出して正確なクォータニオンを求めるヘルパー
+   */
+  function extractWorldPureQuaternion(THREE, obj, outQuat) {
+    var e = obj.matrixWorld.elements;
+    var xAxis = new THREE.Vector3(e[0], e[1], e[2]).normalize();
+    var yAxis = new THREE.Vector3(e[4], e[5], e[6]).normalize();
+    var zAxis = new THREE.Vector3().crossVectors(xAxis, yAxis).normalize();
+    yAxis.crossVectors(zAxis, xAxis).normalize();
+    var rotMat = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis);
+    return outQuat.setFromRotationMatrix(rotMat);
   }
 
   function solveTwoBoneArmIK(THREE, shoulderGroup, elbowGroup, shoulderWorld, targetWorld, upperLen, foreLen, poleOutVec) {
@@ -855,7 +1038,7 @@
     var qUpperWorld = new THREE.Quaternion().setFromUnitVectors(downAxis, upperDir);
     var qParentWorld = new THREE.Quaternion();
     if (shoulderGroup.parent) {
-      shoulderGroup.parent.getWorldQuaternion(qParentWorld);
+      extractWorldPureQuaternion(THREE, shoulderGroup.parent, qParentWorld);
     }
     shoulderGroup.quaternion.copy(qParentWorld.clone().invert().multiply(qUpperWorld));
 
@@ -1029,9 +1212,9 @@
     var h = Math.max(240, this.container.clientHeight || window.innerHeight);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xc79268);
-    // 遠景の2層山脈と集落の空気遠近を残しつつ車内黒浮きを防ぐ薄い夕霞フォグ
-    this.scene.fog = new THREE.FogExp2(0xc79268, 0.0058);
+    this.scene.background = new THREE.Color(0xc9936a);
+    // 遠景山並み用の夕霞フォグ（車内専用マテリアルは fog: false により白浮きゼロ）
+    this.scene.fog = new THREE.FogExp2(0xc9936a, 0.0068);
 
     this.camera = new THREE.PerspectiveCamera(46, w / h, 0.12, 220);
 
@@ -1048,7 +1231,6 @@
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.98;
 
-    // プロシージャルPMREM環境マップ（IBL）を scene.environment に設定
     this.scene.environment = EnvMod.buildProceduralPMREM(THREE, this.renderer);
 
     this.container.appendChild(this.renderer.domElement);
@@ -1069,49 +1251,93 @@
     var skyMesh = new THREE.Mesh(new THREE.SphereGeometry(185, 32, 20), MAT.skyDome);
     this.scene.add(skyMesh);
 
-    // 2. 光源設計：下向き面・座席下をしっかり締める低強度HemisphereLight ＋ 左車窓から約24度で差し込む夕陽DirectionalLight
-    var hemiLight = new THREE.HemisphereLight(0x7aa2d4, 0x191312, 0.28);
+    // 2. 光源設計：引き締まった暗部を作る HemisphereLight ＋ 窓外の架線柱・樹木影を車内へ走らせる夕陽 DirectionalLight
+    var hemiLight = new THREE.HemisphereLight(0x7ea6d8, 0x161110, 0.24);
     this.scene.add(hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xffc478, 2.35);
-    this.sunLight.position.set(-9.2, 4.3, 2.5);
-    this.sunLight.target.position.set(0.0, 0.85, -1.1);
+    this.sunLight = new THREE.DirectionalLight(0xffc275, 2.55);
+    this.sunLight.position.set(-11.5, 4.8, 2.6);
+    this.sunLight.target.position.set(0.0, 0.82, -1.0);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.width = 2048;
     this.sunLight.shadow.mapSize.height = 2048;
-    this.sunLight.shadow.camera.near = 1.5;
-    this.sunLight.shadow.camera.far = 24.0;
-    this.sunLight.shadow.camera.left = -5.4;
-    this.sunLight.shadow.camera.right = 5.4;
-    this.sunLight.shadow.camera.top = 4.8;
-    this.sunLight.shadow.camera.bottom = -3.8;
-    this.sunLight.shadow.bias = -0.0004;
-    this.sunLight.shadow.normalBias = 0.018;
+    this.sunLight.shadow.camera.near = 1.2;
+    this.sunLight.shadow.camera.far = 28.0;
+    this.sunLight.shadow.camera.left = -7.2;
+    this.sunLight.shadow.camera.right = 6.2;
+    this.sunLight.shadow.camera.top = 5.6;
+    this.sunLight.shadow.camera.bottom = -4.2;
+    this.sunLight.shadow.bias = -0.00035;
+    this.sunLight.shadow.normalBias = 0.016;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // 控えめな安全チャンス補助スポット点光源（最大強度 0.38 に抑制し白飛びを根絶）
     this.safeOpportunityLight = new THREE.PointLight(0xf2a83b, 0.12, 1.8, 2.0);
     this.safeOpportunityLight.position.set(-0.48, 2.00, 1.15);
     this.scene.add(this.safeOpportunityLight);
 
-    // 3. 電車車両グループ（先に構築し、車窓外の前景色ダストも保持可能にする）
+    // 3. 電車車両グループ
     this.carriageGroup = new THREE.Group();
     this.scene.add(this.carriageGroup);
 
-    // 4. 車窓外3層パララックス風景と車内建築ディテールの構築
+    // 4. 車窓外風景と車内建築ディテールの構築
     EnvMod.buildExteriorLandscape(THREE, MAT, this.TEX, this);
     EnvMod.buildCarriageInterior(THREE, MAT, this.TEX, this, createRoundedTriangleRingGeometry);
-    EnvMod.updateExteriorScroll(this, 0.0);
 
     this._buildStationFlagGallery();
     this._buildHeroTsurikawa();
     CharMod.buildProtagonist(THREE, MAT, this);
     this._buildPassengersAndConductor();
+    this._bindPassengerStrapGrips();
+    EnvMod.updateExteriorScroll(this, 0.0);
+    this._updateObserversVisuals(0.016, { x: this.protagonistBasePos.x, y: 1.38, z: this.protagonistBasePos.z });
     this._buildFeedbackEffects();
   };
 
-  // 窓上の「進んだ駅の旗」ギャラリーレール＆ミニ真鍮列車トークン
+  /**
+   * 立位乗客（pax_stage1_window, pax_stage2_stand_mid）の手と頭上の実在する最寄り背景つり革リングを連結し、
+   * 握られているつり革に自然な手元引き寄せ角を与え、毎フレームのIKターゲットにする
+   */
+  TsurikawaKensuiGame.prototype._bindPassengerStrapGrips = function () {
+    if (!this.bgStrapAnchors || this.bgStrapAnchors.length === 0) return;
+    var THREE = this.THREE;
+    this.carriageGroup.updateMatrixWorld(true);
+    var carInv = new THREE.Matrix4().copy(this.carriageGroup.matrixWorld).invert();
+
+    for (var i = 0; i < this.passengerRigs.length; i++) {
+      var rig = this.passengerRigs[i];
+      if (!rig.strapGripArm) continue;
+      var arm = rig.armRigs[rig.strapGripArm];
+      if (!arm) continue;
+
+      var shLocal = new THREE.Vector3();
+      arm.shoulder.getWorldPosition(shLocal);
+      shLocal.applyMatrix4(carInv);
+
+      var wantSide = rig.posSide || (rig.root.position.x >= 0 ? 1 : -1);
+      var bestIdx = -1;
+      var bestDist = 1e9;
+      for (var b = 0; b < this.bgStrapAnchors.length; b++) {
+        var anc = this.bgStrapAnchors[b];
+        if (anc.grippedBy || anc.side !== wantSide) continue;
+        var d = Math.hypot(anc.x - shLocal.x, anc.z - shLocal.z);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = b;
+        }
+      }
+
+      if (bestIdx >= 0) {
+        var targetAnc = this.bgStrapAnchors[bestIdx];
+        targetAnc.grippedBy = rig.id;
+        // つり革ベルトが乗客の手元方向へ僅かに引かれる角度を設定
+        targetAnc.gripPullX = clamp((shLocal.x - targetAnc.x) * 0.72, -0.34, 0.34);
+        targetAnc.gripPullZ = clamp((shLocal.z - targetAnc.z) * 0.68, -0.32, 0.32);
+        rig.grippedStrapIndex = bestIdx;
+      }
+    }
+  };
+
   TsurikawaKensuiGame.prototype._buildStationFlagGallery = function () {
     var THREE = this.THREE;
     var MAT = this.MAT;
@@ -1213,7 +1439,6 @@
     });
   };
 
-  // 主役つり革（白い巨大発光球・二重リングを完全撤去し、三角リング外周6mmの極細輪郭チューブ1本のみに刷新）
   TsurikawaKensuiGame.prototype._buildHeroTsurikawa = function () {
     var THREE = this.THREE;
     var MAT = this.MAT;
@@ -1267,7 +1492,6 @@
     this.heroRingMesh.receiveShadow = true;
     this.heroRingGroup.add(this.heroRingMesh);
 
-    // 三角リングの外周わずか 6mm 外側を沿う極細輪郭ハイライトチューブ1本のみ（チューブ半径 4mm、懸垂開始時は即非表示）
     this.safeContourTube = new THREE.Mesh(
       createRoundedTriangleRingGeometry(THREE, 1.21, 0.004),
       MAT.safeContourGlow
@@ -1284,7 +1508,6 @@
     this.heroRingGroup.add(this.strapHitCollider);
   };
 
-  // 乗客6名＋巡回車掌1名の個別構築＆AttentionSystem登録
   TsurikawaKensuiGame.prototype._buildPassengersAndConductor = function () {
     var passengerSpecs = [
       {
@@ -1385,7 +1608,6 @@
       this.passengerRigs.push(rig);
     }
 
-    // 段階3：巡回車掌さん（濃紺制帽＋真鍮徽章＋白手袋＋車掌カバン）
     var conductorSpec = {
       id: 'conductor_patrol',
       minStage: 3,
@@ -1417,12 +1639,10 @@
     this.carriageGroup.add(this.conductorRig.root);
   };
 
-  // 小径・上方退避コンボリング＋8方位リスクアーク（手元＆足元）＋上向き曲線パルス伝播チューブ
   TsurikawaKensuiGame.prototype._buildFeedbackEffects = function () {
     var THREE = this.THREE;
     var MAT = this.MAT;
 
-    // 1. 連続成功コンボリング5本：天井パイプ留め具まわり（y = 2.21）へ小径退避し画面中央を一切遮らない
     this.comboHaloGroup = new THREE.Group();
     this.comboHaloGroup.position.set(-0.56, 2.21, 1.12);
     this.carriageGroup.add(this.comboHaloGroup);
@@ -1437,8 +1657,6 @@
       this.comboHaloMeshes.push(ring);
     }
 
-    // 2. どの方向から見られそうかが直感的に伝わる8方位リスクアーク（足元スタンス円 r=0.36m ＋ つり革バックル周囲 r=0.105m）
-    //    誰も注意を向けていない方位セグメントは完全非表示（visible=false, opacity=0）
     this.footRiskArcGroup = new THREE.Group();
     this.footRiskArcGroup.position.set(this.protagonistBasePos.x, 0.012, this.protagonistBasePos.z);
     this.carriageGroup.add(this.footRiskArcGroup);
@@ -1455,7 +1673,8 @@
         transparent: true,
         opacity: 0.0,
         side: THREE.DoubleSide,
-        depthWrite: false
+        depthWrite: false,
+        fog: false
       });
 
       var footArcGeo = createHorizontalSectorArcGeometry(THREE, 0.342, 0.362, centerAz, sectorSpan * 0.42, 10);
@@ -1478,7 +1697,6 @@
       });
     }
 
-    // 3. 空振り時の足元埃リング
     this.whiffDustRing = new THREE.Mesh(new THREE.RingGeometry(0.14, 0.27, 28), MAT.comboGoldRing);
     this.whiffDustRing.rotation.x = -Math.PI * 0.5;
     this.whiffDustRing.position.set(-0.56, 0.018, 1.14);
@@ -1486,7 +1704,6 @@
     this.carriageGroup.add(this.whiffDustRing);
     this.whiffDustTimer = 0.0;
 
-    // 4. 横過負荷尻もち落下時の床衝撃トーラス
     this.fallImpactRing = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.018, 14, 36), MAT.gazeConeWarn);
     this.fallImpactRing.rotation.x = Math.PI * 0.5;
     this.fallImpactRing.position.set(-0.56, 0.028, 1.14);
@@ -1494,16 +1711,14 @@
     this.carriageGroup.add(this.fallImpactRing);
     this.fallImpactTimer = 0.0;
 
-    // 5. 目撃「ビヨン！」時のバネ残像リング
     this.boingCoilRing = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.008, 12, 32), MAT.propagationPulseTube);
     this.boingCoilRing.position.set(-0.56, 2.04, 1.12);
     this.boingCoilRing.visible = false;
     this.carriageGroup.add(this.boingCoilRing);
 
-    // 6. 近隣乗客への注意伝播リンク：直線円柱バーを廃止し、上向きに緩やかな弧を描く細身パルス曲線チューブ（太さ 0.007m）に刷新
     var archPts = [];
     for (var ai = 0; ai <= 16; ai++) {
-      var u = ai / 16; // 0 .. 1 along +Z
+      var u = ai / 16;
       archPts.push(new THREE.Vector3(0, Math.sin(u * Math.PI) * 0.22, u));
     }
     var archTubeGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(archPts), 20, 0.007, 8, false);
@@ -1521,6 +1736,9 @@
     for (var i = 0; i < this.passengerRigs.length; i++) {
       var pr = this.passengerRigs[i];
       pr.root.visible = pr.observer.active;
+      if (pr.grippedStrapIndex >= 0 && this.bgStrapAnchors && this.bgStrapAnchors[pr.grippedStrapIndex]) {
+        this.bgStrapAnchors[pr.grippedStrapIndex].grippedBy = pr.observer.active ? pr.id : null;
+      }
     }
     if (this.conductorRig) {
       this.conductorRig.root.visible = this.conductorRig.observer.active;
@@ -1528,7 +1746,7 @@
   };
 
   // ============================================================================
-  // 操作イベント・レイキャスト・状態機械（変更禁止仕様を100%維持）
+  // 操作イベント・レイキャスト・状態機械（仕様完全維持）
   // ============================================================================
   TsurikawaKensuiGame.prototype._bindEvents = function () {
     var self = this;
@@ -1963,7 +2181,6 @@
     this._updatePerspectiveCamera(safeDt);
   };
 
-  // 控えめで白飛びしない安全チャンス輪郭表現（emissiveIntensity <= 0.28, light <= 0.38, STATE_PULLING時は非表示）
   TsurikawaKensuiGame.prototype._updateHeroStrapAndGlow = function (dt, attReport) {
     var st = this.state;
     var trainSway = Math.sin(this.elapsed * 2.4) * 0.045 * st.trainSpeed;
@@ -2013,7 +2230,7 @@
       arm.biceps.scale.set(bicepRadial, 1.0, bicepRadial);
       arm.forearm.scale.set(foreRadial, 1.0, foreRadial);
       arm.deltoid.scale.set(shoulderRadial, 1.0, shoulderRadial);
-      arm.cuff.scale.set(shoulderRadial * 1.03, shoulderRadial * 1.03, 1.0);
+      arm.cuff.scale.set(shoulderRadial * 1.02, 1.0, shoulderRadial * 1.02);
     }
 
     var liftHeight = st.bodyLift * 0.48;
@@ -2046,17 +2263,45 @@
       var kneeBend = 1.08 * st.bodyLift;
       for (var lp = 0; lp < this.legs.length; lp++) {
         this.legs[lp].hip.rotation.set(hipBend, 0, this.legs[lp].side * 0.04);
-        this.legs[lp].knee.rotation.set(kneeBend, 0, 0);
+        this.legs[lp].knee.rotation.set(kneeBend, 0, 0.0);
       }
     }
 
-    var shadowScale = clamp(1.0 - st.bodyLift * 0.48, 0.42, 1.15);
+    // 足元の2層接地AO更新：懸垂で浮くほど左右個別の靴底AOパッドが薄れ縮小し、着地で濃く締まる
+    var shadowScale = clamp(1.0 - st.bodyLift * 0.45, 0.44, 1.15);
     if (st.postureState === 'FLOOR_SIT_FALL') shadowScale = 1.28;
     this.protagonistShadowDisc.position.x = rootX;
     this.protagonistShadowDisc.scale.set(shadowScale, shadowScale, 1);
+    this.protagonistShadowDisc.material.opacity = 0.36 * clamp(1.0 - st.bodyLift * 0.55, 0.25, 1.1);
     this.footRiskArcGroup.position.x = rootX;
 
-    // 主人公の表情＋立体眉の力み・照れ角度更新
+    this.carriageGroup.updateMatrixWorld(true);
+    if (this.protagonistShoeAOs && this.protagonistShoeAOs.length === 2) {
+      var carInv = new THREE.Matrix4().copy(this.carriageGroup.matrixWorld).invert();
+      var shPos = new THREE.Vector3();
+      var shQuat = new THREE.Quaternion();
+      for (var si = 0; si < 2; si++) {
+        var shoeObj = this.legs[si].shoe;
+        var pad = this.protagonistShoeAOs[si];
+        if (!shoeObj || !pad) continue;
+        shoeObj.getWorldPosition(shPos);
+        shoeObj.getWorldQuaternion(shQuat);
+        shPos.applyMatrix4(carInv);
+
+        var shoeLift = Math.max(0, shPos.y - 0.015);
+        var atten = clamp(1.0 - shoeLift * 2.2, 0.08, 1.0);
+        var fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(shQuat);
+        var yawShoe = Math.atan2(fwd.x, fwd.z);
+
+        pad.position.set(shPos.x, 0.0048, shPos.z);
+        pad.rotation.order = 'YXZ';
+        pad.rotation.set(-Math.PI * 0.5, yawShoe, 0);
+        var padScale = 0.58 + 0.42 * atten;
+        pad.scale.set(padScale, padScale, 1);
+        pad.material.opacity = 0.86 * atten;
+      }
+    }
+
     var showBlush = (st.postureState === 'FLUSTERED_CROUCH' || st.postureState === 'FLOOR_SIT_FALL');
     for (var ck = 0; ck < this.protagonistFace.cheeks.length; ck++) {
       this.protagonistFace.cheeks[ck].visible = showBlush;
@@ -2065,10 +2310,10 @@
       for (var pb = 0; pb < this.protagonistFace.brows.length; pb++) {
         var bObj = this.protagonistFace.brows[pb];
         if (showBlush) {
-          bObj.pivot.rotation.z = bObj.side * 0.28; // 困り眉（ハの字）
+          bObj.pivot.rotation.z = bObj.side * 0.28;
           bObj.pivot.position.y = bObj.baseY + 0.004;
         } else if (st.bodyLift > 0.30) {
-          bObj.pivot.rotation.z = -bObj.side * 0.24 * st.bodyLift; // 力みキリッ眉
+          bObj.pivot.rotation.z = -bObj.side * 0.24 * st.bodyLift;
           bObj.pivot.position.y = bObj.baseY - 0.004 * st.bodyLift;
         } else {
           bObj.pivot.rotation.z = 0;
@@ -2085,7 +2330,6 @@
     }
 
     // 両腕の3D 2ボーンIK更新
-    this.carriageGroup.updateMatrixWorld(true);
     var ringWorld = new THREE.Vector3();
     this.heroRingMesh.getWorldPosition(ringWorld);
 
@@ -2125,8 +2369,8 @@
   };
 
   /**
-   * 乗客6名・巡回車掌1名の個別仕草（PRE_TURN予備動作・居眠り・読書下げ・白手袋歩行）＋
-   * 目の高さ3D視線フラスタム＋下向き縮小床扇形＋8方位リスクアーク点灯の統合更新
+   * 乗客6名・巡回車掌1名の呼吸＆0.16秒遅延の車体揺れ慣性追従・実在背景つり革リングへの2ボーンIKグリップ・
+   * 2段首リグのクォータニオン視線同期・3D視線フラスタム・8方位リスクアークの統合更新
    */
   TsurikawaKensuiGame.prototype._updateObserversVisuals = function (dt, targetWorld) {
     var THREE = this.THREE;
@@ -2137,12 +2381,26 @@
     var forwardAxis = new THREE.Vector3(0, 0, 1);
     var gazeVec = new THREE.Vector3();
 
+    // 電車の横揺れ rollSway に対して 0.16秒遅れて上体が揺り返す慣性スウェイ（±0.014 rad）
+    var delayedT = Math.max(0, this.elapsed - 0.16);
+    var delayedCarRoll = (Math.sin(delayedT * 2.3) * 0.008 + Math.sin(delayedT * 5.7) * 0.003) * this.state.trainSpeed;
+    var inertiaWorldRoll = clamp(-delayedCarRoll * 1.45, -0.014, 0.014);
+
+    var desiredEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+    var qDesiredRoot = new THREE.Quaternion();
+    var qRootWorld = new THREE.Quaternion();
+    var qMountWorld = new THREE.Quaternion();
+    var qMountInRoot = new THREE.Quaternion();
+    var qLocalHead = new THREE.Quaternion();
+    var headPosInRoot = new THREE.Vector3();
+    var rootInvMat = new THREE.Matrix4();
+
     for (var i = 0; i < allRigs.length; i++) {
       var rig = allRigs[i];
       var obs = rig.observer;
       if (!obs || !obs.active) continue;
 
-      // 1. 車掌の巡回歩行（脚＋白手袋の両腕振り）と停止見渡し動作
+      // 1. 車掌の巡回歩行＋個別靴底接地AOパッドの歩幅追従
       if (rig.isConductor) {
         rig.root.position.set(obs.position.x, 0, obs.position.z);
         var legs = rig.body.userData.legPivots;
@@ -2171,7 +2429,10 @@
         }
       }
 
-      // 2. 乗客ごとの固有アイドル仕草＆振り向き直前の予備動作（PRE_TURN）
+      // 2. 個体別の呼吸胸郭運動（周期 3.6〜4.8秒）＋ 車体横揺れ慣性スウェイ ＋ PRE_TURN予備動作
+      var breathAngle = ((this.elapsed / (rig.breathPeriod || 4.0)) * Math.PI * 2.0) + (rig.breathPhase || 0.0);
+      var breathWave = Math.sin(breathAngle);
+
       var isPreTurn = (obs.status === 'PRE_TURN' || obs.preTurnAmount > 0.12);
       var alertWeight = clamp(Math.max(obs.preTurnAmount, obs.noticeLevel * 1.25), 0, 1);
       var headTiltZ = 0.0;
@@ -2179,21 +2440,18 @@
       var torsoTwist = 0.0;
 
       if (rig.id === 'pax_stage1_window') {
-        // 窓を見ている長身乗客：PRE_TURNで窓から少し顎を引く
         extraPitch = isPreTurn ? 0.12 * obs.preTurnAmount : 0.0;
         torsoTwist = -0.16 * alertWeight;
       } else if (rig.id === 'pax_stage1_sleeper') {
-        // 居眠り大柄乗客：通常時は周期的に舟をこいで頭が上下し、PRE_TURNでハッと頭を起こす
         if (!isPreTurn && obs.noticeLevel < 0.18 && obs.scheduledGlanceWeight < 0.15) {
           var dozeNod = Math.pow(0.5 + 0.5 * Math.sin(this.elapsed * 1.75 + 0.6), 2.2);
-          extraPitch = 0.24 * dozeNod;
-          rig.headPivot.position.y = rig.headBaseY - 0.018 * dozeNod;
+          extraPitch = 0.26 * dozeNod;
         } else {
           extraPitch = isPreTurn ? (-0.16 * Math.sin(obs.preTurnAmount * Math.PI)) : 0.0;
-          rig.headPivot.position.y = rig.headBaseY + (isPreTurn ? 0.012 : 0.0);
         }
       } else if (rig.id === 'pax_stage2_reader_right') {
-        // 眼鏡の読書女性：PRE_TURN〜警戒時に本を少し下げて眼鏡越しに横目になる
+        var readNeckPitch = 0.14 * (1.0 - alertWeight);
+        extraPitch = readNeckPitch;
         if (rig.propRefs && rig.propRefs.book) {
           var lowerAmt = clamp(Math.max(obs.preTurnAmount, obs.scheduledGlanceWeight, obs.noticeLevel), 0, 1);
           rig.propRefs.book.position.y = 0.12 - 0.052 * lowerAmt;
@@ -2201,50 +2459,126 @@
         }
         headTiltZ = -0.07 * alertWeight;
       } else if (rig.id === 'pax_stage2_stand_near') {
-        // マウンテンパーカ若者：PRE_TURNで手帳から顔を上げ肩ごと半身ひねる
         torsoTwist = -0.34 * clamp(Math.max(obs.preTurnAmount, obs.scheduledGlanceWeight, obs.noticeLevel), 0, 1);
         if (rig.propRefs && rig.propRefs.notebook) {
-          rig.propRefs.notebook.position.y = 0.13 - 0.035 * alertWeight;
+          rig.propRefs.notebook.position.y = 0.145 - 0.035 * alertWeight;
         }
       } else if (rig.id === 'pax_stage2_seat_left_near') {
-        // お団子ヘア年配女性：PRE_TURNで首をかしげて眉を寄せる
         headTiltZ = 0.16 * clamp(Math.max(obs.preTurnAmount, obs.noticeLevel), 0, 1);
       } else if (rig.id === 'pax_stage2_stand_mid') {
-        // スーツ会社員：PRE_TURNで肩越しに視線を走らせる
         torsoTwist = 0.24 * clamp(Math.max(obs.preTurnAmount, obs.scheduledGlanceWeight, obs.noticeLevel), 0, 1);
       }
 
-      if (!rig.isConductor && rig.upperTorso) {
-        rig.upperTorso.rotation.y = lerp(rig.upperTorso.rotation.y, torsoTwist, clamp(8.0 * dt, 0, 1));
+      if (rig.upperTorso) {
+        var bodyY = rig.body.rotation.y;
+        // 車両座標系での横揺れ(Z軸回転)をキャラクターの向きに応じた前後ピッチと左右ロールに分解投影
+        var swayLocalPitch = Math.sin(bodyY) * inertiaWorldRoll;
+        var swayLocalRoll = Math.cos(bodyY) * inertiaWorldRoll;
+        var shockLean = (obs.status === 'SPOTTED' || obs.shockTimer > 0) ? -0.09 : 0.0;
+
+        rig.upperTorso.position.y = rig.baseTorsoY + breathWave * 0.0024;
+        rig.upperTorso.rotation.x = rig.baseTorsoPitch + breathWave * 0.007 + swayLocalPitch + shockLean;
+        rig.upperTorso.rotation.z = rig.baseTorsoRoll + swayLocalRoll;
+        if (!rig.isConductor) {
+          rig.upperTorso.rotation.y = lerp(rig.upperTorso.rotation.y, torsoTwist, clamp(8.0 * dt, 0, 1));
+        }
       }
 
-      // 3. 3D視線ベクトル gazeDir への頭部回転同期（YXZ順でヨー→ピッチ→首かしげを自然に適用）
+      // 3. 2段首リグ（neckMount 子階層の headPivot + 0.45倍追従 neckPivot）を 3D視線ベクトル gazeDir へクォータニオン同期
+      rig.root.updateMatrixWorld(true);
+
       var yaw = Math.atan2(obs.gazeDir.x, obs.gazeDir.z);
       var pitch = -Math.asin(clamp(obs.gazeDir.y, -0.88, 0.85)) + extraPitch;
       var microTwitch = isPreTurn ? Math.sin(this.elapsed * 22.0 + i) * 0.032 : 0.0;
 
-      rig.headPivot.rotation.order = 'YXZ';
-      rig.headPivot.rotation.set(pitch * 0.78, yaw + microTwitch, headTiltZ);
+      desiredEuler.set(pitch * 0.78, yaw + microTwitch, headTiltZ, 'YXZ');
+      qDesiredRoot.setFromEuler(desiredEuler);
 
-      // 4. 目の高さから伸びる3Dピッチ連動視線フラスタムの向き・色・透過度更新
+      if (rig.neckMount && rig.neckPivot) {
+        extractWorldPureQuaternion(THREE, rig.root, qRootWorld);
+        extractWorldPureQuaternion(THREE, rig.neckMount, qMountWorld);
+        qMountInRoot.copy(qRootWorld).invert().multiply(qMountWorld);
+        qLocalHead.copy(qMountInRoot).invert().multiply(qDesiredRoot);
+
+        rig.headPivot.quaternion.copy(qLocalHead);
+        rig.neckPivot.quaternion.set(0, 0, 0, 1).slerp(qLocalHead, 0.45);
+      } else {
+        rig.headPivot.rotation.order = 'YXZ';
+        rig.headPivot.rotation.set(pitch * 0.78, yaw + microTwitch, headTiltZ);
+      }
+
+      // 4. 立位乗客（pax_stage1_window, pax_stage2_stand_mid）の実在背景つり革リングへの2ボーンIK解決（宙掴みゼロ）
+      if (rig.strapGripArm && rig.grippedStrapIndex >= 0 && this.bgStrapAnchors && this.bgStrapAnchors[rig.grippedStrapIndex]) {
+        var gripAnc = this.bgStrapAnchors[rig.grippedStrapIndex];
+        var gripArm = rig.armRigs[rig.strapGripArm];
+        if (gripArm) {
+          var ringTargetWorld = gripAnc.localRingBottom.clone();
+          this.carriageGroup.localToWorld(ringTargetWorld);
+
+          var shWorld = new THREE.Vector3();
+          gripArm.shoulder.getWorldPosition(shWorld);
+
+          var elWorld = new THREE.Vector3();
+          var fingerWorld = new THREE.Vector3(0, -0.036, 0.0);
+          gripArm.hand.rotation.set(0.0, 0.0, 0.0);
+          rig.root.updateMatrixWorld(true);
+          gripArm.elbow.getWorldPosition(elWorld);
+          gripArm.hand.localToWorld(fingerWorld);
+          var uWorldLen = Math.max(0.20, shWorld.distanceTo(elWorld));
+          var fWorldLen = Math.max(0.22, elWorld.distanceTo(fingerWorld));
+          var sideSign = rig.strapGripArm === 'right' ? 1 : -1;
+          var poleDir = new THREE.Vector3(sideSign * 0.65, -0.25, 0.55);
+
+          solveTwoBoneArmIK(
+            THREE,
+            gripArm.shoulder,
+            gripArm.elbow,
+            shWorld,
+            ringTargetWorld,
+            uWorldLen,
+            fWorldLen,
+            poleDir
+          );
+        }
+      }
+
+      // 車掌歩行時の左右靴底接地AOパッド動的追従
+      if (rig.isConductor && rig.shoeAOMeshes && rig.shoeAOMeshes.length === 2) {
+        rootInvMat.copy(rig.root.matrixWorld).invert();
+        var cShoePos = new THREE.Vector3();
+        for (var csi = 0; csi < 2; csi++) {
+          var cEntry = rig.shoeAOMeshes[csi];
+          cEntry.shoe.getWorldPosition(cShoePos);
+          cShoePos.applyMatrix4(rootInvMat);
+          cEntry.mesh.position.set(cShoePos.x, 0.0048, cShoePos.z);
+          cEntry.mesh.rotation.y = rig.body.rotation.y;
+          var liftAtten = clamp(1.0 - Math.max(0, cShoePos.y - 0.01) * 3.0, 0.35, 1.0);
+          cEntry.mesh.material.opacity = 0.86 * liftAtten;
+        }
+      }
+
+      // 5. 目の実座標から伸びる3Dピッチ連動視線フラスタム更新
       var isWarn = (obs.noticeLevel >= 0.20 || obs.status === 'PRE_TURN' || obs.status === 'SPOTTED');
       if (rig.gazeFrustum) {
+        rootInvMat.copy(rig.root.matrixWorld).invert();
+        rig.headPivot.getWorldPosition(headPosInRoot);
+        headPosInRoot.applyMatrix4(rootInvMat);
+
         gazeVec.set(obs.gazeDir.x, obs.gazeDir.y, obs.gazeDir.z).normalize();
         rig.gazeFrustum.pivot.quaternion.setFromUnitVectors(forwardAxis, gazeVec);
-        rig.gazeFrustum.pivot.position.y = rig.headPivot.position.y + 0.105;
+        rig.gazeFrustum.pivot.position.set(headPosInRoot.x, headPosInRoot.y + 0.102, headPosInRoot.z);
 
         if (isWarn) {
           rig.gazeFrustum.material.color.setHex(0xf27030);
           rig.gazeFrustum.material.opacity = 0.15 + 0.10 * clamp(Math.max(obs.noticeLevel, obs.preTurnAmount), 0, 1);
         } else {
           rig.gazeFrustum.material.color.setHex(0x8ec8dc);
-          // 読書・居眠りで下を向いている間はさらに控えめに抑える
           var downAtten = obs.gazeDir.y < -0.5 ? 0.045 : 0.072;
           rig.gazeFrustum.material.opacity = downAtten;
         }
       }
 
-      // 5. 床面の補助視線扇形：下を向いている間（gazeDir.y < -0.5）は前方スケールを0.30倍に縮めて手元だけに落とし、顔を上げると通路へスッと伸びる
+      // 6. 床面の補助視線扇形
       rig.gazeConePivot.rotation.y = yaw;
       var pitchHorizFactor = clamp((obs.gazeDir.y + 0.75) / 0.62, 0.0, 1.0);
       var targetFanReach = 0.30 + 0.70 * pitchHorizFactor;
@@ -2254,16 +2588,16 @@
       rig.gazeConeSafeMesh.visible = !isWarn;
       rig.gazeConeWarnMesh.visible = isWarn;
 
-      // 6. 表情と可動立体眉のアニメーション
+      // 7. 表情（多層瞳・上まぶた・可動立体眉）アニメーション
       var brows = rig.face.brows;
       if (obs.status === 'SPOTTED' || obs.shockTimer > 0) {
-        var pop = 1.62 + Math.sin(this.elapsed * 22.0) * 0.12;
+        var pop = 1.55 + Math.sin(this.elapsed * 22.0) * 0.10;
         for (var e = 0; e < rig.face.eyes.length; e++) {
-          rig.face.eyes[e].sclera.scale.set(pop, pop * 1.06, 1.10);
-          rig.face.eyes[e].pupil.scale.set(0.74, 0.74, 0.82);
+          rig.face.eyes[e].sclera.scale.set(pop, pop * 1.05, 0.85);
+          rig.face.eyes[e].pupil.scale.set(0.82, 0.82, 1.0);
+          if (rig.face.eyes[e].upperLid) rig.face.eyes[e].upperLid.position.y = 0.004;
         }
         rig.face.mouth.scale.set(1.20, 2.25, 1.1);
-        rig.body.rotation.x = -0.11;
         if (brows) {
           for (var sb = 0; sb < brows.length; sb++) {
             brows[sb].pivot.position.y = brows[sb].baseY + 0.014;
@@ -2272,23 +2606,23 @@
         }
       } else {
         var isSleepingNow = (rig.id === 'pax_stage1_sleeper' && !isPreTurn && obs.noticeLevel < 0.18 && obs.scheduledGlanceWeight < 0.15);
-        var widen = isSleepingNow ? 0.22 : (1.0 + obs.noticeLevel * 0.32);
+        var widen = isSleepingNow ? 0.22 : (1.0 + obs.noticeLevel * 0.30);
         for (var e2 = 0; e2 < rig.face.eyes.length; e2++) {
-          rig.face.eyes[e2].sclera.scale.set(1.02, widen * 0.96, 0.62);
-          rig.face.eyes[e2].pupil.scale.set(1.0, isSleepingNow ? 0.3 : 1.05, 0.68);
+          rig.face.eyes[e2].sclera.scale.set(1.02, widen * 0.94, 0.62);
+          rig.face.eyes[e2].pupil.scale.set(1.0, isSleepingNow ? 0.25 : 1.0, 1.0);
+          if (rig.face.eyes[e2].upperLid) {
+            rig.face.eyes[e2].upperLid.position.y = isSleepingNow ? -0.008 : 0.0;
+          }
         }
         rig.face.mouth.scale.set(1.0, 0.8 + obs.noticeLevel * 0.6, 1.0);
-        rig.body.rotation.x = 0.0;
 
         if (brows) {
           for (var nb = 0; nb < brows.length; nb++) {
             var bSide = brows[nb].side;
             if (obs.noticeLevel >= 0.25) {
-              // 怪しんで眉をひそめる
               brows[nb].pivot.position.y = brows[nb].baseY - 0.004 * obs.noticeLevel;
               brows[nb].pivot.rotation.z = -bSide * (0.28 * obs.noticeLevel);
             } else if (isPreTurn) {
-              // 予備動作でハッと眉が動く
               brows[nb].pivot.position.y = brows[nb].baseY + 0.008 * obs.preTurnAmount;
               brows[nb].pivot.rotation.z = (rig.id === 'pax_stage2_seat_left_near') ? (-bSide * 0.22) : (bSide * 0.12);
             } else if (isSleepingNow) {
@@ -2302,7 +2636,7 @@
         }
       }
 
-      // 7. 主人公への視線カバー率 gazeCoverage を算出し、該当方位の8方位リスクアークへ反映
+      // 8. 8方位リスクアークへの視線カバー率反映
       var dxT = targetWorld.x - obs.position.x;
       var dyT = targetWorld.y - obs.position.y;
       var dzT = targetWorld.z - obs.position.z;
@@ -2323,7 +2657,6 @@
       }
 
       if (obs.status === 'PRE_TURN' || obs.noticeLevel >= 0.18 || gazeCoverage > 0.16) {
-        // 主人公から見たこの乗客・車掌の方位角 azimuth ∈ [0, 2π)
         var azFromHero = Math.atan2(obs.position.x - targetWorld.x, obs.position.z - targetWorld.z);
         if (azFromHero < 0) azFromHero += Math.PI * 2.0;
         var secIdx = Math.round(azFromHero / ((Math.PI * 2.0) / 8.0)) % 8;
@@ -2343,7 +2676,6 @@
       }
     }
 
-    // 8. 8方位リスクアークの点灯更新（リスクゼロの方位は完全非表示 opacity:0）
     var colAmber = new THREE.Color(0xf0962c);
     var colVermilion = new THREE.Color(0xe84c24);
     for (var sIdx = 0; sIdx < this.directionalRiskSectors.length; sIdx++) {
@@ -2364,7 +2696,6 @@
       }
     }
 
-    // 9. 近隣乗客への注意伝播リンク（上向きに緩やかな弧を描く細身パルス曲線チューブ）の3D更新
     var links = this.attention.propagationLinks;
     for (var p = 0; p < this.propagationArcs.length; p++) {
       var arcMesh = this.propagationArcs[p];
@@ -2377,7 +2708,6 @@
 
         arcMesh.visible = true;
         arcMesh.position.set(ax, ay, az);
-        // ローカル +Z (0..1) を from -> to 方向へ向け、Yは常に世界上向きアーチを保つ
         var yawLink = Math.atan2(dxL, dzL);
         var pitchLink = -Math.asin(clamp(dyL / horizDist, -0.7, 0.7));
         arcMesh.rotation.order = 'YXZ';
@@ -2648,23 +2978,24 @@
 })();
 
 /* =============================================================================
- * 【PBRマテリアル・Sobel法線マップ・PMREM環境反射 対応表】
+ * 【PBRマテリアル・専用プロシージャルテクスチャ・PMREM環境反射 対応表】
  * -----------------------------------------------------------------------------
  * マテリアルキー           | 対象オブジェクト                         | 使用PBRマップ・物理応答設定
  * -------------------------+------------------------------------------+-----------------------------------------------------------
- * floorLinoleum            | 3ゾーン車両床（通路・真鍮目地・座席下）  | map/normalMap/roughnessMap (1024x1024, repeat 1x4)
- * woodWalnutTrimH / V      | サテンニス仕上げウォルナット窓台・窓柱   | MeshPhysicalMaterial, clearcoat:0.68, normalMap (512x512)
- * wallWainscotPanel        | 腰壁・妻壁ウォームグレージュ化粧鋼板     | map/normalMap/roughnessMap (512x512, repeat 6x1)
- * ceilingEnamel            | アーチ天井・ルーバー塗装鋼板             | map/normalMap/roughnessMap (512x512, repeat 4x6)
- * metalPerforatedDark      | 座席下引っ込み蹴込みヒーターグリル       | map/normalMap/roughnessMap (512x512, repeat 8x2)
- * metalStainless           | 手すり・荷物棚網・巾木・スライドドア     | metalness:0.90, roughness:0.22, envMapIntensity:1.30
- * metalBrass               | 真鍮金具・旗レール・車掌ボタン・眼鏡枠   | metalness:0.88, roughness:0.26, envMapIntensity:1.25
- * seatMoquetteCrimson      | 1人幅分割ロングシート起毛モケット        | map/normalMap/roughnessMap (1024x512), roughness:0.92
- * strapRingIvory / hero    | 硬質セルロイドつり革三角リング           | MeshPhysicalMaterial, clearcoat:0.82, roughness:0.24
- * leatherStrap / Shoe      | サドルレザー革ベルト・鞄・コバ付き革靴   | MeshPhysicalMaterial, clearcoat:0.22~0.50, normalMap
- * windowGlass              | 車窓・貫通扉の環境映り込み透明ガラス     | MeshPhysicalMaterial, clearcoat:1.0, reflectivity:0.92
- * waterRiver               | 掘り込み河道の2層波スクロールきらめく水面| MeshPhysicalMaterial, normalMap + clearcoatNormalMap
- * 衣服4織地×各色 / 肌3種   | 乗客6名・車掌・主人公の個別衣服と肌      | Herringbone/CableKnit/CrispCotton/DenimTwill + skinFair/Warm/Tan
+ * floorLinoleum            | 重歩行長尺塩ビ車両床シート（実寸整合）   | MeshPhysicalMaterial, clearcoat:0.16, normalScale:0.24, fog:false
+ * woodWalnutTrimH / V      | サテンニス仕上げウォルナット窓台・窓柱   | MeshPhysicalMaterial, clearcoat:0.68, normalMap, fog:false
+ * wallWainscotPanel        | 腰壁・妻壁化粧鋼板（実寸1.05m×1.0m投影）| map/normalMap/roughnessMap (512x512), fog:false
+ * metalStainless / Brass   | 沓摺り・手すり・荷物棚・真鍮金具・眼鏡枠 | metalness:0.88~0.90, roughness:0.22~0.26, envMapIntensity:1.30
+ * seatMoquetteCrimson      | 1人幅分割ロングシート起毛モケット        | MeshPhysicalMaterial + Fresnel起毛リム艶 (1-N·V)^3*0.14, fog:false
+ * strapRingIvory / hero    | 硬質セルロイドつり革三角リング           | celluloidStrapRing専用PBR, clearcoat:0.85, fog:false
+ * hairDark/Chestnut/Silver | 異方性毛束ストランド頭髪                 | hairStrandFlow専用PBR, roughness:0.56, fog:false
+ * eyeSclera / eyeIris      | 多層瞳（白目・放射状琥珀虹彩・角膜層）   | eyeIrisDetail専用PBR, clearcoat:0.96, envMapIntensity:1.35
+ * skinFair / Warm / Tan    | 血色・部位別ラフネス差を持つ肌           | skinSubsurfaceMap V血色・皮脂サテン/顎下マット, fog:false
+ * houseWallTimberPlaster   | 日本家屋（生成り漆喰2階×焼杉下見板腰壁）| houseWallTimberPlaster専用PBR (512x512), fog:true
+ * roofKawaraTile           | 日本家屋・農家の桟瓦（和瓦）屋根         | roofKawaraTile波状段差法線 (Sobel 1.45), roughness:0.48
+ * countryRoadAsphalt       | 対岸県道アスファルト路面                 | countryRoadAsphalt専用PBR（路肩白線・轍摩耗差・無文字）
+ * windowGlass              | 高透明環境反射ガラス                     | MeshPhysicalMaterial, opacity:0.085, reflectivity:0.88
+ * waterRiver               | 広い河道(y=-0.74m)の2層波きらめく水面    | MeshPhysicalMaterial, clearcoat:0.96, 2層法線スクロール
  * =============================================================================
  *
  * 【インタラクティブ実装の完了条件4：具体的入力値・発火条件式・到達状態ID・発生する構造変化の検証対応表】
