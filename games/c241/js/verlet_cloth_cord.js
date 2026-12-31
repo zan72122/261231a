@@ -6,9 +6,9 @@
  * 1. VerletDrawstring: 24-particle (>= 16) Verlet chain with total-length-preserving
  *    distance constraints (8 iterations/substep x 2 substeps >= 3 iterations) guided
  *    through a 3D hood rim channel curve so pulling one end retracts the opposite end.
- * 2. VerletHoodCloth: 11x15 (165-particle) 3D Verlet cloth grid with structural, shear,
- *    bend, puff-restoration, and channel-gather pleat constraints (6 iterations/step >= 3)
- *    representing hood wrinkles ("くしゃくしゃ") and taut expansion ("ぴんと広がる").
+ * 2. VerletHoodCloth: 13x19 (247-particle) 3D Verlet cloth grid with structural, shear,
+ *    bend, natural cowl/shawl empty-hanger slouch, and asymmetric gather pleat constraints
+ *    (7 iterations/step >= 3) interpolated to a 37x55 bicubic surface.
  * 3. CoupledHoodCordSystem: Bidirectional coupling + input-driven state evaluation
  *    with 3+ mutually exclusive outcome states and 2+ stage propagation chains.
  */
@@ -38,7 +38,7 @@
   }
 
   /**
-   * 3D Polyline Channel Sampler (connects Left Grommet -> Hood Rim Arch -> Right Grommet)
+   * 3D Polyline Channel Sampler (connects Left Grommet -> Hood Rim Cowl Curve -> Right Grommet)
    */
   function ChannelPolyline(points) {
     this.points = [];
@@ -166,7 +166,7 @@
     this.constraintIterations = Math.max(3, options.constraintIterations || 8);
     this.substeps = 2;
     this.scale = options.scale || 1.0;
-    this.totalLength = (options.totalLength || 1.76) * this.scale;
+    this.totalLength = (options.totalLength || 1.48) * this.scale;
     this.restLen = this.totalLength / (this.numParticles - 1);
     this.stopperMinHang = 0.036 * this.scale;
 
@@ -314,7 +314,7 @@
 
         if (p.side !== 0) {
           p.pos.y += this.gravity * subDt * subDt;
-          var chestZ = 0.195 * this.scale;
+          var chestZ = 0.188 * this.scale;
           if (p.pos.z < chestZ && p.pos.y < gL.y) {
             p.pos.z = lerp(p.pos.z, chestZ, 0.30);
           }
@@ -483,13 +483,13 @@
 
   /**
    * 2. VerletHoodCloth
-   * 11 rows x 15 cols = 165 particles representing the 3D hood fabric dome & front channel rim.
+   * 13 rows x 19 cols = 247 particles representing the soft cowl/shawl 3D hood fabric & front casing rim.
    */
   function VerletHoodCloth(options) {
     options = options || {};
-    this.rows = options.rows || 11;
-    this.cols = options.cols || 15;
-    this.constraintIterations = Math.max(3, options.constraintIterations || 6);
+    this.rows = options.rows || 13;
+    this.cols = options.cols || 19;
+    this.constraintIterations = Math.max(3, options.constraintIterations || 7);
     this.scale = options.scale || 1.0;
 
     this.bunchLevel = clamp(options.initialBunch || 0.18, 0, 1);
@@ -503,26 +503,35 @@
 
   VerletHoodCloth.prototype._idealPoint = function (rNorm, cNorm) {
     var s = this.scale;
-    var theta = (cNorm - 0.5) * Math.PI * 1.18;
-    var archX = Math.sin(theta);
-    var archY = Math.cos(theta);
+    var u = (cNorm - 0.5) * 2.0; // -1 (left front collar) .. 0 (crown center) .. +1 (right front collar)
+    var au = Math.abs(u);
+    var crown = Math.cos(u * Math.PI * 0.5);
 
-    var widthR = (0.235 + 0.085 * Math.sin(rNorm * Math.PI * 0.82)) * (1.0 - 0.32 * rNorm * rNorm);
-    var heightBase = 0.455 + 0.03 * Math.sin(rNorm * Math.PI);
-    var heightR = (0.265 + 0.055 * Math.sin(rNorm * Math.PI * 0.75)) * (1.0 - 0.38 * rNorm * rNorm);
+    // 1. Front opening (rNorm = 0): stitched flush to front collar (±0.122s, 0.258s, +0.122s),
+    //    soft S-curve cheek drape rising to cowl crown behind the brass hanger hook (y≈0.510s, z=-0.038s)
+    var cheekBell = Math.sin(au * Math.PI);
+    var softFold = -0.015 * Math.sin(au * Math.PI * 2.4);
+    var frontX = u * 0.122 + Math.sin(u * Math.PI) * 0.092 + (u < 0 ? -softFold : softFold);
+    var cowlDip = -0.026 * Math.pow(crown, 3.2);
+    var frontY = 0.258 + 0.278 * Math.pow(crown, 0.72) + cowlDip;
+    var frontZ = lerp(-0.038, 0.122, Math.pow(au, 1.25)) + 0.018 * cheekBell;
 
-    var x = archX * widthR * s;
-    var y = (heightBase + archY * heightR) * s;
-    var rimForward = 0.155 * (1.0 - 0.25 * archY);
-    var backDepth = -0.285 * Math.sin(rNorm * Math.PI * 0.65);
-    var domeRound = 0.04 * Math.sin(rNorm * Math.PI) * Math.max(0, archY);
-    var z = (rimForward * (1.0 - rNorm) + backDepth + domeRound) * s;
+    // 2. Rear hood sack & back neckline seam (rNorm = 1): sides stitch to collar sides, center drapes onto upper back
+    var backX = u * 0.134 * (0.35 + 0.65 * Math.pow(au, 0.75));
+    var backY = lerp(0.185, 0.252, Math.pow(au, 1.15));
+    var backZ = lerp(-0.218, -0.088, Math.pow(au, 1.30));
 
-    var endFactor = Math.pow(Math.abs(cNorm - 0.5) * 2.0, 2.2);
-    y -= 0.035 * endFactor * (1.0 - rNorm) * s;
-    z += 0.035 * endFactor * (1.0 - rNorm) * s;
+    // 3. Mid-pouch volume & gravity slouch interpolation
+    var rCurve = rNorm * rNorm * (3.0 - 2.0 * rNorm);
+    var pouchWidth = 1.0 + 0.15 * Math.sin(rNorm * Math.PI * 0.88) * (0.35 + 0.65 * crown);
+    var gravitySlouchY = -0.040 * Math.sin(rNorm * Math.PI) * crown;
+    var rearSackDepthZ = -0.082 * Math.sin(rNorm * Math.PI * 0.86) * (0.30 + 0.70 * crown);
 
-    return vec3(x, y, z);
+    return vec3(
+      lerp(frontX, backX, rCurve) * pouchWidth * s,
+      (lerp(frontY, backY, Math.pow(rNorm, 1.08)) + gravitySlouchY) * s,
+      (lerp(frontZ, backZ, Math.pow(rNorm, 0.86)) + rearSackDepthZ) * s
+    );
   };
 
   VerletHoodCloth.prototype._buildHoodGrid = function () {
@@ -537,12 +546,12 @@
         var cNorm = c / (C - 1);
         var ideal = this._idealPoint(rNorm, cNorm);
 
-        var isCollarLeft = (c === 0 && r <= 3);
-        var isCollarRight = (c === C - 1 && r <= 3);
-        var isBackNeck = (r === R - 1 && (c <= 2 || c >= C - 3));
+        var isCollarLeft = (c === 0 && r <= 4);
+        var isCollarRight = (c === C - 1 && r <= 4);
+        var isBackNeck = (r === R - 1 && (c <= 3 || c >= C - 4));
         var pinned = isCollarLeft || isCollarRight || isBackNeck;
 
-        var pleatWave = Math.sin(c * 2.65 + r * 0.85);
+        var pleatWave = 0.68 * Math.sin(c * 2.25 + r * 0.75 + 0.25) + 0.32 * Math.sin(c * 4.85 - r * 0.40);
 
         this.particles.push({
           r: r,
@@ -645,7 +654,7 @@
       var p = this.particles[i];
       if (p.invMass === 0) continue;
       var ox = p.ideal.x * 0.045;
-      var oy = (p.ideal.y - 0.42 * this.scale) * 0.055;
+      var oy = (p.ideal.y - 0.35 * this.scale) * 0.055;
       var oz = -0.025 * this.scale;
       p.prev.x = p.pos.x - ox;
       p.prev.y = p.pos.y - oy;
@@ -690,6 +699,7 @@
 
     var bunch = this.bunchLevel;
     var damp = 0.88;
+    var gravDrop = 0.38 * this.scale * dt * dt * (1.0 - 0.5 * (isAlignedLocked ? 1.0 : 0.0));
 
     for (var i = 0; i < this.particles.length; i++) {
       var p = this.particles[i];
@@ -711,14 +721,14 @@
       var gatherShrink = 1.0 - bunch * (0.28 * p.rimWeight + 0.10);
       var pleatAmp = bunch * (0.038 * p.rimWeight + 0.016) * this.scale * p.pleatWave;
 
-      var centerY = 0.46 * this.scale;
+      var centerY = 0.35 * this.scale;
       var tx = p.ideal.x * (gatherShrink + puff) + pleatAmp * 0.42;
       var ty = centerY + (p.ideal.y - centerY) * (gatherShrink + puff * 1.1) + pleatAmp * 0.55;
       var tz = p.ideal.z * (1.0 + puff * 0.8) + pleatAmp * 0.85 + bunch * 0.045 * p.rimWeight * this.scale;
 
       var restoreK = isAlignedLocked ? 0.20 : 0.12;
       p.pos.x += vx + (tx - p.pos.x) * restoreK;
-      p.pos.y += vy + (ty - p.pos.y) * restoreK;
+      p.pos.y += vy + (ty - p.pos.y) * restoreK - gravDrop;
       p.pos.z += vz + (tz - p.pos.z) * restoreK;
     }
 
@@ -765,16 +775,16 @@
 
     var baseCordLen = config.totalCordLength !== undefined
       ? config.totalCordLength
-      : (this.stageIndex === 1 ? 1.94 : (this.stageIndex === 2 ? 1.78 : 1.74));
+      : (this.stageIndex === 1 ? 1.68 : (this.stageIndex === 2 ? 1.52 : 1.48));
 
     var baseDamping = this.stageIndex === 1 ? 0.968 : 0.84;
 
     this.hoodCloth = new VerletHoodCloth({
       scale: this.scale,
       initialBunch: initialBunch,
-      rows: 11,
-      cols: 15,
-      constraintIterations: 6
+      rows: 13,
+      cols: 19,
+      constraintIterations: 7
     });
 
     this.channel = new ChannelPolyline(this.hoodCloth.getRimChannelPoints());
