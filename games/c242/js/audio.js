@@ -1,7 +1,7 @@
 /**
  * audio.js
  * Web Audio API によるプロシージャル文房具摩擦音・効果音シンセサイザ（外部音声ファイル不使用）
- * 鉛筆の黒鉛こすり音、黒塗りゴシゴシ音、消しゴム摩擦キュッ音、消しカス掃き音、紙めくり音、破綻音を生成
+ * 鉛筆の黒鉛こすり音、黒塗りゴシゴシ音、消しゴム摩擦キュッ音、木製筆置き接地・持ち替え音、紙めくり音、破綻音を生成
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -77,7 +77,7 @@
 
       var gain = c.createGain();
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(gainPeak, now + 0.01);
+      gain.gain.linearRampToValueAtTime(gainPeak, now + 0.008);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
 
       osc.connect(gain);
@@ -112,9 +112,17 @@
       },
       playToolSwitch: function (toolId) {
         if (toolId === 'pencil') {
-          playTone(520, 740, 0.08, 'triangle', 0.07);
+          playNoiseBurst(1450, 3.2, 0.04, 0.035, 0.85);
+          playTone(480, 720, 0.085, 'triangle', 0.065);
+          setTimeout(function () {
+            playTone(310, 220, 0.045, 'sine', 0.035);
+          }, 150);
         } else {
-          playTone(360, 270, 0.09, 'sine', 0.08);
+          playNoiseBurst(920, 2.4, 0.045, 0.04, 0.78);
+          playTone(360, 265, 0.09, 'sine', 0.075);
+          setTimeout(function () {
+            playTone(420, 310, 0.04, 'triangle', 0.032);
+          }, 155);
         }
       },
       playMarkLock: function (isPlayer) {
